@@ -90,6 +90,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.palette.ktx)
     implementation(libs.coil.compose)
+    implementation(libs.haze)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 

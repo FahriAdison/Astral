@@ -41,6 +41,7 @@ import com.fahriadison.astral.core.designsystem.AstralSecondaryButton
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
 import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.source.LibraryGrouping
@@ -95,7 +96,8 @@ fun AlbumDetailScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
+            contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+            verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
         ) {
             item(key = "album_header") {
                 Column(
@@ -236,7 +238,8 @@ fun ArtistDetailScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
+            contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+            verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
         ) {
             item(key = "artist_header") {
                 Column(

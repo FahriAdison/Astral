@@ -1,6 +1,8 @@
 package com.fahriadison.astral.feature.library
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +45,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,21 +61,27 @@ import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralEmptyState
 import com.fahriadison.astral.core.designsystem.AstralErrorState
 import com.fahriadison.astral.core.designsystem.AstralFilterChip
+import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralLoadingState
 import com.fahriadison.astral.core.designsystem.AstralPermissionState
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
-import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
+import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
+import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
+import com.fahriadison.astral.core.designsystem.astralTopSheenBrush
 import com.fahriadison.astral.core.model.AlbumSortOrder
 import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.feature.playlists.PlaylistsScreen
+import kotlinx.coroutines.delay
 
 @Composable
 fun LibraryScreen(
@@ -250,13 +258,25 @@ private fun LibrarySegmentedTabs(
     selectedTab: LibraryTab,
     onSelectTab: (LibraryTab) -> Unit,
 ) {
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val primaryAccent = MaterialTheme.colorScheme.primary
+    val outerShape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner)
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
-        color = AstralColors.Surface1,
-        shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner),
-        border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+            .padding(
+                start = AstralSpacing.ScreenHorizontal,
+                end = AstralSpacing.ScreenHorizontal,
+                top = AstralSpacing.Sm,
+                bottom = AstralSpacing.Sm,
+            ),
+        color = if (isLiquid) AstralGlassTokens.CapsuleTint else AstralColors.Surface1,
+        shape = outerShape,
+        border = BorderStroke(
+            AstralShapeTokens.HairlineStroke,
+            if (isLiquid) AstralGlassTokens.SpecularBottom else AstralColors.BorderSubtle,
+        ),
     ) {
         Row(
             modifier = Modifier
@@ -267,39 +287,46 @@ private fun LibrarySegmentedTabs(
         ) {
             LibraryTab.entries.forEach { tab ->
                 val selected = tab == selectedTab
-                val shape = RoundedCornerShape(AstralShapeTokens.BadgeCorner)
-                Surface(
+                val tabShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
+
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                        .clip(shape)
+                        .clip(tabShape)
+                        .then(
+                            when {
+                                selected && isLiquid -> Modifier
+                                    .background(AstralGlassTokens.PanelElevated)
+                                    .background(primaryAccent.copy(alpha = 0.14f))
+                                    .background(astralTopSheenBrush())
+                                    .border(
+                                        width = AstralShapeTokens.HairlineStroke,
+                                        brush = astralSpecularRimBrush(emphasized = true),
+                                        shape = tabShape,
+                                    )
+                                selected -> Modifier
+                                    .background(AstralColors.Surface2)
+                                    .background(primaryAccent.copy(alpha = 0.12f))
+                                else -> Modifier
+                            },
+                        )
                         .selectable(
                             selected = selected,
                             onClick = { onSelectTab(tab) },
                             role = Role.Tab,
                         ),
-                    color = if (selected) AstralColors.Surface2 else Color.Transparent,
-                    shape = shape,
-                    border = if (selected) {
-                        BorderStroke(
-                            AstralShapeTokens.HairlineStroke,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                        )
-                    } else {
-                        null
-                    },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = tab.label,
-                            style = AstralTypography.SubtitleMeta.copy(
-                                color = if (selected) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = tab.label,
+                        style = AstralTypography.SubtitleMeta.copy(
+                            color = if (selected) primaryAccent else AstralColors.TextSecondary,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -314,6 +341,10 @@ private fun TracksTabContent(
     onOpenSettingsTab: () -> Unit,
     onInspectTrack: (String) -> Unit,
 ) {
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val searchBg = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1
+    val unfocusedBorder = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle
+
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = uiState.searchQuery,
@@ -347,9 +378,9 @@ private fun TracksTabContent(
             shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = AstralColors.BorderSubtle,
-                focusedContainerColor = AstralColors.Surface1,
-                unfocusedContainerColor = AstralColors.Surface1,
+                unfocusedBorderColor = unfocusedBorder,
+                focusedContainerColor = searchBg,
+                unfocusedContainerColor = searchBg,
                 focusedTextColor = AstralColors.TextPrimary,
                 unfocusedTextColor = AstralColors.TextPrimary,
                 cursorColor = MaterialTheme.colorScheme.primary,
@@ -359,10 +390,12 @@ private fun TracksTabContent(
                 .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
         )
 
+        Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
         ) {
             items(
                 items = TrackSortOrder.entries,
@@ -375,6 +408,8 @@ private fun TracksTabContent(
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(AstralSpacing.Xs))
 
         if (uiState.tracks.isEmpty()) {
             if (uiState.searchQuery.isNotBlank()) {
@@ -399,7 +434,8 @@ private fun TracksTabContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
+                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+                verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
             ) {
                 itemsIndexed(
                     items = uiState.tracks,
@@ -462,7 +498,7 @@ private fun AlbumsTabContent(
                     start = AstralSpacing.ScreenHorizontal,
                     end = AstralSpacing.ScreenHorizontal,
                     top = AstralSpacing.Sm,
-                    bottom = AstralSpacing.Xxl,
+                    bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
                 verticalArrangement = Arrangement.spacedBy(AstralSpacing.Lg),
@@ -557,7 +593,8 @@ private fun ArtistsTabContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
+                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+                verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
             ) {
                 items(
                     items = uiState.artists,
@@ -628,38 +665,30 @@ private fun ScanSummaryBanner(
     summary: ScanSummary,
     onDismiss: () -> Unit,
 ) {
-    AstralSurfaceCard(
+    LaunchedEffect(summary) {
+        delay(4_000L)
+        onDismiss()
+    }
+
+    val summaryText = if (summary.addedCount > 0) {
+        "Dipindai: ${summary.addedCount} lagu baru (${summary.totalTracks} total)"
+    } else {
+        "Pustaka diperbarui (${summary.totalTracks} lagu)"
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(
-                horizontal = AstralSpacing.ScreenHorizontal,
-                vertical = AstralSpacing.Xs,
-            ),
-        contentPadding = PaddingValues(
-            start = AstralSpacing.Md,
-            top = AstralSpacing.Xs,
-            bottom = AstralSpacing.Xs,
-            end = AstralSpacing.Xs,
-        ),
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "+${summary.addedCount} baru · ${summary.updatedCount} diubah · ${summary.removedCount} dihapus (${summary.durationMs} ms)",
-                style = AstralTypography.TechBadgeMono,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            AstralIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Tutup ringkasan scan",
-                tint = AstralColors.TextSecondary,
-                onClick = onDismiss,
-            )
-        }
+        Text(
+            text = summaryText,
+            style = AstralTypography.SubtitleMeta,
+            color = AstralColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

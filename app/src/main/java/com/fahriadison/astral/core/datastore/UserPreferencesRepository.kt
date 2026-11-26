@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.RepeatMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -38,6 +39,7 @@ class UserPreferencesRepository(context: Context) {
         }
         .map { prefs ->
             UserPreferences(
+                visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
                 usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
                 dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
                 minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
@@ -57,6 +59,10 @@ class UserPreferencesRepository(context: Context) {
                 lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
             )
         }
+
+    suspend fun setVisualStyle(style: AstralVisualStyle) {
+        dataStore.edit { it[Keys.VISUAL_STYLE] = style.name }
+    }
 
     suspend fun setUsePureBlack(enabled: Boolean) {
         dataStore.edit { it[Keys.USE_PURE_BLACK] = enabled }
@@ -162,12 +168,18 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { RepeatMode.valueOf(raw) }.getOrDefault(RepeatMode.OFF)
     }
 
+    private fun decodeVisualStyle(raw: String?): AstralVisualStyle {
+        if (raw.isNullOrBlank()) return AstralVisualStyle.LIQUID_GLASS
+        return runCatching { AstralVisualStyle.valueOf(raw) }.getOrDefault(AstralVisualStyle.LIQUID_GLASS)
+    }
+
     private fun normalizeFolderPath(raw: String): String? {
         val trimmed = raw.trim().trimEnd('/')
         return trimmed.takeIf { it.isNotEmpty() }
     }
 
     private object Keys {
+        val VISUAL_STYLE = stringPreferencesKey("visual_style")
         val USE_PURE_BLACK = booleanPreferencesKey("use_pure_black")
         val DYNAMIC_ARTWORK_ACCENT = booleanPreferencesKey("dynamic_artwork_accent")
         val MIN_DURATION_SECONDS = intPreferencesKey("min_duration_seconds")

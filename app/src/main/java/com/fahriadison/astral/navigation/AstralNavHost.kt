@@ -1,9 +1,14 @@
 package com.fahriadison.astral.navigation
 
 import android.util.Base64
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
@@ -11,13 +16,18 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -27,7 +37,15 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.fahriadison.astral.core.designsystem.AstralBottomNav
 import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralGlassSurface
+import com.fahriadison.astral.core.designsystem.AstralGlassTier
+import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralNavDestination
+import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
+import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
+import com.fahriadison.astral.core.model.AstralVisualStyle
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.folders.FoldersScreen
@@ -135,6 +153,11 @@ fun AstralAppShell(
         AstralColors.Void
     }
 
+    val visualStyle = LocalAstralVisualStyle.current
+    val isLiquid = visualStyle == AstralVisualStyle.LIQUID_GLASS
+    val hazeState = remember { HazeState() }
+    val layoutDirection = LocalLayoutDirection.current
+
     val activeTrackId = playbackState.currentTrack?.id
     val isSettingsRoute = currentRoute == AstralRoutes.SETTINGS
     val selectedNavRoute = when {
@@ -148,30 +171,86 @@ fun AstralAppShell(
         containerColor = containerColor,
         bottomBar = {
             if (!isSettingsRoute) {
-                Column {
-                    MiniPlayerBar(
-                        playbackState = playbackState,
-                        onOpenNowPlaying = { showNowPlaying = true },
-                        onTogglePlayPause = { viewModel.togglePlayPause() },
-                        onSkipNext = { viewModel.skipToNext() },
-                        onSkipPrevious = { viewModel.skipToPrevious() },
+                if (isLiquid) {
+                    val dockShape = RoundedCornerShape(
+                        topStart = AstralGlassTokens.DockCorner,
+                        topEnd = AstralGlassTokens.DockCorner,
                     )
-                    AstralBottomNav(
-                        destinations = PrimaryDestinations,
-                        currentRoute = selectedNavRoute,
-                        onNavigate = { destination -> navigateToTab(destination.route) },
-                    )
+                    AstralGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = dockShape,
+                        tier = AstralGlassTier.DockBar,
+                        hazeState = hazeState,
+                        borderWidth = 1.dp,
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            MiniPlayerBar(
+                                playbackState = playbackState,
+                                onOpenNowPlaying = { showNowPlaying = true },
+                                onTogglePlayPause = { viewModel.togglePlayPause() },
+                                onSkipNext = { viewModel.skipToNext() },
+                                onSkipPrevious = { viewModel.skipToPrevious() },
+                                containerColor = Color.Transparent,
+                                showTopDivider = false,
+                                showBottomDivider = playbackState.currentTrack != null,
+                            )
+                            AstralBottomNav(
+                                destinations = PrimaryDestinations,
+                                currentRoute = selectedNavRoute,
+                                onNavigate = { destination -> navigateToTab(destination.route) },
+                                containerColor = Color.Transparent,
+                                showTopDivider = false,
+                            )
+                        }
+                    }
+                } else {
+                    Column {
+                        MiniPlayerBar(
+                            playbackState = playbackState,
+                            onOpenNowPlaying = { showNowPlaying = true },
+                            onTogglePlayPause = { viewModel.togglePlayPause() },
+                            onSkipNext = { viewModel.skipToNext() },
+                            onSkipPrevious = { viewModel.skipToPrevious() },
+                        )
+                        AstralBottomNav(
+                            destinations = PrimaryDestinations,
+                            currentRoute = selectedNavRoute,
+                            onNavigate = { destination -> navigateToTab(destination.route) },
+                        )
+                    }
                 }
             }
         },
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = AstralRoutes.HOME,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+        val bottomOverlayPadding = if (!isSettingsRoute && isLiquid) {
+            innerPadding.calculateBottomPadding()
+        } else {
+            0.dp
+        }
+        val navHostBottomPadding = if (!isSettingsRoute && isLiquid) {
+            0.dp
+        } else {
+            innerPadding.calculateBottomPadding()
+        }
+
+        CompositionLocalProvider(LocalAstralBottomBarPadding provides bottomOverlayPadding) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (isLiquid) Modifier.hazeSource(state = hazeState) else Modifier),
+            ) {
+                NavHost(
+                    navController = navController,
+                    startDestination = AstralRoutes.HOME,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = innerPadding.calculateStartPadding(layoutDirection),
+                            top = innerPadding.calculateTopPadding(),
+                            end = innerPadding.calculateEndPadding(layoutDirection),
+                            bottom = navHostBottomPadding,
+                        ),
+                ) {
             composable(AstralRoutes.HOME) {
                 HomeScreen(
                     uiState = uiState,
@@ -273,6 +352,8 @@ fun AstralAppShell(
                         navController.navigate(AstralRoutes.albumDetail(albumId))
                     },
                 )
+            }
+        }
             }
         }
     }

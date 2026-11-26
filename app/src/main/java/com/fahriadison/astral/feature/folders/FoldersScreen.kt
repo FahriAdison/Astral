@@ -48,6 +48,7 @@ import com.fahriadison.astral.core.designsystem.AstralPrimaryButton
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
 import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.feature.library.AstralUiState
@@ -159,7 +160,8 @@ fun FoldersScreen(
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
+                    contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
                 ) {
                     if (activeNode != null) {
                         item(key = "nav_up") {

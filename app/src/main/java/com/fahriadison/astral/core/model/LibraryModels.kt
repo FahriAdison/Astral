@@ -94,3 +94,8 @@ enum class ArtistSortOrder(val label: String) {
     NAME_ASC("Name A-Z"),
     TRACK_COUNT_DESC("Most Tracks"),
 }
+
+enum class AstralVisualStyle(val label: String) {
+    LIQUID_GLASS("Liquid Glass"),
+    SOLID("Obsidian Solid"),
+}

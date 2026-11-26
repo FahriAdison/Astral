@@ -45,6 +45,7 @@ import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import java.text.SimpleDateFormat
@@ -105,6 +106,31 @@ fun SettingsScreen(
             SectionTitle(title = "Tampilan")
             Spacer(modifier = Modifier.height(AstralSpacing.Sm))
             AstralSurfaceCard {
+                Text(
+                    text = "Gaya Permukaan",
+                    style = AstralTypography.TrackTitleList,
+                )
+                Text(
+                    text = "Pilih efek kaca Liquid Glass ringan atau latar Solid Obsidian klasik.",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                ) {
+                    AstralVisualStyle.entries.forEach { style ->
+                        AstralFilterChip(
+                            label = style.label,
+                            selected = prefs.visualStyle == style,
+                            onClick = { viewModel.setVisualStyle(style) },
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
                 SettingToggleRow(
                     title = "Pure OLED Black",
                     description = "Gunakan latar #000000 murni sebagai pengganti #070709.",

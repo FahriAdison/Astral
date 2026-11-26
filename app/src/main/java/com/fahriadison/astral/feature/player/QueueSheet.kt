@@ -52,10 +52,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralGlassSurface
+import com.fahriadison.astral.core.designsystem.AstralGlassTier
+import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
+import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
 
@@ -78,10 +84,13 @@ fun QueueSheet(
     var draggedEntryId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = AstralColors.Surface1,
+        containerColor = sheetBg,
         contentColor = AstralColors.TextPrimary,
         shape = RoundedCornerShape(
             topStart = AstralShapeTokens.SheetCorner,
@@ -94,47 +103,71 @@ fun QueueSheet(
                 .navigationBarsPadding()
                 .heightIn(max = 560.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = AstralSpacing.ScreenHorizontal),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Text(
-                        text = "Antrean Putar",
-                        style = AstralTypography.TrackTitleLarge,
-                    )
-                    Text(
-                        text = "${playbackState.queue.size} LAGU · ${playbackState.sourceLabel}",
-                        style = AstralTypography.TechBadgeMono,
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        onClearQueue()
-                        onDismiss()
-                    },
-                    enabled = playbackState.queue.isNotEmpty(),
-                    modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+            val headerRow: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "Bersihkan",
-                        style = AstralTypography.SubtitleMeta.copy(
-                            color = if (playbackState.queue.isNotEmpty()) {
-                                AstralColors.Error
-                            } else {
-                                AstralColors.TextSecondary
-                            },
-                        ),
-                    )
+                    Column {
+                        Text(
+                            text = "Antrean Putar",
+                            style = AstralTypography.TrackTitleLarge,
+                        )
+                        Text(
+                            text = "${playbackState.queue.size} LAGU · ${playbackState.sourceLabel}",
+                            style = AstralTypography.TechBadgeMono,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            onClearQueue()
+                            onDismiss()
+                        },
+                        enabled = playbackState.queue.isNotEmpty(),
+                        modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                    ) {
+                        Text(
+                            text = "Bersihkan",
+                            style = AstralTypography.SubtitleMeta.copy(
+                                color = if (playbackState.queue.isNotEmpty()) {
+                                    AstralColors.Error
+                                } else {
+                                    AstralColors.TextSecondary
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
+
+            if (isLiquid) {
+                AstralGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
+                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                    tier = AstralGlassTier.SheetHeader,
+                    contentPadding = PaddingValues(
+                        horizontal = AstralSpacing.Md,
+                        vertical = AstralSpacing.Xs,
+                    ),
+                ) {
+                    headerRow()
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AstralSpacing.ScreenHorizontal),
+                ) {
+                    headerRow()
                 }
             }
 
             HorizontalDivider(
                 thickness = AstralShapeTokens.HairlineStroke,
-                color = AstralColors.BorderSubtle,
+                color = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle,
             )
 
             if (playbackState.queue.isEmpty()) {
@@ -179,16 +212,25 @@ fun QueueSheet(
                                     translationY = if (isDragging) dragOffsetY else 0f
                                 },
                             color = when {
+                                isDragging && isLiquid -> AstralGlassTokens.PanelElevated
+                                isCurrent && isLiquid -> AstralGlassTokens.PanelSurface
                                 isDragging -> AstralColors.Surface2
                                 isCurrent -> AstralColors.Surface2
                                 else -> Color.Transparent
                             },
                             shape = rowShape,
                             border = if (isCurrent || isDragging) {
-                                BorderStroke(
-                                    AstralShapeTokens.HairlineStroke,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                )
+                                if (isLiquid) {
+                                    BorderStroke(
+                                        AstralShapeTokens.HairlineStroke,
+                                        astralSpecularRimBrush(emphasized = true),
+                                    )
+                                } else {
+                                    BorderStroke(
+                                        AstralShapeTokens.HairlineStroke,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    )
+                                }
                             } else {
                                 null
                             },

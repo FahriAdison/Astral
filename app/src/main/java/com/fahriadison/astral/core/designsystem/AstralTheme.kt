@@ -71,6 +71,8 @@ private val MaterialTypography = Typography(
 fun AstralTheme(
     usePureBlack: Boolean = false,
     accentColor: Color = AstralColors.AccentDefault,
+    visualStyle: com.fahriadison.astral.core.model.AstralVisualStyle =
+        com.fahriadison.astral.core.model.AstralVisualStyle.LIQUID_GLASS,
     content: @Composable () -> Unit,
 ) {
     val background = if (usePureBlack) AstralColors.PureBlack else AstralColors.Void
@@ -86,9 +88,13 @@ fun AstralTheme(
         outlineVariant = AstralColors.BorderSubtle,
     )
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = MaterialTypography,
-        content = content,
-    )
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalAstralVisualStyle provides visualStyle,
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = MaterialTypography,
+            content = content,
+        )
+    }
 }

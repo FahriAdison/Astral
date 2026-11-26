@@ -20,6 +20,31 @@ object AstralColors {
     val Error = Color(0xFFF87171)
 }
 
+object AstralGlassTokens {
+    val BlurRadius = 16.dp
+    const val HazeInputScaleFactor = 0.5f
+
+    // Single-pass backdrop tint for API 31+ hardware blur and solid frosted fallback for API 26-30 / low-RAM.
+    val DockBackdropTint = Color(0xDC111319)
+    val DockFallbackTint = Color(0xEB101218)
+    val SheetBackdropTint = Color(0xE8101218)
+    val PanelSurface = Color(0xD9151720)
+    val PanelElevated = Color(0xDE1B1E28)
+    val CapsuleTint = Color(0xCC181B24)
+
+    // Multi-stop specular rim highlights matching Obsidian edge hierarchy.
+    val SpecularTop = Color(0x30FFFFFF)
+    val SpecularMid = Color(0x12FFFFFF)
+    val SpecularBottom = Color(0x08FFFFFF)
+
+    // Inner glass catchlight wash limited to top slice of surfaces.
+    val TopSheenStart = Color(0x16FFFFFF)
+    val TopSheenMid = Color(0x05FFFFFF)
+
+    val DockCorner = 24.dp
+    val CapsuleCorner = 16.dp
+}
+
 object AstralSpacing {
     val Xs = 4.dp
     val Sm = 8.dp
@@ -31,6 +56,9 @@ object AstralSpacing {
 
     val ScreenHorizontal = 16.dp
     val MinTouchTarget = 48.dp
+    val SectionTop = 32.dp
+    val SectionContentGap = 20.dp
+    val ListItemGap = 8.dp
 }
 
 object AstralShapeTokens {
@@ -40,5 +68,6 @@ object AstralShapeTokens {
     val SurfaceCorner = 12.dp
     val PrimaryControlCorner = 18.dp
     val SheetCorner = 20.dp
+    val ChipPillCorner = 20.dp
     val HairlineStroke = 1.dp
 }

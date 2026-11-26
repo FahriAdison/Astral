@@ -39,14 +39,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralEmptyState
+import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralPermissionState
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
+import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSummary
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
@@ -96,6 +100,10 @@ fun SearchScreen(
             return
         }
 
+        val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+        val searchBg = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1
+        val unfocusedBorder = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle
+
         OutlinedTextField(
             value = uiState.instantSearchQuery,
             onValueChange = { viewModel.updateInstantSearchQuery(it) },
@@ -128,9 +136,9 @@ fun SearchScreen(
             shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = AstralColors.BorderSubtle,
-                focusedContainerColor = AstralColors.Surface1,
-                unfocusedContainerColor = AstralColors.Surface1,
+                unfocusedBorderColor = unfocusedBorder,
+                focusedContainerColor = searchBg,
+                unfocusedContainerColor = searchBg,
                 focusedTextColor = AstralColors.TextPrimary,
                 unfocusedTextColor = AstralColors.TextPrimary,
                 cursorColor = MaterialTheme.colorScheme.primary,
@@ -184,11 +192,12 @@ fun SearchScreen(
             else -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
+                    contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
                 ) {
                     if (results.artists.isNotEmpty()) {
                         item(key = "artists_header") {
-                            SectionLabel("ARTISTS (${results.artists.size})")
+                            SectionLabel(text = "ARTISTS (${results.artists.size})", isFirst = true)
                         }
                         item(key = "artists_row") {
                             LazyRow(
@@ -205,13 +214,15 @@ fun SearchScreen(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
                         }
                     }
 
                     if (results.albums.isNotEmpty()) {
                         item(key = "albums_header") {
-                            SectionLabel("ALBUMS (${results.albums.size})")
+                            SectionLabel(
+                                text = "ALBUMS (${results.albums.size})",
+                                isFirst = results.artists.isEmpty(),
+                            )
                         }
                         item(key = "albums_row") {
                             LazyRow(
@@ -228,13 +239,15 @@ fun SearchScreen(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
                         }
                     }
 
                     if (results.tracks.isNotEmpty()) {
                         item(key = "tracks_header") {
-                            SectionLabel("TRACKS (${results.tracks.size})")
+                            SectionLabel(
+                                text = "TRACKS (${results.tracks.size})",
+                                isFirst = results.artists.isEmpty() && results.albums.isEmpty(),
+                            )
                         }
                         itemsIndexed(
                             items = results.tracks,
@@ -284,13 +297,18 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+private fun SectionLabel(
+    text: String,
+    isFirst: Boolean = false,
+) {
     Text(
         text = text,
         style = AstralTypography.TechBadgeMono,
         modifier = Modifier.padding(
-            horizontal = AstralSpacing.ScreenHorizontal,
-            vertical = AstralSpacing.Sm,
+            start = AstralSpacing.ScreenHorizontal,
+            end = AstralSpacing.ScreenHorizontal,
+            top = if (isFirst) AstralSpacing.Sm else AstralSpacing.SectionTop - AstralSpacing.ListItemGap,
+            bottom = AstralSpacing.SectionContentGap - AstralSpacing.ListItemGap,
         ),
     )
 }

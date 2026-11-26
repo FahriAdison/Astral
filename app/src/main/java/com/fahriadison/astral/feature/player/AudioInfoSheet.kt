@@ -2,6 +2,7 @@ package com.fahriadison.astral.feature.player
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,11 +25,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralGlassSurface
+import com.fahriadison.astral.core.designsystem.AstralGlassTier
+import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
+import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.AudioSpec
 import com.fahriadison.astral.core.model.Track
 import java.util.Locale
@@ -42,11 +48,13 @@ fun AudioInfoSheet(
 ) {
     val spec = activeAudioSpec ?: track.audioSpec
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = AstralColors.Surface1,
+        containerColor = sheetBg,
         contentColor = AstralColors.TextPrimary,
         shape = RoundedCornerShape(
             topStart = AstralShapeTokens.SheetCorner,
@@ -62,16 +70,35 @@ fun AudioInfoSheet(
                 .padding(bottom = AstralSpacing.Xl),
             verticalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
         ) {
-            Text(
-                text = "Audio Info",
-                style = AstralTypography.TrackTitleLarge,
-            )
-            Text(
-                text = "${track.title} · ${track.artist}",
-                style = AstralTypography.SubtitleMeta,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val headerContent: @Composable () -> Unit = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Audio Info",
+                        style = AstralTypography.TrackTitleLarge,
+                    )
+                    Text(
+                        text = "${track.title} · ${track.artist}",
+                        style = AstralTypography.SubtitleMeta,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (isLiquid) {
+                AstralGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                    tier = AstralGlassTier.SheetHeader,
+                    contentPadding = PaddingValues(
+                        horizontal = AstralSpacing.Md,
+                        vertical = AstralSpacing.Sm,
+                    ),
+                ) {
+                    headerContent()
+                }
+            } else {
+                headerContent()
+            }
 
             AudioTelemetryPill(audioSpec = spec)
 

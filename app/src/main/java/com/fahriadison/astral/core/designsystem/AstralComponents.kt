@@ -2,6 +2,7 @@ package com.fahriadison.astral.core.designsystem
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fahriadison.astral.core.model.AstralVisualStyle
 
 @Immutable
 data class AstralNavDestination(
@@ -58,21 +61,34 @@ fun AstralSurfaceCard(
     contentPadding: PaddingValues = PaddingValues(AstralSpacing.Lg),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val containerColor = if (emphasized) AstralColors.Surface2 else AstralColors.Surface1
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val containerColor = when {
+        isLiquid && emphasized -> AstralGlassTokens.PanelElevated
+        isLiquid -> AstralGlassTokens.PanelSurface
+        emphasized -> AstralColors.Surface2
+        else -> AstralColors.Surface1
+    }
     val shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner)
     val baseModifier = modifier
         .clip(shape)
         .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+    val border = if (isLiquid) {
+        BorderStroke(AstralShapeTokens.HairlineStroke, astralSpecularRimBrush(emphasized = emphasized))
+    } else {
+        BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle)
+    }
 
     Surface(
         modifier = baseModifier,
         color = containerColor,
         shape = shape,
-        border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+        border = border,
         shadowElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier.padding(contentPadding),
+            modifier = Modifier
+                .then(if (isLiquid) Modifier.background(astralTopSheenBrush()) else Modifier)
+                .padding(contentPadding),
             content = content,
         )
     }
@@ -198,25 +214,24 @@ fun AstralFilterChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(AstralShapeTokens.BadgeCorner)
-    val bgColor = if (selected) AstralColors.Surface2 else AstralColors.Surface1
+    val pillShape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner)
     val textColor = if (selected) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else AstralColors.BorderSubtle
 
-    // Wrap compact chip inside a 48dp touch target so dense filter strips remain thumb-friendly.
+    // Keep 48dp touch height and 20dp pill ripple bounds without heavy bordered chip boxes.
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .clip(pillShape)
             .clickable(
                 role = Role.Tab,
                 onClick = onClick,
-            ),
+            )
+            .padding(horizontal = AstralSpacing.Md, vertical = AstralSpacing.Xs),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            color = bgColor,
-            shape = shape,
-            border = BorderStroke(AstralShapeTokens.HairlineStroke, borderColor),
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             Text(
                 text = label,
@@ -225,10 +240,14 @@ fun AstralFilterChip(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 ),
                 maxLines = 1,
-                modifier = Modifier.padding(
-                    horizontal = AstralSpacing.Md,
-                    vertical = AstralSpacing.Sm,
-                ),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .width(20.dp)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
             )
         }
     }
@@ -240,17 +259,30 @@ fun AstralBottomNav(
     currentRoute: String?,
     onNavigate: (AstralNavDestination) -> Unit,
     modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    showTopDivider: Boolean = true,
 ) {
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val resolvedColor = containerColor ?: if (isLiquid) {
+        AstralGlassTokens.DockFallbackTint
+    } else {
+        AstralColors.Surface1
+    }
+    val dividerColor = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle
+    val primaryAccent = MaterialTheme.colorScheme.primary
+
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = AstralColors.Surface1,
+        color = resolvedColor,
         shadowElevation = 0.dp,
     ) {
         Column {
-            HorizontalDivider(
-                thickness = AstralShapeTokens.HairlineStroke,
-                color = AstralColors.BorderSubtle,
-            )
+            if (showTopDivider) {
+                HorizontalDivider(
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = dividerColor,
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -262,7 +294,10 @@ fun AstralBottomNav(
             ) {
                 destinations.forEach { destination ->
                     val selected = currentRoute == destination.route
-                    val tint = if (selected) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary
+                    val tint = if (selected) primaryAccent else AstralColors.TextSecondary
+                    val pillShape = RoundedCornerShape(
+                        if (isLiquid) AstralShapeTokens.ButtonCorner else AstralShapeTokens.BadgeCorner,
+                    )
 
                     Column(
                         modifier = Modifier
@@ -280,8 +315,26 @@ fun AstralBottomNav(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(AstralShapeTokens.BadgeCorner))
-                                .background(if (selected) AstralColors.Surface2 else Color.Transparent)
+                                .clip(pillShape)
+                                .then(
+                                    when {
+                                        selected && isLiquid -> Modifier
+                                            .background(primaryAccent.copy(alpha = 0.20f))
+                                            .border(
+                                                width = AstralShapeTokens.HairlineStroke,
+                                                brush = Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        primaryAccent.copy(alpha = 0.45f),
+                                                        AstralGlassTokens.SpecularMid,
+                                                        AstralGlassTokens.SpecularBottom,
+                                                    ),
+                                                ),
+                                                shape = pillShape,
+                                            )
+                                        selected -> Modifier.background(primaryAccent.copy(alpha = 0.14f))
+                                        else -> Modifier
+                                    },
+                                )
                                 .padding(horizontal = AstralSpacing.Md, vertical = AstralSpacing.Xs),
                             contentAlignment = Alignment.Center,
                         ) {

@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -62,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -75,12 +77,19 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.fahriadison.astral.core.audio.LrcParser
 import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralGlassSurface
+import com.fahriadison.astral.core.designsystem.AstralGlassTier
+import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
 import com.fahriadison.astral.core.designsystem.HairlineWaveform
+import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
+import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
+import com.fahriadison.astral.core.designsystem.rememberLiquidGlassCapabilities
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.LyricLine
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.RepeatMode
@@ -126,7 +135,13 @@ fun NowPlayingSheet(
     }
     val activeLyricText = playbackState.lyricsLines.getOrNull(activeLyricIndex)?.text
 
-    val canvasColor = if (usePureBlack) AstralColors.PureBlack else AstralColors.Void
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val capabilities = rememberLiquidGlassCapabilities()
+    val canvasColor = when {
+        usePureBlack -> AstralColors.PureBlack
+        isLiquid -> AstralGlassTokens.SheetBackdropTint
+        else -> AstralColors.Void
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -148,38 +163,64 @@ fun NowPlayingSheet(
                 .padding(top = AstralSpacing.Sm, bottom = AstralSpacing.Xl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                AstralIconButton(
-                    icon = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Tutup layar pemutar",
-                    onClick = onDismiss,
+            if (isLiquid) {
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = AstralSpacing.Sm)
+                        .widthIn(min = 38.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(AstralGlassTokens.SpecularTop),
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+            }
+
+            val headerContent: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "PLAYING FROM ${playbackState.sourceLabel}",
-                        style = AstralTypography.TechBadgeMono,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    AstralIconButton(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Tutup layar pemutar",
+                        onClick = onDismiss,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "PLAYING FROM ${playbackState.sourceLabel}",
+                            style = AstralTypography.TechBadgeMono,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    AstralIconButton(
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = "Buka antrean putar",
+                        onClick = onOpenQueue,
                     )
                 }
-                AstralIconButton(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = "Buka antrean putar",
-                    onClick = onOpenQueue,
-                )
+            }
+
+            if (isLiquid) {
+                AstralGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                    tier = AstralGlassTier.SheetHeader,
+                    contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = 2.dp),
+                ) {
+                    headerContent()
+                }
+            } else {
+                headerContent()
             }
 
             Spacer(modifier = Modifier.height(AstralSpacing.Lg))
 
-            // Subtle ambient radial wash (max 12% alpha) behind framed square artwork.
+            // Subtle isolated halo strictly behind the framed artwork card; falls back cleanly below API 31.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -193,6 +234,17 @@ fun NowPlayingSheet(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
+                if (isLiquid && capabilities.blurSupported) {
+                    Box(
+                        modifier = Modifier
+                            .size(220.dp)
+                            .blur(28.dp)
+                            .background(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                shape = CircleShape,
+                            ),
+                    )
+                }
                 val artworkShape = RoundedCornerShape(AstralShapeTokens.ArtworkCorner)
                 Surface(
                     modifier = Modifier
@@ -202,7 +254,11 @@ fun NowPlayingSheet(
                         .clip(artworkShape),
                     color = AstralColors.Surface1,
                     shape = artworkShape,
-                    border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+                    border = if (isLiquid) {
+                        BorderStroke(AstralShapeTokens.HairlineStroke, astralSpecularRimBrush(emphasized = true))
+                    } else {
+                        BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle)
+                    },
                 ) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -265,15 +321,20 @@ fun NowPlayingSheet(
 
             if (playbackState.lyricsLines.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                val lyricShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                        .clip(RoundedCornerShape(AstralShapeTokens.ButtonCorner))
+                        .clip(lyricShape)
                         .clickable(role = Role.Button) { showLyricsSheet = true },
-                    color = AstralColors.Surface1,
-                    shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner),
-                    border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+                    color = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1,
+                    shape = lyricShape,
+                    border = if (isLiquid) {
+                        BorderStroke(AstralShapeTokens.HairlineStroke, astralSpecularRimBrush())
+                    } else {
+                        BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle)
+                    },
                 ) {
                     Box(
                         modifier = Modifier.padding(
@@ -357,6 +418,14 @@ fun NowPlayingSheet(
                     color = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     shape = squircle,
+                    border = if (isLiquid) {
+                        BorderStroke(
+                            AstralShapeTokens.HairlineStroke,
+                            astralSpecularRimBrush(emphasized = true),
+                        )
+                    } else {
+                        null
+                    },
                 ) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -379,45 +448,60 @@ fun NowPlayingSheet(
 
             Spacer(modifier = Modifier.height(AstralSpacing.Xl))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                UtilityToggleButton(
-                    icon = Icons.Rounded.Shuffle,
-                    contentDescription = if (playbackState.isShuffled) "Matikan shuffle" else "Aktifkan shuffle",
-                    active = playbackState.isShuffled,
-                    onClick = onToggleShuffle,
-                )
-                UtilityToggleButton(
-                    icon = if (playbackState.repeatMode == RepeatMode.ONE) {
-                        Icons.Rounded.RepeatOne
-                    } else {
-                        Icons.Rounded.Repeat
-                    },
-                    contentDescription = playbackState.repeatMode.label,
-                    active = playbackState.repeatMode != RepeatMode.OFF,
-                    onClick = onCycleRepeat,
-                )
-                UtilityToggleButton(
-                    icon = Icons.Rounded.Lyrics,
-                    contentDescription = "Lirik lokal .lrc",
-                    active = playbackState.lyricsLines.isNotEmpty(),
-                    onClick = { showLyricsSheet = true },
-                )
-                UtilityToggleButton(
-                    icon = Icons.Rounded.Info,
-                    contentDescription = "Detail teknis audio",
-                    active = false,
-                    onClick = { showAudioInfo = true },
-                )
-                UtilityToggleButton(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = "Antrean putar",
-                    active = false,
-                    onClick = onOpenQueue,
-                )
+            val utilityContent: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    UtilityToggleButton(
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = if (playbackState.isShuffled) "Matikan shuffle" else "Aktifkan shuffle",
+                        active = playbackState.isShuffled,
+                        onClick = onToggleShuffle,
+                    )
+                    UtilityToggleButton(
+                        icon = if (playbackState.repeatMode == RepeatMode.ONE) {
+                            Icons.Rounded.RepeatOne
+                        } else {
+                            Icons.Rounded.Repeat
+                        },
+                        contentDescription = playbackState.repeatMode.label,
+                        active = playbackState.repeatMode != RepeatMode.OFF,
+                        onClick = onCycleRepeat,
+                    )
+                    UtilityToggleButton(
+                        icon = Icons.Rounded.Lyrics,
+                        contentDescription = "Lirik lokal .lrc",
+                        active = playbackState.lyricsLines.isNotEmpty(),
+                        onClick = { showLyricsSheet = true },
+                    )
+                    UtilityToggleButton(
+                        icon = Icons.Rounded.Info,
+                        contentDescription = "Detail teknis audio",
+                        active = false,
+                        onClick = { showAudioInfo = true },
+                    )
+                    UtilityToggleButton(
+                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = "Antrean putar",
+                        active = false,
+                        onClick = onOpenQueue,
+                    )
+                }
+            }
+
+            if (isLiquid) {
+                AstralGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                    tier = AstralGlassTier.SheetHeader,
+                    contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = AstralSpacing.Xs),
+                ) {
+                    utilityContent()
+                }
+            } else {
+                utilityContent()
             }
         }
     }
@@ -461,10 +545,13 @@ private fun LyricsPreviewSheet(
         }
     }
 
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = AstralColors.Surface1,
+        containerColor = sheetBg,
         contentColor = AstralColors.TextPrimary,
         shape = RoundedCornerShape(
             topStart = AstralShapeTokens.SheetCorner,
@@ -477,25 +564,46 @@ private fun LyricsPreviewSheet(
                 .navigationBarsPadding()
                 .heightIn(max = 520.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Sm),
-            ) {
-                Text(
-                    text = "Synced Lyrics (.lrc)",
-                    style = AstralTypography.TrackTitleLarge,
-                )
-                Text(
-                    text = "${track.title} · ${track.artist}",
-                    style = AstralTypography.SubtitleMeta,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val headerColumn: @Composable () -> Unit = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Synced Lyrics (.lrc)",
+                        style = AstralTypography.TrackTitleLarge,
+                    )
+                    Text(
+                        text = "${track.title} · ${track.artist}",
+                        style = AstralTypography.SubtitleMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (isLiquid) {
+                AstralGlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
+                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                    tier = AstralGlassTier.SheetHeader,
+                    contentPadding = PaddingValues(
+                        horizontal = AstralSpacing.Md,
+                        vertical = AstralSpacing.Sm,
+                    ),
+                ) {
+                    headerColumn()
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Sm),
+                ) {
+                    headerColumn()
+                }
             }
             HorizontalDivider(
                 thickness = AstralShapeTokens.HairlineStroke,
-                color = AstralColors.BorderSubtle,
+                color = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle,
             )
             if (lines.isEmpty()) {
                 Column(
@@ -569,7 +677,18 @@ private fun UtilityToggleButton(
     active: Boolean,
     onClick: () -> Unit,
 ) {
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
+    val bgColor = when {
+        active && isLiquid -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        active -> AstralColors.Surface2
+        else -> Color.Transparent
+    }
+    val border = when {
+        active && isLiquid -> BorderStroke(AstralShapeTokens.HairlineStroke, astralSpecularRimBrush(emphasized = true))
+        active -> BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle)
+        else -> null
+    }
     Surface(
         modifier = Modifier
             .defaultMinSize(
@@ -578,9 +697,9 @@ private fun UtilityToggleButton(
             )
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick),
-        color = if (active) AstralColors.Surface2 else Color.Transparent,
+        color = bgColor,
         shape = shape,
-        border = if (active) BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle) else null,
+        border = border,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

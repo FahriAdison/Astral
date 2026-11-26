@@ -52,11 +52,14 @@ import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralLoadingState
 import com.fahriadison.astral.core.designsystem.AstralPermissionState
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
+import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
-import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
+import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
+import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.model.AlbumSummary
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.feature.library.AstralUiState
@@ -173,8 +176,10 @@ fun HomeScreen(
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
-                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.Lg),
+                    contentPadding = PaddingValues(
+                        top = AstralSpacing.Sm,
+                        bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                    ),
                 ) {
                     playbackState.currentTrack?.let { currentTrack ->
                         item(key = "continue_listening") {
@@ -184,6 +189,7 @@ fun HomeScreen(
                                 onCardClick = onOpenNowPlaying,
                                 onTogglePlayPause = { viewModel.togglePlayPause() },
                             )
+                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
                         }
                     }
 
@@ -294,9 +300,13 @@ fun HomeScreen(
                             items = highlightTracks,
                             key = { _, track -> "home_track:${track.id}" },
                         ) { index, track ->
+                            if (index > 0) {
+                                Spacer(modifier = Modifier.height(AstralSpacing.ListItemGap))
+                            }
                             TrackRow(
                                 track = track,
                                 isActiveTrack = track.id == activeTrackId,
+                                showTelemetryPill = index == 0 && uiState.mostPlayed.isNotEmpty(),
                                 onClick = {
                                     viewModel.playTracks(highlightTracks, index, highlightSource)
                                 },
@@ -374,12 +384,11 @@ private fun ContinueListeningCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = track.artist,
+                    text = "${track.artist} · ${track.formattedDuration()}",
                     style = AstralTypography.SubtitleMeta,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                AudioTelemetryPill(audioSpec = playbackState.activeAudioSpec ?: track.audioSpec)
             }
             AstralIconButton(
                 icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -397,19 +406,23 @@ private fun QuickAccessChip(
     icon: ImageVector,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val shape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner)
     Surface(
         modifier = Modifier
             .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick),
-        color = AstralColors.Surface1,
+        color = if (isLiquid) AstralGlassTokens.CapsuleTint else AstralColors.Surface1,
         shape = shape,
-        border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+        border = BorderStroke(
+            AstralShapeTokens.HairlineStroke,
+            if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle,
+        ),
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = AstralSpacing.Md,
+                horizontal = AstralSpacing.Lg,
                 vertical = AstralSpacing.Sm,
             ),
             verticalAlignment = Alignment.CenterVertically,
@@ -435,7 +448,12 @@ private fun HomeSectionHeader(title: String) {
     Text(
         text = title,
         style = AstralTypography.TrackTitleLarge,
-        modifier = Modifier.padding(horizontal = AstralSpacing.ScreenHorizontal),
+        modifier = Modifier.padding(
+            start = AstralSpacing.ScreenHorizontal,
+            end = AstralSpacing.ScreenHorizontal,
+            top = AstralSpacing.SectionTop,
+            bottom = AstralSpacing.SectionContentGap,
+        ),
     )
 }
 

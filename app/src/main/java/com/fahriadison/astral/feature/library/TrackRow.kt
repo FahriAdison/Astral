@@ -69,6 +69,7 @@ fun TrackRow(
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier,
     isActiveTrack: Boolean = false,
+    showTelemetryPill: Boolean = false,
     onMoreClick: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
@@ -76,13 +77,13 @@ fun TrackRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 68.dp)
+                .defaultMinSize(minHeight = 62.dp)
                 .clickable(onClick = onClick)
                 .padding(
                     start = AstralSpacing.ScreenHorizontal,
                     end = AstralSpacing.Xs,
-                    top = AstralSpacing.Sm,
-                    bottom = AstralSpacing.Sm,
+                    top = 6.dp,
+                    bottom = 6.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -110,18 +111,17 @@ fun TrackRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
-                ) {
+                if (showTelemetryPill) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     AudioTelemetryPill(audioSpec = track.audioSpec)
-                    Text(
-                        text = track.formattedDuration(),
-                        style = AstralTypography.TechBadgeMono,
-                        maxLines = 1,
-                    )
                 }
             }
+            Spacer(modifier = Modifier.width(AstralSpacing.Sm))
+            Text(
+                text = track.formattedDuration(),
+                style = AstralTypography.TechBadgeMono,
+                maxLines = 1,
+            )
             AstralIconButton(
                 icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (track.isFavorite) {

@@ -56,6 +56,7 @@ import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.feature.library.AstralUiState
@@ -191,8 +192,10 @@ fun PlaylistsScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    horizontal = AstralSpacing.ScreenHorizontal,
-                    vertical = AstralSpacing.Sm,
+                    start = AstralSpacing.ScreenHorizontal,
+                    top = AstralSpacing.Sm,
+                    end = AstralSpacing.ScreenHorizontal,
+                    bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
                 ),
                 verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
             ) {
@@ -296,7 +299,8 @@ fun PlaylistsScreen(
             }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl),
+                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+                verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
             ) {
                 itemsIndexed(
                     items = activeDetailTracks,

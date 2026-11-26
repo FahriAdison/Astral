@@ -1,10 +1,12 @@
 package com.fahriadison.astral.core.datastore
 
 import androidx.compose.runtime.Immutable
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.RepeatMode
 
 @Immutable
 data class UserPreferences(
+    val visualStyle: AstralVisualStyle = AstralVisualStyle.LIQUID_GLASS,
     val usePureBlack: Boolean = false,
     val dynamicArtworkAccent: Boolean = true,
     val minDurationSeconds: Int = 15,

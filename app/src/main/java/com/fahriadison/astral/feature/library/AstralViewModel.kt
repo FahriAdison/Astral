@@ -12,6 +12,7 @@ import com.fahriadison.astral.core.model.AlbumSortOrder
 import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
+import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.PlaybackState
@@ -325,6 +326,12 @@ class AstralViewModel(
     fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
         viewModelScope.launch {
             libraryRepository.removeTrackFromPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun setVisualStyle(style: AstralVisualStyle) {
+        viewModelScope.launch {
+            preferencesRepository.setVisualStyle(style)
         }
     }
 
