@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.SolidColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -413,7 +414,7 @@ fun NowPlayingSheet(
                             shape = artworkShape,
                             border = BorderStroke(
                                 AstralShapeTokens.HairlineStroke,
-                                if (isLiquid) astralSpecularRimBrush(emphasized = true) else Color(0x26FFFFFF),
+                                if (isLiquid) astralSpecularRimBrush(emphasized = true) else SolidColor(Color(0x26FFFFFF)),
                             ),
                         ) {
                             Crossfade(
@@ -506,7 +507,7 @@ fun NowPlayingSheet(
                             shape = lyricShape,
                             border = BorderStroke(
                                 AstralShapeTokens.HairlineStroke,
-                                if (isLiquid) astralSpecularRimBrush() else AstralColors.BorderSubtle,
+                                if (isLiquid) astralSpecularRimBrush() else SolidColor(AstralColors.BorderSubtle),
                             ),
                         ) {
                             Box(
@@ -707,6 +708,10 @@ fun NowPlayingSheet(
         }
     }
 
+    val outerActiveLyricIndex = remember(playbackState.lyricsLines, playbackState.positionMs) {
+        LrcParser.findActiveLineIndex(playbackState.lyricsLines, playbackState.positionMs)
+    }
+
     if (showAudioInfo) {
         AudioInfoSheet(
             track = track,
@@ -719,7 +724,7 @@ fun NowPlayingSheet(
         LyricsPreviewSheet(
             track = track,
             lines = playbackState.lyricsLines,
-            activeIndex = activeLyricIndex,
+            activeIndex = outerActiveLyricIndex,
             onDismiss = { showLyricsSheet = false },
             onSeekToLine = { timeMs ->
                 onSeekToPosition(timeMs)
