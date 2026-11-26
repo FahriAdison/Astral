@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
             val lifecycleOwner = LocalLifecycleOwner.current
 
             val targetAccent = if (uiState.preferences.dynamicArtworkAccent) {
-                playbackState.dynamicAccentArgb?.let(::Color) ?: AstralColors.AccentDefault
+                playbackState.dynamicAccentArgb?.let { Color(it) } ?: AstralColors.AccentDefault
             } else {
                 AstralColors.AccentDefault
             }

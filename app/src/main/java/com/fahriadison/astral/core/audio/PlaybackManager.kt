@@ -118,7 +118,15 @@ class PlaybackManager(
             val mc = controller
             if (mc != null && mc.mediaItemCount > 0) {
                 val insertAt = (snapshot.currentIndex + 1).coerceIn(0, mc.mediaItemCount)
-                mc.addMediaItems(insertAt, tracks.map(::toMediaItem))
+                val insertedEnd = (insertAt + tracks.size).coerceAtMost(snapshot.activeQueue.size)
+                val insertedEntries = if (insertAt < insertedEnd) {
+                    snapshot.activeQueue.subList(insertAt, insertedEnd)
+                } else {
+                    emptyList()
+                }
+                if (insertedEntries.isNotEmpty()) {
+                    mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
+                }
             }
             persistSessionNow()
         }
@@ -141,7 +149,10 @@ class PlaybackManager(
             } else {
                 val mc = controller
                 if (mc != null && mc.mediaItemCount > 0) {
-                    mc.addMediaItems(tracks.map(::toMediaItem))
+                    val appendedEntries = snapshot.activeQueue.takeLast(tracks.size)
+                    if (appendedEntries.isNotEmpty()) {
+                        mc.addMediaItems(appendedEntries.map(::toMediaItem))
+                    }
                 }
             }
             persistSessionNow()
