@@ -4,6 +4,8 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.fahriadison.astral.core.audio.AstralEqualizerController
+import com.fahriadison.astral.core.audio.AudioTagEditor
 import com.fahriadison.astral.core.audio.PlaybackManager
 import com.fahriadison.astral.core.datastore.UserPreferences
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
@@ -13,12 +15,19 @@ import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.EditableAudioTags
+import com.fahriadison.astral.core.model.EqConfig
+import com.fahriadison.astral.core.model.EqPreset
+import com.fahriadison.astral.core.model.EqualizerRuntimeStatus
 import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.LibraryTab
+import com.fahriadison.astral.core.model.LyricsResult
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.SearchResults
+import com.fahriadison.astral.core.model.SleepTimerState
+import com.fahriadison.astral.core.model.TagWriteOutcome
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.core.source.FuzzyMatcher
@@ -30,9 +39,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -90,13 +101,43 @@ private data class LibrarySnapshot(
     val mostPlayed: List<Track>,
 )
 
+@Immutable
+data class TagEditorUiState(
+    val isOpen: Boolean = false,
+    val track: Track? = null,
+    val tags: EditableAudioTags? = null,
+    val isLoading: Boolean = false,
+    val isSaving: Boolean = false,
+    val errorMessage: String? = null,
+    val pendingPermission: TagWriteOutcome.NeedsPermission? = null,
+    val savedSuccessfully: Boolean = false,
+)
+
 class AstralViewModel(
     private val libraryRepository: LibraryRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val playbackManager: PlaybackManager,
+    private val equalizerController: AstralEqualizerController,
+    private val audioTagEditor: AudioTagEditor,
 ) : ViewModel() {
 
     val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
+    val lyricsResult: StateFlow<LyricsResult> = playbackManager.lyricsResult
+    val sleepTimerState: StateFlow<SleepTimerState> = playbackManager.sleepTimerState
+    val eqConfig: StateFlow<EqConfig> = equalizerController.eqConfig
+    val eqStatus: StateFlow<EqualizerRuntimeStatus> = equalizerController.status
+
+    val totalListenedMinutes: StateFlow<Long> = libraryRepository.totalListenedMsFlow
+        .map { it / 60_000L }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = 0L,
+        )
+
+    private val _tagEditorState = MutableStateFlow(TagEditorUiState())
+    val tagEditorState: StateFlow<TagEditorUiState> = _tagEditorState.asStateFlow()
 
     private val controls = MutableStateFlow(
         LocalUiControls(
@@ -561,6 +602,175 @@ class AstralViewModel(
         playbackManager.cycleRepeatMode()
     }
 
+    fun setEqEnabled(enabled: Boolean) {
+        equalizerController.commitConfig(eqConfig.value.copy(enabled = enabled))
+    }
+
+    fun selectEqPreset(preset: EqPreset) {
+        equalizerController.commitConfig(
+            eqConfig.value.copy(
+                presetId = preset.id,
+                bandGainsDb = preset.bandGainsDb,
+                preampDb = preset.preampDb,
+            ),
+        )
+    }
+
+    fun previewEqBand(bandIndex: Int, gainDb: Float) {
+        val current = eqConfig.value
+        val updatedBands = current.bandGainsDb.toMutableList()
+        if (bandIndex in updatedBands.indices) {
+            updatedBands[bandIndex] = gainDb
+            equalizerController.updateLivePreview(current.copy(bandGainsDb = updatedBands))
+        }
+    }
+
+    fun commitEqBand(bandIndex: Int, gainDb: Float) {
+        val current = eqConfig.value
+        val updatedBands = current.bandGainsDb.toMutableList()
+        if (bandIndex in updatedBands.indices) {
+            updatedBands[bandIndex] = gainDb
+            equalizerController.commitConfig(current.copy(bandGainsDb = updatedBands))
+        }
+    }
+
+    fun previewEqPreamp(preampDb: Float) {
+        equalizerController.updateLivePreview(eqConfig.value.copy(preampDb = preampDb))
+    }
+
+    fun commitEqPreamp(preampDb: Float) {
+        equalizerController.commitConfig(eqConfig.value.copy(preampDb = preampDb))
+    }
+
+    fun resetEqualizer() {
+        equalizerController.reset(keepEnabled = true)
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        playbackManager.startSleepTimerMinutes(minutes)
+    }
+
+    fun startSleepTimerEndOfTrack() {
+        playbackManager.startSleepTimerEndOfTrack()
+    }
+
+    fun cancelSleepTimer() {
+        playbackManager.cancelSleepTimer()
+    }
+
+    fun openTagEditor(track: Track) {
+        _tagEditorState.value = TagEditorUiState(
+            isOpen = true,
+            track = track,
+            isLoading = true,
+        )
+        viewModelScope.launch {
+            val loaded = audioTagEditor.readTags(track)
+            _tagEditorState.update { state ->
+                if (!state.isOpen || state.track?.id != track.id) return@update state
+                state.copy(
+                    tags = loaded,
+                    isLoading = false,
+                    errorMessage = loaded.readError,
+                )
+            }
+        }
+    }
+
+    fun updateEditingTags(transform: (EditableAudioTags) -> EditableAudioTags) {
+        _tagEditorState.update { state ->
+            val current = state.tags ?: return@update state
+            state.copy(
+                tags = transform(current),
+                errorMessage = null,
+                savedSuccessfully = false,
+            )
+        }
+    }
+
+    fun saveEditedTags() {
+        val currentTags = _tagEditorState.value.tags ?: return
+        if (_tagEditorState.value.isSaving) return
+        _tagEditorState.update {
+            it.copy(
+                isSaving = true,
+                errorMessage = null,
+                pendingPermission = null,
+                savedSuccessfully = false,
+            )
+        }
+        viewModelScope.launch {
+            submitTagWrite(currentTags)
+        }
+    }
+
+    fun onWritePermissionResult(granted: Boolean) {
+        val pending = _tagEditorState.value.pendingPermission?.pendingTags
+        _tagEditorState.update { it.copy(pendingPermission = null) }
+        if (!granted || pending == null) {
+            _tagEditorState.update {
+                it.copy(
+                    isSaving = false,
+                    errorMessage = "Izin ubah file ditolak oleh sistem.",
+                )
+            }
+            return
+        }
+        _tagEditorState.update { it.copy(isSaving = true, errorMessage = null) }
+        viewModelScope.launch {
+            submitTagWrite(pending)
+        }
+    }
+
+    fun dismissTagEditor() {
+        _tagEditorState.value = TagEditorUiState()
+    }
+
+    private suspend fun submitTagWrite(tags: EditableAudioTags) {
+        when (val outcome = audioTagEditor.writeTags(tags)) {
+            is TagWriteOutcome.Success -> {
+                val updated = outcome.updatedTags
+                val updatedStats = audioTagEditor.resolveUpdatedFileStats(updated.uri)
+                libraryRepository.updateTrackTags(
+                    trackId = updated.trackId,
+                    title = updated.title,
+                    artist = updated.artist,
+                    album = updated.album,
+                    sizeBytes = updatedStats?.first,
+                    dateModifiedSec = updatedStats?.second,
+                )
+                _tagEditorState.value = TagEditorUiState(
+                    isOpen = true,
+                    track = _tagEditorState.value.track?.copy(
+                        title = updated.title,
+                        artist = updated.artist,
+                        album = updated.album,
+                    ),
+                    tags = updated,
+                    isLoading = false,
+                    isSaving = false,
+                    savedSuccessfully = true,
+                )
+            }
+            is TagWriteOutcome.NeedsPermission -> {
+                _tagEditorState.update {
+                    it.copy(
+                        isSaving = false,
+                        pendingPermission = outcome,
+                    )
+                }
+            }
+            is TagWriteOutcome.Failure -> {
+                _tagEditorState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = outcome.message,
+                    )
+                }
+            }
+        }
+    }
+
     private fun filterAndSortTracks(
         tracks: List<Track>,
         query: String,
@@ -597,6 +807,8 @@ class AstralViewModelFactory(
                 libraryRepository = container.libraryRepository,
                 preferencesRepository = container.preferencesRepository,
                 playbackManager = container.playbackManager,
+                equalizerController = container.equalizerController,
+                audioTagEditor = container.audioTagEditor,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

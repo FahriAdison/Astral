@@ -94,6 +94,42 @@ interface TrackDao {
         channelCount: Int?,
     )
 
+    @Query(
+        """
+        UPDATE tracks
+        SET title = :title,
+            artist = :artist,
+            album = :album,
+            sizeBytes = :sizeBytes,
+            dateModifiedSec = :dateModifiedSec
+        WHERE id = :trackId
+        """
+    )
+    suspend fun updateTrackTags(
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        sizeBytes: Long,
+        dateModifiedSec: Long,
+    )
+
+    @Query(
+        """
+        UPDATE tracks
+        SET title = :title,
+            artist = :artist,
+            album = :album
+        WHERE id = :trackId
+        """
+    )
+    suspend fun updateTrackMetadataOnly(
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+    )
+
     @Query("SELECT COUNT(*) FROM tracks")
     suspend fun countTracks(): Int
 }

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
@@ -81,6 +82,7 @@ fun HomeScreen(
     onOpenFavorites: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     modifier: Modifier = Modifier,
+    totalListenedMinutes: Long = 0L,
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -222,6 +224,16 @@ fun HomeScreen(
                                 }
                             }
                         }
+                    }
+
+                    item(key = "listening_stat_strip") {
+                        Spacer(modifier = Modifier.height(AstralSpacing.Md))
+                        ListeningMinutesStatCard(
+                            minutesListened = totalListenedMinutes,
+                            trackCount = uiState.allTracks.size,
+                            favoriteCount = uiState.favoriteTracks.size,
+                            modifier = Modifier.padding(horizontal = AstralSpacing.ScreenHorizontal),
+                        )
                     }
 
                     if (uiState.recentlyPlayed.isNotEmpty()) {
@@ -394,6 +406,47 @@ private fun ContinueListeningCard(
                 tint = MaterialTheme.colorScheme.primary,
                 onClick = onTogglePlayPause,
             )
+        }
+    }
+}
+
+@Composable
+private fun ListeningMinutesStatCard(
+    minutesListened: Long,
+    trackCount: Int,
+    favoriteCount: Int,
+    modifier: Modifier = Modifier,
+) {
+    AstralSurfaceCard(
+        modifier = modifier.fillMaxWidth(),
+        emphasized = false,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column {
+                    Text(
+                        text = "$minutesListened Menit Didengarkan",
+                        style = AstralTypography.TrackTitleList,
+                    )
+                    Text(
+                        text = "$trackCount LAGU · $favoriteCount FAVORIT",
+                        style = AstralTypography.TechBadgeMono,
+                    )
+                }
+            }
         }
     }
 }

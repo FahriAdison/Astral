@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import com.fahriadison.astral.core.model.LyricLine
+import com.fahriadison.astral.core.model.LyricsResult
+import com.fahriadison.astral.core.model.LyricsSource
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.Dispatchers
@@ -17,23 +19,75 @@ class LocalLyricsLoader(
     private val context: Context,
 ) {
 
-    suspend fun loadSidecarLrc(track: Track): List<LyricLine> = withContext(Dispatchers.IO) {
-        val baseName = resolveBaseFileName(track) ?: return@withContext emptyList()
-        val lrcFileName = "$baseName.lrc"
+    suspend fun loadSidecarLrc(track: Track): List<LyricLine> = loadLyrics(track).lines
 
-        val directFile = File(track.folderPath, lrcFileName)
-        if (directFile.isFile && directFile.canRead() && directFile.length() in 1L..MAX_LRC_BYTES) {
-            val content = runCatching { directFile.readText(Charsets.UTF_8) }.getOrNull()
-            if (!content.isNullOrBlank()) {
-                return@withContext LrcParser.parse(content)
+    suspend fun loadLyrics(track: Track): LyricsResult = withContext(Dispatchers.IO) {
+        val baseName = resolveBaseFileName(track)
+        if (!baseName.isNullOrBlank()) {
+            val lrcFileName = "$baseName.lrc"
+            val candidateDirs = linkedSetOf(track.folderPath)
+            val artworkDir = track.artworkUri
+                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?.takeIf { it.scheme.equals("file", ignoreCase = true) }
+                ?.path
+                ?.let { File(it).parent }
+            if (!artworkDir.isNullOrBlank()) {
+                candidateDirs.add(artworkDir)
+            }
+
+            for (dirPath in candidateDirs) {
+                val fileText = readSidecarFromDirectory(dirPath, lrcFileName)
+                if (!fileText.isNullOrBlank()) {
+                    return@withContext buildLocalLrcResult(fileText)
+                }
+            }
+
+            val mediaStoreContent = readViaMediaStore(lrcFileName, track.folderPath)
+            if (!mediaStoreContent.isNullOrBlank()) {
+                return@withContext buildLocalLrcResult(mediaStoreContent)
             }
         }
 
-        val mediaStoreContent = readViaMediaStore(lrcFileName, track.folderPath)
-        if (!mediaStoreContent.isNullOrBlank()) {
-            return@withContext LrcParser.parse(mediaStoreContent)
+        val trackUri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return@withContext LyricsResult()
+        EmbeddedLyricsExtractor.extract(context, trackUri)
+    }
+
+    private fun buildLocalLrcResult(content: String): LyricsResult {
+        val synced = LrcParser.parse(content)
+        if (LrcParser.isSynced(synced)) {
+            return LyricsResult(
+                lines = synced,
+                source = LyricsSource.LOCAL_LRC,
+                isSynced = true,
+            )
         }
-        emptyList()
+        val plain = LrcParser.parseUnsynced(content)
+        return if (plain.isNotEmpty()) {
+            LyricsResult(
+                lines = plain,
+                source = LyricsSource.LOCAL_LRC,
+                isSynced = false,
+            )
+        } else {
+            LyricsResult()
+        }
+    }
+
+    private fun readSidecarFromDirectory(folderPath: String, lrcFileName: String): String? {
+        val directFile = File(folderPath, lrcFileName)
+        if (directFile.isFile && directFile.canRead() && directFile.length() in 1L..MAX_LRC_BYTES) {
+            val content = runCatching { directFile.readText(Charsets.UTF_8) }.getOrNull()
+            if (!content.isNullOrBlank()) return content
+        }
+        val dir = File(folderPath)
+        if (!dir.isDirectory || !dir.canRead()) return null
+        val matched = dir.listFiles()?.firstOrNull { candidate ->
+            candidate.isFile &&
+                candidate.canRead() &&
+                candidate.name.equals(lrcFileName, ignoreCase = true) &&
+                candidate.length() in 1L..MAX_LRC_BYTES
+        } ?: return null
+        return runCatching { matched.readText(Charsets.UTF_8) }.getOrNull()
     }
 
     private fun resolveBaseFileName(track: Track): String? {
@@ -50,7 +104,9 @@ class LocalLyricsLoader(
             }
         }.getOrNull()
 
-        val name = displayName?.takeIf { it.isNotBlank() } ?: return null
+        val name = displayName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
+            ?: return null
         val stem = name.substringBeforeLast('.')
         return stem.takeIf { it.isNotBlank() }
     }

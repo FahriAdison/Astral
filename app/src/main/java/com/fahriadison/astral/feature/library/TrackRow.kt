@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
@@ -43,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +65,8 @@ import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.Track
 import java.util.Locale
+
+val LocalAstralEditTags = staticCompositionLocalOf<((Track) -> Unit)?> { null }
 
 @Composable
 fun TrackRow(
@@ -312,6 +316,19 @@ fun TrackDetailSheet(
                 }
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                 DetailLine(label = "Folder", value = track.folderPath)
+            }
+
+            val onEditTags = LocalAstralEditTags.current
+            if (onEditTags != null) {
+                AstralSecondaryButton(
+                    text = "Edit Audio Tags",
+                    icon = Icons.Rounded.Edit,
+                    onClick = {
+                        onDismiss()
+                        onEditTags(track)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             AstralSecondaryButton(

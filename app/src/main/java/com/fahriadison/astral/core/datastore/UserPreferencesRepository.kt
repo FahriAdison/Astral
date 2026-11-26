@@ -7,16 +7,21 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.EqConfig
+import com.fahriadison.astral.core.model.EqConstants
+import com.fahriadison.astral.core.model.EqPresets
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -61,8 +66,18 @@ class UserPreferencesRepository(context: Context) {
                 lastRepeatMode = decodeRepeatMode(prefs[Keys.LAST_REPEAT_MODE]),
                 lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
                 lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
+                eqConfig = decodeEqConfig(prefs),
+                totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
             )
         }
+
+    val eqConfigFlow: Flow<EqConfig> = preferences
+        .map { it.eqConfig }
+        .distinctUntilChanged()
+
+    val totalListenedMsFlow: Flow<Long> = preferences
+        .map { it.totalListenedMs }
+        .distinctUntilChanged()
 
     suspend fun setVisualStyle(style: AstralVisualStyle) {
         dataStore.edit { it[Keys.VISUAL_STYLE] = style.name }
@@ -173,6 +188,38 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
+    suspend fun setEqConfig(config: EqConfig) {
+        val clampedBands = List(EqConstants.BAND_COUNT) { idx ->
+            (config.bandGainsDb.getOrNull(idx) ?: 0f)
+                .coerceIn(EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB)
+        }
+        val clampedPreamp = config.preampDb.coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB)
+        dataStore.edit { prefs ->
+            prefs[Keys.EQ_ENABLED] = config.enabled
+            prefs[Keys.EQ_PRESET_ID] = config.presetId
+            prefs[Keys.EQ_BANDS_JSON] = json.encodeToString(clampedBands)
+            prefs[Keys.EQ_PREAMP_DB] = clampedPreamp
+        }
+    }
+
+    suspend fun resetEqConfig(keepEnabled: Boolean = true) {
+        dataStore.edit { prefs ->
+            val currentEnabled = prefs[Keys.EQ_ENABLED] ?: false
+            prefs[Keys.EQ_ENABLED] = if (keepEnabled) currentEnabled else false
+            prefs[Keys.EQ_PRESET_ID] = EqPresets.Flat.id
+            prefs[Keys.EQ_BANDS_JSON] = json.encodeToString(EqConstants.FLAT_BANDS)
+            prefs[Keys.EQ_PREAMP_DB] = 0f
+        }
+    }
+
+    suspend fun addListenedMs(deltaMs: Long) {
+        if (deltaMs <= 0L) return
+        dataStore.edit { prefs ->
+            val updated = (prefs[Keys.TOTAL_LISTENED_MS] ?: 0L) + deltaMs
+            prefs[Keys.TOTAL_LISTENED_MS] = updated.coerceAtLeast(0L)
+        }
+    }
+
     private fun clearSessionKeys(prefs: androidx.datastore.preferences.core.MutablePreferences) {
         prefs.remove(Keys.LAST_QUEUE_IDS_JSON)
         prefs.remove(Keys.LAST_ORIGINAL_QUEUE_IDS_JSON)
@@ -188,6 +235,29 @@ class UserPreferencesRepository(context: Context) {
     private fun decodeQueue(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun decodeEqConfig(prefs: Preferences): EqConfig {
+        val enabled = prefs[Keys.EQ_ENABLED] ?: false
+        val presetId = prefs[Keys.EQ_PRESET_ID] ?: EqPresets.Flat.id
+        val preampDb = (prefs[Keys.EQ_PREAMP_DB] ?: 0f)
+            .coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB)
+        val rawBands = prefs[Keys.EQ_BANDS_JSON]
+        val parsed = if (rawBands.isNullOrBlank()) {
+            EqConstants.FLAT_BANDS
+        } else {
+            runCatching { json.decodeFromString<List<Float>>(rawBands) }.getOrNull()
+        }
+        val bands = List(EqConstants.BAND_COUNT) { idx ->
+            (parsed?.getOrNull(idx) ?: 0f)
+                .coerceIn(EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB)
+        }
+        return EqConfig(
+            enabled = enabled,
+            presetId = presetId,
+            bandGainsDb = bands,
+            preampDb = preampDb,
+        )
     }
 
     private fun decodeRepeatMode(raw: String?): RepeatMode {
@@ -225,5 +295,10 @@ class UserPreferencesRepository(context: Context) {
         val LAST_REPEAT_MODE = stringPreferencesKey("last_repeat_mode")
         val LAST_SOURCE_LABEL = stringPreferencesKey("last_source_label")
         val LAST_SCAN_EPOCH_MS = longPreferencesKey("last_scan_epoch_ms")
+        val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val EQ_PRESET_ID = stringPreferencesKey("eq_preset_id")
+        val EQ_BANDS_JSON = stringPreferencesKey("eq_bands_json")
+        val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
+        val TOTAL_LISTENED_MS = longPreferencesKey("total_listened_ms")
     }
 }

@@ -41,6 +41,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fahriadison.astral.core.designsystem.AstralBottomNav
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralGlassSurface
@@ -61,9 +62,13 @@ import com.fahriadison.astral.feature.library.ArtistDetailScreen
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import com.fahriadison.astral.feature.library.LibraryScreen
+import com.fahriadison.astral.feature.library.LocalAstralEditTags
+import com.fahriadison.astral.feature.player.EqualizerSheet
 import com.fahriadison.astral.feature.player.MiniPlayerBar
 import com.fahriadison.astral.feature.player.NowPlayingSheet
 import com.fahriadison.astral.feature.player.QueueSheet
+import com.fahriadison.astral.feature.player.SleepTimerSheet
+import com.fahriadison.astral.feature.player.TagEditorSheet
 import com.fahriadison.astral.feature.search.SearchScreen
 import com.fahriadison.astral.feature.settings.SettingsScreen
 
@@ -136,7 +141,16 @@ fun AstralAppShell(
 
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showQueue by rememberSaveable { mutableStateOf(false) }
+    var showEqualizer by rememberSaveable { mutableStateOf(false) }
+    var showSleepTimer by rememberSaveable { mutableStateOf(false) }
     var openFavoritesSignal by rememberSaveable { mutableIntStateOf(0) }
+
+    val lyricsResult by viewModel.lyricsResult.collectAsStateWithLifecycle()
+    val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
+    val eqConfig by viewModel.eqConfig.collectAsStateWithLifecycle()
+    val eqStatus by viewModel.eqStatus.collectAsStateWithLifecycle()
+    val totalListenedMinutes by viewModel.totalListenedMinutes.collectAsStateWithLifecycle()
+    val tagEditorState by viewModel.tagEditorState.collectAsStateWithLifecycle()
 
     LaunchedEffect(playbackState.currentTrack == null) {
         if (playbackState.currentTrack == null) {
@@ -256,7 +270,10 @@ fun AstralAppShell(
             innerPadding.calculateBottomPadding()
         }
 
-        CompositionLocalProvider(LocalAstralBottomBarPadding provides bottomOverlayPadding) {
+        CompositionLocalProvider(
+            LocalAstralBottomBarPadding provides bottomOverlayPadding,
+            LocalAstralEditTags provides { track -> viewModel.openTagEditor(track) },
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -289,6 +306,7 @@ fun AstralAppShell(
                         navigateToTab(AstralRoutes.LIBRARY)
                     },
                     onOpenAlbum = ::openAlbumDetail,
+                    totalListenedMinutes = totalListenedMinutes,
                 )
             }
             composable(AstralRoutes.LIBRARY) {
@@ -334,6 +352,10 @@ fun AstralAppShell(
                     onOpenAppSettings = onOpenAppSettings,
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onBack = { navController.popBackStack() },
+                    eqConfig = eqConfig,
+                    sleepTimerState = sleepTimerState,
+                    onOpenEqualizer = { showEqualizer = true },
+                    onOpenSleepTimer = { showSleepTimer = true },
                 )
             }
             composable(
@@ -376,6 +398,9 @@ fun AstralAppShell(
             NowPlayingSheet(
                 visible = showNowPlaying,
                 playbackState = playbackState,
+                lyricsResult = lyricsResult,
+                eqEnabled = eqConfig.enabled,
+                sleepTimerState = sleepTimerState,
                 usePureBlack = uiState.preferences.usePureBlack,
                 onDismiss = { showNowPlaying = false },
                 onTogglePlayPause = { viewModel.togglePlayPause() },
@@ -387,6 +412,9 @@ fun AstralAppShell(
                 onCycleRepeat = { viewModel.cycleRepeatMode() },
                 onToggleFavorite = { track -> viewModel.toggleFavorite(track) },
                 onOpenQueue = { showQueue = true },
+                onOpenEqualizer = { showEqualizer = true },
+                onOpenSleepTimer = { showSleepTimer = true },
+                onEditTags = { track -> viewModel.openTagEditor(track) },
             )
         }
 
@@ -400,5 +428,37 @@ fun AstralAppShell(
                 onClearQueue = { viewModel.clearQueue() },
             )
         }
+
+        if (showEqualizer) {
+            EqualizerSheet(
+                eqConfig = eqConfig,
+                status = eqStatus,
+                onDismiss = { showEqualizer = false },
+                onToggleEnabled = viewModel::setEqEnabled,
+                onSelectPreset = viewModel::selectEqPreset,
+                onPreviewBand = viewModel::previewEqBand,
+                onCommitBand = viewModel::commitEqBand,
+                onPreviewPreamp = viewModel::previewEqPreamp,
+                onCommitPreamp = viewModel::commitEqPreamp,
+                onReset = viewModel::resetEqualizer,
+            )
+        }
+
+        if (showSleepTimer) {
+            SleepTimerSheet(
+                sleepTimerState = sleepTimerState,
+                onDismiss = { showSleepTimer = false },
+                onSelectMinutes = viewModel::startSleepTimerMinutes,
+                onSelectEndOfTrack = viewModel::startSleepTimerEndOfTrack,
+                onCancelTimer = viewModel::cancelSleepTimer,
+            )
+        }
+
+        TagEditorSheet(
+            state = tagEditorState,
+            onDismiss = viewModel::dismissTagEditor,
+            onUpdateTags = viewModel::updateEditingTags,
+            onSave = viewModel::saveEditedTags,
+        )
     }
 }

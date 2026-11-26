@@ -1,6 +1,7 @@
 package com.fahriadison.astral
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -12,10 +13,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
@@ -47,7 +50,25 @@ class MainActivity : ComponentActivity() {
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+            val tagEditorState by viewModel.tagEditorState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
+
+            val writePermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartIntentSenderForResult(),
+            ) { result ->
+                viewModel.onWritePermissionResult(result.resultCode == Activity.RESULT_OK)
+            }
+
+            LaunchedEffect(tagEditorState.pendingPermission) {
+                val pending = tagEditorState.pendingPermission ?: return@LaunchedEffect
+                runCatching {
+                    writePermissionLauncher.launch(
+                        IntentSenderRequest.Builder(pending.intentSender).build(),
+                    )
+                }.onFailure {
+                    viewModel.onWritePermissionResult(false)
+                }
+            }
 
             val targetAccent = if (uiState.preferences.dynamicArtworkAccent) {
                 playbackState.dynamicAccentArgb?.let { Color(it) } ?: AstralColors.AccentDefault

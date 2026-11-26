@@ -2,6 +2,7 @@ package com.fahriadison.astral.core.datastore
 
 import androidx.compose.runtime.Immutable
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.RepeatMode
 
 @Immutable
@@ -25,4 +26,6 @@ data class UserPreferences(
     val lastRepeatMode: RepeatMode = RepeatMode.OFF,
     val lastSourceLabel: String = "LIBRARY",
     val lastScanEpochMs: Long = 0L,
+    val eqConfig: EqConfig = EqConfig(),
+    val totalListenedMs: Long = 0L,
 )

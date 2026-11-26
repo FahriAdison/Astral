@@ -42,7 +42,16 @@ class AstralPlaybackService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private lateinit var playbackManager: PlaybackManager
+    private lateinit var equalizerController: AstralEqualizerController
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
+
+    private val audioSessionListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                equalizerController.attachToAudioSession(audioSessionId)
+            }
+        }
+    }
 
     private val analyticsListener = object : AnalyticsListener {
         override fun onAudioInputFormatChanged(
@@ -61,6 +70,7 @@ class AstralPlaybackService : MediaSessionService() {
         super.onCreate()
         val container = (application as AstralApp).container
         playbackManager = container.playbackManager
+        equalizerController = container.equalizerController
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(NOTIFICATION_CHANNEL_ID)
@@ -83,7 +93,11 @@ class AstralPlaybackService : MediaSessionService() {
             .build()
 
         player.addAnalyticsListener(analyticsListener)
+        player.addListener(audioSessionListener)
         exoPlayer = player
+        if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET && player.audioSessionId > 0) {
+            equalizerController.attachToAudioSession(player.audioSessionId)
+        }
 
         serviceScope.launch {
             container.preferencesRepository.preferences
@@ -184,6 +198,8 @@ class AstralPlaybackService : MediaSessionService() {
             mediaSession = null
         }
         exoPlayer?.run {
+            equalizerController.detachSession(audioSessionId)
+            removeListener(audioSessionListener)
             removeAnalyticsListener(analyticsListener)
             release()
             exoPlayer = null

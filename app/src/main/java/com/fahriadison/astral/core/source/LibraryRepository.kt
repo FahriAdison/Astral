@@ -12,6 +12,7 @@ import com.fahriadison.astral.core.database.entity.toDomain
 import com.fahriadison.astral.core.datastore.UserPreferences
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.model.AudioSpec
+import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.ScanSummary
@@ -34,6 +35,8 @@ class LibraryRepository(
     private val scanMutex = Mutex()
 
     val preferences: Flow<UserPreferences> = preferencesRepository.preferences
+    val eqConfigFlow: Flow<EqConfig> = preferencesRepository.eqConfigFlow
+    val totalListenedMsFlow: Flow<Long> = preferencesRepository.totalListenedMsFlow
 
     val allTracks: Flow<List<Track>> = trackDao.observeAllTracks()
         .map { rows -> rows.map { it.toDomain() } }
@@ -153,6 +156,45 @@ class LibraryRepository(
             bitrateKbps = spec.bitrateKbps,
             channelCount = spec.channelCount,
         )
+    }
+
+    suspend fun updateTrackTags(
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String,
+        sizeBytes: Long?,
+        dateModifiedSec: Long?,
+    ) {
+        if (sizeBytes != null && sizeBytes > 0L && dateModifiedSec != null && dateModifiedSec > 0L) {
+            trackDao.updateTrackTags(
+                trackId = trackId,
+                title = title,
+                artist = artist,
+                album = album,
+                sizeBytes = sizeBytes,
+                dateModifiedSec = dateModifiedSec,
+            )
+        } else {
+            trackDao.updateTrackMetadataOnly(
+                trackId = trackId,
+                title = title,
+                artist = artist,
+                album = album,
+            )
+        }
+    }
+
+    suspend fun addListenedMs(deltaMs: Long) {
+        preferencesRepository.addListenedMs(deltaMs)
+    }
+
+    suspend fun setEqConfig(config: EqConfig) {
+        preferencesRepository.setEqConfig(config)
+    }
+
+    suspend fun resetEqConfig(keepEnabled: Boolean = true) {
+        preferencesRepository.resetEqConfig(keepEnabled)
     }
 
     suspend fun recordPlay(trackId: String) {

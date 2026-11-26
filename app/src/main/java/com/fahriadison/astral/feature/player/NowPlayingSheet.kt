@@ -13,11 +13,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,8 +46,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -60,14 +62,12 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,8 +81,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -97,6 +102,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.fahriadison.astral.core.audio.LrcParser
 import com.fahriadison.astral.core.designsystem.ArtworkMeshBackdrop
@@ -113,10 +119,15 @@ import com.fahriadison.astral.core.designsystem.HairlineWaveform
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
 import com.fahriadison.astral.core.model.AstralVisualStyle
-import com.fahriadison.astral.core.model.LyricLine
+import com.fahriadison.astral.core.model.LyricsResult
+import com.fahriadison.astral.core.model.LyricsSource
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.model.SleepTimerState
+import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -129,6 +140,9 @@ private val SheetSpringSpec = spring<Float>(
 fun NowPlayingSheet(
     visible: Boolean,
     playbackState: PlaybackState,
+    lyricsResult: LyricsResult,
+    eqEnabled: Boolean,
+    sleepTimerState: SleepTimerState,
     usePureBlack: Boolean,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -140,6 +154,9 @@ fun NowPlayingSheet(
     onCycleRepeat: () -> Unit,
     onToggleFavorite: (Track) -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onEditTags: (Track) -> Unit,
 ) {
     val track = playbackState.currentTrack ?: return
     val density = LocalDensity.current
@@ -147,7 +164,7 @@ fun NowPlayingSheet(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     var showAudioInfo by rememberSaveable { mutableStateOf(false) }
-    var showLyricsSheet by rememberSaveable { mutableStateOf(false) }
+    var showFullLyrics by rememberSaveable { mutableStateOf(false) }
     var scrubFraction by remember(track.id) { mutableStateOf<Float?>(null) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -178,15 +195,15 @@ fun NowPlayingSheet(
         }
 
         BackHandler(enabled = visible && !isClosing) {
-            animateClose()
+            if (showFullLyrics) {
+                showFullLyrics = false
+            } else {
+                animateClose()
+            }
         }
 
         val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
-        val canvasColor = when {
-            usePureBlack -> AstralColors.PureBlack
-            isLiquid -> AstralColors.Void
-            else -> AstralColors.Void
-        }
+        val canvasColor = if (usePureBlack) AstralColors.PureBlack else AstralColors.Void
         val expandFraction = (1f - (offsetY.value / fullHeightPx)).coerceIn(0f, 1f)
         val sheetCorner = ((1f - expandFraction) * 24f).dp
 
@@ -202,12 +219,20 @@ fun NowPlayingSheet(
             playbackState.positionMs
         }
 
-        val activeLyricIndex = remember(playbackState.lyricsLines, displayPositionMs) {
-            LrcParser.findActiveLineIndex(playbackState.lyricsLines, displayPositionMs)
+        val activeLyricIndex = remember(lyricsResult.lines, displayPositionMs, lyricsResult.isSynced) {
+            if (lyricsResult.isSynced) {
+                LrcParser.findActiveLineIndex(lyricsResult.lines, displayPositionMs)
+            } else {
+                -1
+            }
         }
-        val activeLyricText = playbackState.lyricsLines.getOrNull(activeLyricIndex)?.text
+        val activeLyricText = if (lyricsResult.isSynced) {
+            lyricsResult.lines.getOrNull(activeLyricIndex)?.text
+        } else {
+            lyricsResult.lines.firstOrNull()?.text
+        }
+        val remainingSleepMs by rememberSleepRemainingMs(sleepTimerState)
 
-        // Scrim underneath sheet so Activity window layers blend naturally during drag.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -295,421 +320,502 @@ fun NowPlayingSheet(
                     )
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .nestedScroll(nestedScrollConnection)
-                        .verticalScroll(scrollState)
-                        .padding(horizontal = AstralSpacing.ScreenHorizontal)
-                        .padding(top = AstralSpacing.Sm, bottom = AstralSpacing.Xl),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(bottom = AstralSpacing.Sm)
-                            .widthIn(min = 38.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x42FFFFFF)),
-                    )
-
-                    val headerContent: @Composable () -> Unit = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                Crossfade(
+                    targetState = showFullLyrics,
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    label = "player_lyrics_mode_switch",
+                ) { inLyricsMode ->
+                    if (inLyricsMode) {
+                        FullScreenLyricsPane(
+                            track = track,
+                            playbackState = playbackState,
+                            lyricsResult = lyricsResult,
+                            activeLyricIndex = activeLyricIndex,
+                            displayFraction = displayFraction,
+                            displayPositionMs = displayPositionMs,
+                            isLiquid = isLiquid,
+                            onCloseLyrics = { showFullLyrics = false },
+                            onDismissSheet = { animateClose() },
+                            onSeekToPosition = onSeekToPosition,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipPrevious = onSkipPrevious,
+                            onSkipNext = onSkipNext,
+                            onToggleFavorite = { onToggleFavorite(track) },
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .nestedScroll(nestedScrollConnection)
+                                .verticalScroll(scrollState)
+                                .padding(horizontal = AstralSpacing.ScreenHorizontal)
+                                .padding(top = AstralSpacing.Sm, bottom = AstralSpacing.Xl),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            AstralIconButton(
-                                icon = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Tutup layar pemutar",
-                                onClick = { animateClose() },
+                            Box(
+                                modifier = Modifier
+                                    .padding(bottom = AstralSpacing.Sm)
+                                    .widthIn(min = 38.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x42FFFFFF)),
                             )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+
+                            val headerContent: @Composable () -> Unit = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    AstralIconButton(
+                                        icon = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Tutup layar pemutar",
+                                        onClick = { animateClose() },
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            text = "PLAYING FROM ${playbackState.sourceLabel}",
+                                            style = AstralTypography.TechBadgeMono,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    AstralIconButton(
+                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        contentDescription = "Buka antrean putar",
+                                        onClick = onOpenQueue,
+                                    )
+                                }
+                            }
+
+                            if (isLiquid) {
+                                AstralGlassSurface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                                    tier = AstralGlassTier.SheetHeader,
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = 2.dp),
+                                ) {
+                                    headerContent()
+                                }
+                            } else {
+                                headerContent()
+                            }
+
+                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+
+                            val artScale by animateFloatAsState(
+                                targetValue = if (playbackState.isPlaying) 1.0f else 0.90f,
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 240f),
+                                label = "artwork_pause_pose",
+                            )
+                            var artDragX by remember(track.id) { mutableFloatStateOf(0f) }
+                            val animatedArtDragX by animateFloatAsState(
+                                targetValue = artDragX,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                                label = "artwork_swipe_offset",
+                            )
+                            val artSwipeThresholdPx = with(density) { 72.dp.toPx() }
+                            val currentOnNext by rememberUpdatedState(onSkipNext)
+                            val currentOnPrev by rememberUpdatedState(onSkipPrevious)
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .pointerInput(track.id) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { artDragX = 0f },
+                                            onHorizontalDrag = { _, dragAmount ->
+                                                artDragX += dragAmount
+                                            },
+                                            onDragEnd = {
+                                                when {
+                                                    artDragX <= -artSwipeThresholdPx -> currentOnNext()
+                                                    artDragX >= artSwipeThresholdPx -> currentOnPrev()
+                                                }
+                                                artDragX = 0f
+                                            },
+                                            onDragCancel = { artDragX = 0f },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = "PLAYING FROM ${playbackState.sourceLabel}",
-                                    style = AstralTypography.TechBadgeMono,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                val artworkShape = RoundedCornerShape(16.dp)
+                                Surface(
+                                    modifier = Modifier
+                                        .widthIn(max = 336.dp)
+                                        .fillMaxWidth(0.86f)
+                                        .aspectRatio(1f)
+                                        .graphicsLayer {
+                                            scaleX = artScale
+                                            scaleY = artScale
+                                            translationX = (animatedArtDragX * 0.30f).coerceIn(-88f, 88f)
+                                        }
+                                        .clip(artworkShape),
+                                    color = AstralColors.Surface1,
+                                    shape = artworkShape,
+                                    border = BorderStroke(
+                                        AstralShapeTokens.HairlineStroke,
+                                        if (isLiquid) astralSpecularRimBrush(emphasized = true) else SolidColor(Color(0x26FFFFFF)),
+                                    ),
+                                ) {
+                                    Crossfade(
+                                        targetState = track.artworkUri,
+                                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                        label = "now_playing_art_crossfade",
+                                    ) { artUri ->
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MusicNote,
+                                                contentDescription = null,
+                                                tint = AstralColors.TextSecondary,
+                                                modifier = Modifier.size(56.dp),
+                                            )
+                                            if (!artUri.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = artUri,
+                                                    contentDescription = "${track.album} album artwork",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+
+                            AudioTelemetryPill(
+                                audioSpec = playbackState.activeAudioSpec ?: track.audioSpec,
+                                fallbackLabel = if (track.mimeType.isNotBlank()) track.mimeType.uppercase(Locale.US) else "LOCAL AUDIO",
+                                onClick = { showAudioInfo = true },
+                            )
+
+                            Spacer(modifier = Modifier.height(AstralSpacing.Md))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AnimatedContent(
+                                    targetState = track,
+                                    transitionSpec = {
+                                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(140, easing = FastOutSlowInEasing))
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    label = "now_playing_metadata",
+                                ) { displayed ->
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Text(
+                                            text = displayed.title,
+                                            style = AstralTypography.TrackTitleLarge,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee(initialDelayMillis = 3_000),
+                                        )
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Text(
+                                            text = "${displayed.artist} · ${displayed.album}",
+                                            style = AstralTypography.SubtitleMeta.copy(
+                                                color = AstralColors.TextPrimary.copy(alpha = 0.72f),
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                AstralIconButton(
+                                    icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (track.isFavorite) "Hapus dari favorit" else "Tambah ke favorit",
+                                    tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
+                                    onClick = { onToggleFavorite(track) },
                                 )
                             }
-                            AstralIconButton(
-                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = "Buka antrean putar",
-                                onClick = onOpenQueue,
-                            )
-                        }
-                    }
 
-                    if (isLiquid) {
-                        AstralGlassSurface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
-                            tier = AstralGlassTier.SheetHeader,
-                            contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = 2.dp),
-                        ) {
-                            headerContent()
-                        }
-                    } else {
-                        headerContent()
-                    }
-
-                    Spacer(modifier = Modifier.height(AstralSpacing.Lg))
-
-                    // Tactile Play/Pause artwork pose + horizontal swipe-to-skip with spring snapback.
-                    val artScale by animateFloatAsState(
-                        targetValue = if (playbackState.isPlaying) 1.0f else 0.90f,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 240f),
-                        label = "artwork_pause_pose",
-                    )
-                    var artDragX by remember(track.id) { mutableFloatStateOf(0f) }
-                    val animatedArtDragX by animateFloatAsState(
-                        targetValue = artDragX,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
-                        label = "artwork_swipe_offset",
-                    )
-                    val artSwipeThresholdPx = with(density) { 72.dp.toPx() }
-                    val currentOnNext by rememberUpdatedState(onSkipNext)
-                    val currentOnPrev by rememberUpdatedState(onSkipPrevious)
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pointerInput(track.id) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = { artDragX = 0f },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        artDragX += dragAmount
-                                    },
-                                    onDragEnd = {
-                                        when {
-                                            artDragX <= -artSwipeThresholdPx -> currentOnNext()
-                                            artDragX >= artSwipeThresholdPx -> currentOnPrev()
-                                        }
-                                        artDragX = 0f
-                                    },
-                                    onDragCancel = { artDragX = 0f },
-                                )
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val artworkShape = RoundedCornerShape(16.dp)
-                        Surface(
-                            modifier = Modifier
-                                .widthIn(max = 336.dp)
-                                .fillMaxWidth(0.86f)
-                                .aspectRatio(1f)
-                                .graphicsLayer {
-                                    scaleX = artScale
-                                    scaleY = artScale
-                                    translationX = (animatedArtDragX * 0.30f).coerceIn(-88f, 88f)
-                                }
-                                .clip(artworkShape),
-                            color = AstralColors.Surface1,
-                            shape = artworkShape,
-                            border = BorderStroke(
-                                AstralShapeTokens.HairlineStroke,
-                                if (isLiquid) astralSpecularRimBrush(emphasized = true) else SolidColor(Color(0x26FFFFFF)),
-                            ),
-                        ) {
-                            Crossfade(
-                                targetState = track.artworkUri,
-                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                                label = "now_playing_art_crossfade",
-                            ) { artUri ->
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center,
+                            if (lyricsResult.lines.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                                val lyricShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+                                        .clip(lyricShape)
+                                        .clickable(role = Role.Button) { showFullLyrics = true },
+                                    color = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1,
+                                    shape = lyricShape,
+                                    border = BorderStroke(
+                                        AstralShapeTokens.HairlineStroke,
+                                        if (isLiquid) astralSpecularRimBrush() else SolidColor(AstralColors.BorderSubtle),
+                                    ),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MusicNote,
-                                        contentDescription = null,
-                                        tint = AstralColors.TextSecondary,
-                                        modifier = Modifier.size(56.dp),
+                                    Row(
+                                        modifier = Modifier.padding(
+                                            horizontal = AstralSpacing.Md,
+                                            vertical = AstralSpacing.Sm,
+                                        ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                                    ) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            AnimatedContent(
+                                                targetState = activeLyricText ?: "...",
+                                                transitionSpec = {
+                                                    fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(120))
+                                                },
+                                                label = "inline_lyric_preview",
+                                            ) { lineText ->
+                                                Text(
+                                                    text = lineText,
+                                                    style = AstralTypography.SubtitleMeta.copy(
+                                                        color = if (activeLyricText != null) {
+                                                            AstralColors.TextPrimary
+                                                        } else {
+                                                            AstralColors.TextSecondary
+                                                        },
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        val sourceTag = when (lyricsResult.source) {
+                                            LyricsSource.LOCAL_LRC -> ".LRC"
+                                            LyricsSource.EMBEDDED_SYNCED, LyricsSource.EMBEDDED_PLAIN -> "EMBED"
+                                            LyricsSource.NONE -> ""
+                                        }
+                                        if (sourceTag.isNotEmpty()) {
+                                            Text(
+                                                text = sourceTag,
+                                                style = AstralTypography.TechBadgeMono.copy(
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(AstralSpacing.Md))
+
+                            HairlineWaveform(
+                                amplitudes = playbackState.waveformAmplitudes,
+                                progress = displayFraction,
+                                onSeek = { fraction -> scrubFraction = fraction },
+                                onSeekFinished = {
+                                    val target = scrubFraction
+                                    scrubFraction = null
+                                    if (target != null) {
+                                        onSeekToFraction(target)
+                                    }
+                                },
+                                onSeekCanceled = { scrubFraction = null },
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = formatMillis(displayPositionMs),
+                                    style = AstralTypography.TechBadgeMono,
+                                )
+                                Text(
+                                    text = formatMillis(playbackState.durationMs),
+                                    style = AstralTypography.TechBadgeMono,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+
+                            val squircle = RoundedCornerShape(AstralShapeTokens.PrimaryControlCorner)
+                            val playInteraction = remember { MutableInteractionSource() }
+                            val playPressed by playInteraction.collectIsPressedAsState()
+                            val playScale by animateFloatAsState(
+                                targetValue = if (playPressed) 0.90f else 1f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
+                                label = "play_squircle_press",
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                            ) {
+                                AstralIconButton(
+                                    icon = Icons.Rounded.SkipPrevious,
+                                    contentDescription = "Lagu sebelumnya",
+                                    onClick = onSkipPrevious,
+                                )
+
+                                Surface(
+                                    modifier = Modifier
+                                        .size(60.dp)
+                                        .graphicsLayer {
+                                            scaleX = playScale
+                                            scaleY = playScale
+                                        }
+                                        .clip(squircle)
+                                        .clickable(
+                                            interactionSource = playInteraction,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = onTogglePlayPause,
+                                        ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    shape = squircle,
+                                    border = if (isLiquid) {
+                                        BorderStroke(
+                                            AstralShapeTokens.HairlineStroke,
+                                            astralSpecularRimBrush(emphasized = true),
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = playbackState.isPlaying,
+                                            transitionSpec = {
+                                                fadeIn(tween(150)) togetherWith fadeOut(tween(100))
+                                            },
+                                            label = "play_pause_glyph",
+                                        ) { playing ->
+                                            Icon(
+                                                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (playing) "Pause" else "Play",
+                                                modifier = Modifier.size(30.dp),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                AstralIconButton(
+                                    icon = Icons.Rounded.SkipNext,
+                                    contentDescription = "Lagu berikutnya",
+                                    onClick = onSkipNext,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(AstralSpacing.Xl))
+
+                            val utilityContent: @Composable () -> Unit = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    UtilityToggleButton(
+                                        icon = Icons.Rounded.Shuffle,
+                                        contentDescription = if (playbackState.isShuffled) "Matikan shuffle" else "Aktifkan shuffle",
+                                        active = playbackState.isShuffled,
+                                        onClick = onToggleShuffle,
                                     )
-                                    if (!artUri.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = artUri,
-                                            contentDescription = "${track.album} album artwork",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
+                                    UtilityToggleButton(
+                                        icon = if (playbackState.repeatMode == RepeatMode.ONE) {
+                                            Icons.Rounded.RepeatOne
+                                        } else {
+                                            Icons.Rounded.Repeat
+                                        },
+                                        contentDescription = playbackState.repeatMode.label,
+                                        active = playbackState.repeatMode != RepeatMode.OFF,
+                                        onClick = onCycleRepeat,
+                                    )
+                                    UtilityToggleButton(
+                                        icon = Icons.Rounded.Lyrics,
+                                        contentDescription = "Buka lirik layar penuh",
+                                        active = lyricsResult.lines.isNotEmpty(),
+                                        onClick = { showFullLyrics = true },
+                                    )
+                                    UtilityToggleButton(
+                                        icon = Icons.Rounded.GraphicEq,
+                                        contentDescription = "Equalizer 10-band",
+                                        active = eqEnabled,
+                                        onClick = onOpenEqualizer,
+                                    )
+                                    UtilityToggleButton(
+                                        icon = Icons.Rounded.Bedtime,
+                                        contentDescription = "Sleep Timer",
+                                        active = sleepTimerState.isActive,
+                                        onClick = onOpenSleepTimer,
+                                    )
+                                    UtilityToggleButton(
+                                        icon = Icons.Rounded.Info,
+                                        contentDescription = "Detail teknis audio dan Edit Tags",
+                                        active = false,
+                                        onClick = { showAudioInfo = true },
+                                    )
+                                }
+                            }
+
+                            if (isLiquid) {
+                                AstralGlassSurface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                                    tier = AstralGlassTier.SheetHeader,
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = AstralSpacing.Xs),
+                                ) {
+                                    utilityContent()
+                                }
+                            } else {
+                                utilityContent()
+                            }
+
+                            if (sleepTimerState.isActive) {
+                                Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                                val badgeLabel = when (sleepTimerState.type) {
+                                    SleepTimerType.DURATION -> "SLEEP TIMER · ${formatSleepRemainingShort(remainingSleepMs)}"
+                                    SleepTimerType.END_OF_TRACK -> "SLEEP TIMER · AKHIR LAGU"
+                                    SleepTimerType.OFF -> ""
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(AstralShapeTokens.PillCorner))
+                                        .clickable(role = Role.Button, onClick = onOpenSleepTimer),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(AstralShapeTokens.PillCorner),
+                                    border = BorderStroke(
+                                        AstralShapeTokens.HairlineStroke,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Bedtime,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = badgeLabel,
+                                            style = AstralTypography.TechBadgeMono.copy(
+                                                color = MaterialTheme.colorScheme.primary,
+                                            ),
                                         )
                                     }
                                 }
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(AstralSpacing.Lg))
-
-                    AudioTelemetryPill(
-                        audioSpec = playbackState.activeAudioSpec ?: track.audioSpec,
-                        fallbackLabel = if (track.mimeType.isNotBlank()) track.mimeType.uppercase(Locale.US) else "LOCAL AUDIO",
-                        onClick = { showAudioInfo = true },
-                    )
-
-                    Spacer(modifier = Modifier.height(AstralSpacing.Md))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AnimatedContent(
-                            targetState = track,
-                            transitionSpec = {
-                                fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                                    fadeOut(tween(140, easing = FastOutSlowInEasing))
-                            },
-                            modifier = Modifier.weight(1f),
-                            label = "now_playing_metadata",
-                        ) { displayed ->
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = displayed.title,
-                                    style = AstralTypography.TrackTitleLarge,
-                                    maxLines = 1,
-                                    modifier = Modifier.basicMarquee(initialDelayMillis = 3_000),
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = "${displayed.artist} · ${displayed.album}",
-                                    style = AstralTypography.SubtitleMeta.copy(
-                                        color = AstralColors.TextPrimary.copy(alpha = 0.72f),
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        AstralIconButton(
-                            icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = if (track.isFavorite) "Hapus dari favorit" else "Tambah ke favorit",
-                            tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
-                            onClick = { onToggleFavorite(track) },
-                        )
-                    }
-
-                    if (playbackState.lyricsLines.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(AstralSpacing.Sm))
-                        val lyricShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                                .clip(lyricShape)
-                                .clickable(role = Role.Button) { showLyricsSheet = true },
-                            color = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1,
-                            shape = lyricShape,
-                            border = BorderStroke(
-                                AstralShapeTokens.HairlineStroke,
-                                if (isLiquid) astralSpecularRimBrush() else SolidColor(AstralColors.BorderSubtle),
-                            ),
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(
-                                    horizontal = AstralSpacing.Md,
-                                    vertical = AstralSpacing.Sm,
-                                ),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                AnimatedContent(
-                                    targetState = activeLyricText ?: "...",
-                                    transitionSpec = {
-                                        fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(120))
-                                    },
-                                    label = "inline_lyric_preview",
-                                ) { lineText ->
-                                    Text(
-                                        text = lineText,
-                                        style = AstralTypography.SubtitleMeta.copy(
-                                            color = if (activeLyricText != null) {
-                                                AstralColors.TextPrimary
-                                            } else {
-                                                AstralColors.TextSecondary
-                                            },
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(AstralSpacing.Md))
-
-                    HairlineWaveform(
-                        amplitudes = playbackState.waveformAmplitudes,
-                        progress = displayFraction,
-                        onSeek = { fraction -> scrubFraction = fraction },
-                        onSeekFinished = {
-                            val target = scrubFraction
-                            scrubFraction = null
-                            if (target != null) {
-                                onSeekToFraction(target)
-                            }
-                        },
-                        onSeekCanceled = { scrubFraction = null },
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = formatMillis(displayPositionMs),
-                            style = AstralTypography.TechBadgeMono,
-                        )
-                        Text(
-                            text = formatMillis(playbackState.durationMs),
-                            style = AstralTypography.TechBadgeMono,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(AstralSpacing.Lg))
-
-                    val squircle = RoundedCornerShape(AstralShapeTokens.PrimaryControlCorner)
-                    val playInteraction = remember { MutableInteractionSource() }
-                    val playPressed by playInteraction.collectIsPressedAsState()
-                    val playScale by animateFloatAsState(
-                        targetValue = if (playPressed) 0.90f else 1f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
-                        label = "play_squircle_press",
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        AstralIconButton(
-                            icon = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Lagu sebelumnya",
-                            onClick = onSkipPrevious,
-                        )
-
-                        Surface(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .graphicsLayer {
-                                    scaleX = playScale
-                                    scaleY = playScale
-                                }
-                                .clip(squircle)
-                                .clickable(
-                                    interactionSource = playInteraction,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClick = onTogglePlayPause,
-                                ),
-                            color = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            shape = squircle,
-                            border = if (isLiquid) {
-                                BorderStroke(
-                                    AstralShapeTokens.HairlineStroke,
-                                    astralSpecularRimBrush(emphasized = true),
-                                )
-                            } else {
-                                null
-                            },
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AnimatedContent(
-                                    targetState = playbackState.isPlaying,
-                                    transitionSpec = {
-                                        fadeIn(tween(150)) togetherWith fadeOut(tween(100))
-                                    },
-                                    label = "play_pause_glyph",
-                                ) { playing ->
-                                    Icon(
-                                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (playing) "Pause" else "Play",
-                                        modifier = Modifier.size(30.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        AstralIconButton(
-                            icon = Icons.Rounded.SkipNext,
-                            contentDescription = "Lagu berikutnya",
-                            onClick = onSkipNext,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(AstralSpacing.Xl))
-
-                    val utilityContent: @Composable () -> Unit = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            UtilityToggleButton(
-                                icon = Icons.Rounded.Shuffle,
-                                contentDescription = if (playbackState.isShuffled) "Matikan shuffle" else "Aktifkan shuffle",
-                                active = playbackState.isShuffled,
-                                onClick = onToggleShuffle,
-                            )
-                            UtilityToggleButton(
-                                icon = if (playbackState.repeatMode == RepeatMode.ONE) {
-                                    Icons.Rounded.RepeatOne
-                                } else {
-                                    Icons.Rounded.Repeat
-                                },
-                                contentDescription = playbackState.repeatMode.label,
-                                active = playbackState.repeatMode != RepeatMode.OFF,
-                                onClick = onCycleRepeat,
-                            )
-                            UtilityToggleButton(
-                                icon = Icons.Rounded.Lyrics,
-                                contentDescription = "Lirik lokal .lrc",
-                                active = playbackState.lyricsLines.isNotEmpty(),
-                                onClick = { showLyricsSheet = true },
-                            )
-                            UtilityToggleButton(
-                                icon = Icons.Rounded.Info,
-                                contentDescription = "Detail teknis audio",
-                                active = false,
-                                onClick = { showAudioInfo = true },
-                            )
-                            UtilityToggleButton(
-                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = "Antrean putar",
-                                active = false,
-                                onClick = onOpenQueue,
-                            )
-                        }
-                    }
-
-                    if (isLiquid) {
-                        AstralGlassSurface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
-                            tier = AstralGlassTier.SheetHeader,
-                            contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = AstralSpacing.Xs),
-                        ) {
-                            utilityContent()
-                        }
-                    } else {
-                        utilityContent()
-                    }
                 }
             }
         }
-    }
-
-    val outerActiveLyricIndex = remember(playbackState.lyricsLines, playbackState.positionMs) {
-        LrcParser.findActiveLineIndex(playbackState.lyricsLines, playbackState.positionMs)
     }
 
     if (showAudioInfo) {
@@ -717,114 +823,152 @@ fun NowPlayingSheet(
             track = track,
             activeAudioSpec = playbackState.activeAudioSpec,
             onDismiss = { showAudioInfo = false },
-        )
-    }
-
-    if (showLyricsSheet) {
-        LyricsPreviewSheet(
-            track = track,
-            lines = playbackState.lyricsLines,
-            activeIndex = outerActiveLyricIndex,
-            onDismiss = { showLyricsSheet = false },
-            onSeekToLine = { timeMs ->
-                onSeekToPosition(timeMs)
-            },
+            onEditTags = { onEditTags(track) },
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LyricsPreviewSheet(
+private fun FullScreenLyricsPane(
     track: Track,
-    lines: List<LyricLine>,
-    activeIndex: Int,
-    onDismiss: () -> Unit,
-    onSeekToLine: (Long) -> Unit,
+    playbackState: PlaybackState,
+    lyricsResult: LyricsResult,
+    activeLyricIndex: Int,
+    displayFraction: Float,
+    displayPositionMs: Long,
+    isLiquid: Boolean,
+    onCloseLyrics: () -> Unit,
+    onDismissSheet: () -> Unit,
+    onSeekToPosition: (Long) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onToggleFavorite: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
+    var isUserScrolling by remember(track.id) { mutableStateOf(false) }
 
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && activeIndex < lines.size) {
-            listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                isUserScrolling = true
+            }
         }
     }
 
-    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
-    val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
+    LaunchedEffect(isUserScrolling, activeLyricIndex) {
+        if (isUserScrolling) {
+            delay(3_200L)
+            if (!listState.isScrollInProgress) {
+                isUserScrolling = false
+            }
+        }
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = sheetBg,
-        contentColor = AstralColors.TextPrimary,
-        shape = RoundedCornerShape(
-            topStart = AstralShapeTokens.SheetCorner,
-            topEnd = AstralShapeTokens.SheetCorner,
-        ),
+    LaunchedEffect(activeLyricIndex, isUserScrolling, lyricsResult.isSynced) {
+        if (lyricsResult.isSynced && !isUserScrolling && activeLyricIndex in lyricsResult.lines.indices) {
+            val viewportHeight = listState.layoutInfo.viewportSize.height
+            val centerOffset = if (viewportHeight > 0) -(viewportHeight * 0.34f).toInt() else -180
+            listState.animateScrollToItem(index = activeLyricIndex, scrollOffset = centerOffset)
+        }
+    }
+
+    val accent = MaterialTheme.colorScheme.primary
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = AstralSpacing.ScreenHorizontal)
+            .padding(top = AstralSpacing.Sm, bottom = AstralSpacing.Lg),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .heightIn(max = 520.dp),
-        ) {
-            val headerColumn: @Composable () -> Unit = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+        // Compact header bar with artwork thumbnail + back-to-artwork action
+        val headerBar: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                AstralIconButton(
+                    icon = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Tutup layar pemutar",
+                    onClick = onDismissSheet,
+                )
+                TrackArtworkThumbnail(
+                    artworkUri = track.artworkUri,
+                    contentDescription = "${track.album} art",
+                    modifier = Modifier.size(40.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Synced Lyrics (.lrc)",
-                        style = AstralTypography.TrackTitleLarge,
+                        text = track.title,
+                        style = AstralTypography.TrackTitleList,
+                        maxLines = 1,
+                        modifier = Modifier.basicMarquee(initialDelayMillis = 2_500),
                     )
                     Text(
-                        text = "${track.title} · ${track.artist}",
+                        text = track.artist,
                         style = AstralTypography.SubtitleMeta,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                AstralIconButton(
+                    icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (track.isFavorite) "Hapus favorit" else "Tambah favorit",
+                    tint = if (track.isFavorite) accent else AstralColors.TextSecondary,
+                    onClick = onToggleFavorite,
+                )
+                AstralIconButton(
+                    icon = Icons.Rounded.Album,
+                    contentDescription = "Kembali ke sampul album",
+                    tint = accent,
+                    onClick = onCloseLyrics,
+                )
             }
-            if (isLiquid) {
-                AstralGlassSurface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
-                    shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
-                    tier = AstralGlassTier.SheetHeader,
-                    contentPadding = PaddingValues(
-                        horizontal = AstralSpacing.Md,
-                        vertical = AstralSpacing.Sm,
-                    ),
-                ) {
-                    headerColumn()
-                }
-            } else {
+        }
+
+        if (isLiquid) {
+            AstralGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
+                tier = AstralGlassTier.SheetHeader,
+                contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = 4.dp),
+            ) {
+                headerBar()
+            }
+        } else {
+            headerBar()
+        }
+
+        Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (lyricsResult.lines.isEmpty()) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Sm),
-                ) {
-                    headerColumn()
-                }
-            }
-            HorizontalDivider(
-                thickness = AstralShapeTokens.HairlineStroke,
-                color = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle,
-            )
-            if (lines.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(AstralSpacing.Xxl),
+                        .align(Alignment.Center)
+                        .padding(AstralSpacing.Lg),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
                 ) {
-                    Text(
-                        text = "Lirik lokal belum tersedia",
-                        style = AstralTypography.TrackTitleList,
+                    Icon(
+                        imageVector = Icons.Rounded.Lyrics,
+                        contentDescription = null,
+                        tint = AstralColors.TextSecondary,
+                        modifier = Modifier.size(36.dp),
                     )
-                    Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                     Text(
-                        text = "Letakkan file .lrc dengan nama sama di folder ${track.folderPath} untuk menampilkan sinkronisasi lirik.",
+                        text = "Lirik belum tersedia",
+                        style = AstralTypography.TrackTitleLarge,
+                    )
+                    Text(
+                        text = "Letakkan file .lrc dengan nama sama di folder ${track.folderPath} atau sisipkan lirik pada tag file audio.",
                         style = AstralTypography.SubtitleMeta,
                         textAlign = TextAlign.Center,
                     )
@@ -832,46 +976,178 @@ private fun LyricsPreviewSheet(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(
-                        horizontal = AstralSpacing.ScreenHorizontal,
-                        vertical = AstralSpacing.Md,
-                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    0.07f to Color.Black,
+                                    0.90f to Color.Black,
+                                    1f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
+                    contentPadding = PaddingValues(vertical = 44.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(
-                        items = lines,
+                        items = lyricsResult.lines,
                         key = { idx, line -> "${idx}_${line.timeMs}" },
                     ) { index, line ->
-                        val isActive = index == activeIndex
+                        val isActive = lyricsResult.isSynced && index == activeLyricIndex
+                        val isPast = lyricsResult.isSynced && activeLyricIndex >= 0 && index < activeLyricIndex
+                        val lineAlpha by animateFloatAsState(
+                            targetValue = when {
+                                !lyricsResult.isSynced -> 0.88f
+                                isActive -> 1.0f
+                                isPast -> 0.36f
+                                else -> 0.56f
+                            },
+                            animationSpec = tween(durationMillis = 220),
+                            label = "lyric_line_alpha",
+                        )
+                        val rowShape = RoundedCornerShape(12.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                                .clip(RoundedCornerShape(AstralShapeTokens.ButtonCorner))
-                                .clickable { onSeekToLine(line.timeMs) }
-                                .padding(
-                                    horizontal = AstralSpacing.Sm,
-                                    vertical = AstralSpacing.Sm,
-                                ),
+                                .clip(rowShape)
+                                .background(if (isActive) accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable(
+                                    enabled = lyricsResult.isSynced && line.timeMs >= 0L,
+                                    role = Role.Button,
+                                ) {
+                                    isUserScrolling = false
+                                    onSeekToPosition(line.timeMs)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
                         ) {
                             Text(
-                                text = formatMillis(line.timeMs),
-                                style = AstralTypography.TechBadgeMono,
+                                text = line.text,
+                                style = if (isActive) {
+                                    MaterialTheme.typography.headlineSmall.copy(
+                                        fontSize = 23.sp,
+                                        lineHeight = 30.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AstralColors.TextPrimary,
+                                    )
+                                } else {
+                                    MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 18.sp,
+                                        lineHeight = 25.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AstralColors.TextPrimary.copy(alpha = lineAlpha),
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+
+                if (isUserScrolling && lyricsResult.isSynced && activeLyricIndex >= 0) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = AstralSpacing.Sm)
+                            .clip(RoundedCornerShape(AstralShapeTokens.PillCorner))
+                            .clickable(role = Role.Button) { isUserScrolling = false },
+                        color = AstralColors.Surface1,
+                        shape = RoundedCornerShape(AstralShapeTokens.PillCorner),
+                        border = BorderStroke(AstralShapeTokens.HairlineStroke, accent.copy(alpha = 0.5f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sync,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = line.text,
-                                style = AstralTypography.TrackTitleList.copy(
-                                    color = if (isActive) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
-                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                modifier = Modifier.weight(1f),
+                                text = "Sinkronkan ke lirik aktif",
+                                style = AstralTypography.TechBadgeMono.copy(color = accent),
                             )
                         }
                     }
                 }
             }
+        }
+
+        if (lyricsResult.source != LyricsSource.NONE) {
+            Text(
+                text = lyricsResult.source.attribution.uppercase(Locale.US),
+                style = AstralTypography.TechBadgeMono,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+
+        LinearProgressIndicator(
+            progress = { displayFraction },
+            color = accent,
+            trackColor = AstralColors.ScrubberInactive,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(CircleShape),
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(text = formatMillis(displayPositionMs), style = AstralTypography.TechBadgeMono)
+            Text(text = formatMillis(playbackState.durationMs), style = AstralTypography.TechBadgeMono)
+        }
+
+        Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            AstralIconButton(
+                icon = Icons.Rounded.SkipPrevious,
+                contentDescription = "Lagu sebelumnya",
+                onClick = onSkipPrevious,
+            )
+            val squircle = RoundedCornerShape(16.dp)
+            Surface(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(squircle)
+                    .clickable(role = Role.Button, onClick = onTogglePlayPause),
+                color = accent,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = squircle,
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+            AstralIconButton(
+                icon = Icons.Rounded.SkipNext,
+                contentDescription = "Lagu berikutnya",
+                onClick = onSkipNext,
+            )
         }
     }
 }
@@ -929,7 +1205,7 @@ private fun UtilityToggleButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (active) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(21.dp),
             )
         }
     }

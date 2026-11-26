@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
@@ -28,6 +30,7 @@ import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralGlassSurface
 import com.fahriadison.astral.core.designsystem.AstralGlassTier
 import com.fahriadison.astral.core.designsystem.AstralGlassTokens
+import com.fahriadison.astral.core.designsystem.AstralSecondaryButton
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
@@ -45,6 +48,7 @@ fun AudioInfoSheet(
     track: Track,
     activeAudioSpec: AudioSpec?,
     onDismiss: () -> Unit,
+    onEditTags: (() -> Unit)? = null,
 ) {
     val spec = activeAudioSpec ?: track.audioSpec
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -124,6 +128,17 @@ fun AudioInfoSheet(
                 SpecRow("Folder", track.folderPath)
                 SpecDivider()
                 SpecRow("Source URI", track.uri)
+            }
+            if (onEditTags != null) {
+                AstralSecondaryButton(
+                    text = "Edit Audio Tags",
+                    icon = Icons.Rounded.Edit,
+                    onClick = {
+                        onDismiss()
+                        onEditTags()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             Spacer(modifier = Modifier.height(AstralSpacing.Xs))
         }

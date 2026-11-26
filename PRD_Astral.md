@@ -4,7 +4,7 @@
 | :--- | :--- |
 | **Nama Produk** | **Astral** |
 | **Platform Target** | Android Native (minSdk 26 / Android 8.0+, targetSdk 35 / Android 15) |
-| **Status Dokumen** | v1.0 — Base Form & Architecture Blueprint (Siap Eksekusi Agent) |
+| **Status Dokumen** | v1.1 — Revised post-execution (M0-M5 + Phase 2 shipped, Liquid Glass adopted) |
 | **AI Coding Agent** | Antigravity CLI (`agy`) — Model 4 Hydrogen |
 | **Repository Utama (Source)** | `https://github.com/FahriAdison/Astral` |
 | **Repository Builder (CI/CD)** | `https://github.com/codexgpt497-ai/astral-builder` |
@@ -33,9 +33,10 @@ Bagian ini adalah aturan kerja wajib bagi **Antigravity Model 4 Hydrogen** saat 
 2. **Manajemen Memori Termux (RAM 4GB)**:
    - Gunakan maksimal **2 subagent paralel** untuk tugas *read-only* (riset/baca file).
    - Lakukan semua operasi penulisan/edit kode secara **sekuensial** (satu per satu) untuk mencegah OOM (Out of Memory).
-3. **Wajib Aktivasi Skill Anti-Slop**: Sebelum membuat atau memodifikasi komponen UI apa pun, agen wajib memuat dan menerapkan skill anti-slop yang terpasang di Antigravity (seperti `antislop-code`, `antislop-layoutmobile`, dan `rtk` jika tersedia).
-4. **Wajib Diff Review Sebelum Push**: Jangan langsung `git push` ke `FahriAdison/Astral` tanpa persetujuan user. Selalu ekspor ringkasan perubahan/diff ke `/sdcard/Download/` terlebih dahulu untuk direview user.
-5. **Keamanan Token**: Jangan pernah menulis (hardcode) Personal Access Token (PAT) GitHub di dalam kode sumber, skrip yang di-commit, atau log. Token dibaca secara dinamis dari file environment lokal (misal `~/.astral.env`) yang tidak masuk ke Git.
+3. **Wajib Aktivasi Skill Anti-Slop**: Sebelum membuat atau memodifikasi komponen UI apa pun, agen wajib memuat dan menerapkan skill anti-slop yang terpasang di Antigravity (`antislop`, `antislop-ui`, `antislop-layoutmobile`, `antislop-code`).
+4. **Wajib Diff Review Sebelum Push**: Jangan langsung `git push` ke `FahriAdison/Astral` tanpa persetujuan user. Selalu ekspor ringkasan perubahan/diff terlebih dahulu untuk direview user (atau oleh review subagent independen).
+5. **Keamanan Token**: Jangan pernah menulis (hardcode) Personal Access Token (PAT) GitHub di dalam kode sumber, skrip yang di-commit, atau log. Token dibaca secara dinamis dari file environment lokal (misal `~/.astral.env`) yang tidak masuk ke Git. Secret CI (`ASTRAL_SOURCE_TOKEN`, `ASTRAL_KEYSTORE_B64`, `ASTRAL_KEYSTORE_PASSWORD`, `ASTRAL_KEY_ALIAS`, `ASTRAL_KEY_PASSWORD`) disimpan di GitHub Actions Secrets repo builder.
+6. **Code Review Gate (v1.1)**: Setiap feature drop besar direview oleh subagent independen sebelum push. Temuan critical/major wajib diperbaiki sebelum build.
 
 ### 2.2 Strategi Thinking Budget (`xhigh` vs `high`)
 Gunakan level thinking secara adaptif agar hasil arsitektur tajam tanpa memboroskan waktu dan konteks pada tugas rutin:
@@ -122,7 +123,7 @@ Berdasarkan analisis screenshot referensi dari user:
 ### 4.3 Daftar Larangan Keras Anti AI-Slop
 Agen **DILARANG** menerapkan pola berikut:
 - **NO Generic AI Gradients**: Tidak boleh ada gradien ungu-biru neon, cyan-magenta, atau mesh gradient mencolok.
-- **NO Heavy Glassmorphism Stacking**: Hindari berlapis-lapis `Modifier.blur()` yang berat bagi GPU HP RAM 4GB dan membuat teks sulit dibaca. Gunakan permukaan solid/translucent ringan dengan hairline border.
+- **NO Heavy Glassmorphism Stacking**: Hindari berlapis-lapis `Modifier.blur()` yang berat bagi GPU HP RAM 4GB dan membuat teks sulit dibaca. **Revisi v1.1 (Owner-adopted)**: estetika **Liquid Glass** resmi diadopsi sebagai tema default — blur/light-diffusion hanya pada surface KECIL (mini-player, bottom nav, sheet header) via `hazeEffect` (maksimal 1 instance aktif), wajib fallback solid/translucent ringan untuk perangkat tanpa akselerasi blur, dan tetap DILARANG blur berlapis atau full-screen. Tema "Obsidian Solid" tetap tersedia sebagai opsi.
 - **NO Card-in-Card Clutter**: Jangan membungkus setiap baris lagu dalam `Card` terpisah dengan drop shadow tebal. Daftar lagu harus datar, bersih, dan dipisahkan spacing konsisten atau divider sangat tipis.
 - **NO Emoji sebagai Ikon UI**: Semua ikon harus menggunakan vector icon konsisten (Material Symbols Rounded/Outlined dengan ketebalan stroke seragam `1.75dp`–`2dp`).
 - **NO Placeholder / Dummy Data**: Jangan meninggalkan tombol mati atau data palsu; jika fitur masuk Fase 2 (misal Parametric EQ penuh), jangan tampilkan tombol kosong yang tidak berfungsi di Fase 1 — atau tampilkan secara rapi di menu *Audio Info / Coming Soon* sesuai cakupan.
@@ -318,3 +319,30 @@ Tugas sekarang (Milestone M0):
 - Tulis hasil analisis arsitektur ke docs/RESEARCH_NOTES.md.
 - Siapkan struktur scaffold proyek Android Native (Kotlin + Jetpack Compose + Media3) di repo ini dan siapkan draft file .github/workflows/build.yml untuk repo codexgpt497-ai/astral-builder.
 ```
+
+---
+
+## 10. Revision Log (v1.1 — Execution Status)
+
+### 10.1 Shipped
+| Milestone | Versi | Isi | Status |
+| :--- | :--- | :--- | :--- |
+| M0: Research & scaffold | v0.1.0 | Riset Namida/BitChord, `docs/RESEARCH_NOTES.md`, scaffold, CI draft | Selesai |
+| M1: Design system & data | v0.1.0 | Obsidian Studio tokens, Room, DataStore, Media Scanner | Selesai |
+| M2: Audio engine | v0.1.0 | Media3 service, gapless, queue, waveform cache | Selesai |
+| M3: Core screens | v0.1.0 | Home/Library/Folders/Search/Now Playing | Selesai |
+| M4: Liquid Glass + README | v0.1.1 | Liquid Glass theme (opsional, default on), anti AI-look pass, README | Selesai |
+| M5: Feel research + bug hunt | v0.2.0 | Riset pola feel lintas app OSS, `docs/FEEL_RESEARCH.md`, bug hunt akar `docs/BUG_HUNT.md` | Selesai |
+| Phase 2 | v0.3.0 | Synced Lyrics full view, 10-band EQ (DynamicsProcessing), Tag Editor, Sleep Timer, listening stats | Selesai |
+
+### 10.2 Deviasi dari v1.0 (diadopsi owner)
+1. **Liquid Glass theme** menggantikan larangan absolut glassmorphism (lihat 4.3 revisi).
+2. **Release build signed** dengan keystore permanen via CI secrets (`ASTRAL_KEYSTORE_B64` dll) agar update APK bisa overwrite; default build variant = `release`.
+3. **Dual review gate**: diff review owner + subagent reviewer independen sebelum push.
+4. `PRD_Astral.md` ikut di-commit ke repo source (dokumen hidup, direvisi per fase).
+5. Referensi UI dikelola sebagai file di `docs/ui-references/` (16 referensi: Namida, BitChord, YTM, Apple Music) — dipelajari, tidak ditiru.
+
+### 10.3 Roadmap berikutnya (v0.4.0+, belum dieksekusi)
+- Synced lyrics: sumber online opsional (LrcLib API), embedded SYLT normalization.
+- EQ: genre/year di DB (butuh Room migration 1→2), curve editor lanjutan, AutoEQ import, ReplayGain.
+- Phase 3: Bit-Perfect USB DAC / AAudio exclusive, pluggable MusicSource (Navidrome/Subsonic, Jellyfin, WebDAV).

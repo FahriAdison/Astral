@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -16,9 +17,12 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
+import com.fahriadison.astral.core.model.LyricsResult
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.QueueEntry
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.model.SleepTimerState
+import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.source.LibraryRepository
 import kotlinx.coroutines.CancellationException
@@ -66,11 +70,18 @@ class PlaybackManager(
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
+    private val _lyricsResult = MutableStateFlow(LyricsResult())
+    val lyricsResult: StateFlow<LyricsResult> = _lyricsResult.asStateFlow()
+
+    private val _sleepTimerState = MutableStateFlow(SleepTimerState())
+    val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
+
     private var controller: MediaController? = null
     private var controllerDeferred: CompletableDeferred<MediaController>? = null
 
     private var positionTickerJob: Job? = null
     private var persistTickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var specJob: Job? = null
     private var waveformJob: Job? = null
     private var accentJob: Job? = null
@@ -84,6 +95,9 @@ class PlaybackManager(
 
     private var restoredStartPositionMs: Long = 0L
     private var lastRecordedTrackId: String? = null
+    private var lastListenSampleElapsedMs: Long = 0L
+    private var pendingListenMs: Long = 0L
+    private var sleepFadePreVolume: Float? = null
     private val extractionGeneration = AtomicLong(0L)
 
     init {
@@ -282,6 +296,8 @@ class PlaybackManager(
         waveformJob?.cancel()
         accentJob?.cancel()
         lyricsJob?.cancel()
+        cancelSleepTimer()
+        _lyricsResult.value = LyricsResult()
         _playbackState.value = PlaybackState(
             isShuffled = snapshot.isShuffled,
             repeatMode = snapshot.repeatMode,
@@ -493,26 +509,112 @@ class PlaybackManager(
     }
 
     fun flushSessionBlocking(positionMs: Long) {
+        if (_playbackState.value.isPlaying) {
+            sampleListenDeltaLocked()
+        }
+        val flushedListen = drainPendingListenMs()
         val snapshot = queueEngine.currentSnapshot()
-        if (snapshot.activeQueue.isEmpty() || !rememberLastQueueEnabled) return
+        if ((snapshot.activeQueue.isEmpty() || !rememberLastQueueEnabled) && flushedListen <= 0L) return
         val safePos = positionMs.coerceAtLeast(0L)
         val trackId = snapshot.currentEntry?.track?.id
         runBlocking(Dispatchers.IO) {
             withTimeoutOrNull(750L) {
-                sessionPersistMutex.withLock {
-                    if (!rememberLastQueueEnabled) return@withLock
-                    preferencesRepository.saveLastPlaybackSession(
-                        queueTrackIds = snapshot.activeQueue.map { it.track.id },
-                        originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
-                        currentIndex = snapshot.currentIndex.coerceAtLeast(0),
-                        trackId = trackId,
-                        positionMs = safePos,
-                        isShuffled = snapshot.isShuffled,
-                        repeatMode = snapshot.repeatMode,
-                        sourceLabel = snapshot.sourceLabel,
-                    )
+                if (flushedListen > 0L) {
+                    preferencesRepository.addListenedMs(flushedListen)
+                }
+                if (snapshot.activeQueue.isNotEmpty() && rememberLastQueueEnabled) {
+                    sessionPersistMutex.withLock {
+                        if (!rememberLastQueueEnabled) return@withLock
+                        preferencesRepository.saveLastPlaybackSession(
+                            queueTrackIds = snapshot.activeQueue.map { it.track.id },
+                            originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
+                            currentIndex = snapshot.currentIndex.coerceAtLeast(0),
+                            trackId = trackId,
+                            positionMs = safePos,
+                            isShuffled = snapshot.isShuffled,
+                            repeatMode = snapshot.repeatMode,
+                            sourceLabel = snapshot.sourceLabel,
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        val safeMinutes = minutes.coerceIn(1, 360)
+        sleepTimerJob?.cancel()
+        val totalMs = safeMinutes * 60_000L
+        val deadline = SystemClock.elapsedRealtime() + totalMs
+        _sleepTimerState.value = SleepTimerState(
+            type = SleepTimerType.DURATION,
+            deadlineElapsedMs = deadline,
+            durationMinutes = safeMinutes,
+        )
+        sleepTimerJob = mainScope.launch {
+            val fadeWindowMs = minOf(12_000L, totalMs / 3L)
+            var mcRef: MediaController? = null
+            try {
+                val preFadeDelay = (totalMs - fadeWindowMs).coerceAtLeast(0L)
+                if (preFadeDelay > 0L) {
+                    delay(preFadeDelay)
+                }
+                val mc = activeConnectedController()
+                if (mc != null && mc.isPlaying && fadeWindowMs >= 1_000L) {
+                    mcRef = mc
+                    val initialVolume = (sleepFadePreVolume ?: mc.volume).coerceIn(0.05f, 1f)
+                    sleepFadePreVolume = initialVolume
+                    val stepMs = 150L
+                    val steps = (fadeWindowMs / stepMs).toInt().coerceAtLeast(1)
+                    for (step in 1..steps) {
+                        val remaining = deadline - SystemClock.elapsedRealtime()
+                        if (remaining <= 0L) break
+                        val ratio = (1f - step.toFloat() / steps.toFloat()).coerceIn(0f, 1f)
+                        mc.volume = initialVolume * ratio
+                        delay(minOf(stepMs, remaining))
+                    }
+                } else {
+                    val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                    if (remaining > 0L) delay(remaining)
+                }
+                activeConnectedController()?.let { player ->
+                    if (player.isPlaying) {
+                        player.pause()
+                    }
+                }
+                _sleepTimerState.value = SleepTimerState()
+            } finally {
+                val vol = sleepFadePreVolume
+                if (vol != null) {
+                    val targetMc = mcRef ?: activeConnectedController()
+                    if (targetMc != null) {
+                        runCatching { targetMc.volume = vol }
+                    }
+                    sleepFadePreVolume = null
+                }
+            }
+        }
+    }
+
+    fun startSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        restoreFadeVolumeIfNeeded()
+        _sleepTimerState.value = SleepTimerState(type = SleepTimerType.END_OF_TRACK)
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        restoreFadeVolumeIfNeeded()
+        _sleepTimerState.value = SleepTimerState()
+    }
+
+    private fun restoreFadeVolumeIfNeeded() {
+        val prevVol = sleepFadePreVolume ?: return
+        sleepFadePreVolume = null
+        activeConnectedController()?.let { mc ->
+            runCatching { mc.volume = prevVol }
         }
     }
 
@@ -740,14 +842,28 @@ class PlaybackManager(
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         lastRecordedTrackId = null
+                        if (_sleepTimerState.value.type == SleepTimerType.END_OF_TRACK) {
+                            mc.pause()
+                            cancelSleepTimer()
+                        }
+                        flushListenTimeAsync(clearAnchor = true)
                         persistSessionNow(positionMs = 0L)
                     }
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (_sleepTimerState.value.type == SleepTimerType.END_OF_TRACK &&
+                        (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+                    ) {
+                        mc.pause()
+                        mc.seekTo(0L)
+                        cancelSleepTimer()
+                    }
                     if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                         lastRecordedTrackId = null
                     }
+                    flushListenTimeAsync(clearAnchor = !mc.isPlaying)
                     val idx = mc.currentMediaItemIndex
                     val snapshot = queueEngine.currentSnapshot()
                     val itemEntryId = mediaItem?.mediaMetadata?.extras?.getString("entryId")
@@ -777,6 +893,10 @@ class PlaybackManager(
                     newPosition: Player.PositionInfo,
                     reason: Int,
                 ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        sampleListenDeltaLocked()
+                        lastListenSampleElapsedMs = if (mc.isPlaying) SystemClock.elapsedRealtime() else 0L
+                    }
                     _playbackState.update { it.copy(positionMs = newPosition.positionMs.coerceAtLeast(0L)) }
                 }
 
@@ -788,10 +908,17 @@ class PlaybackManager(
     }
 
     private fun startTickers() {
+        lastListenSampleElapsedMs = SystemClock.elapsedRealtime()
         if (positionTickerJob?.isActive != true) {
             positionTickerJob = mainScope.launch {
                 while (isActive) {
                     val mc = activeConnectedController() ?: break
+                    if (mc.isPlaying) {
+                        sampleListenDeltaLocked()
+                        if (pendingListenMs >= 15_000L) {
+                            flushListenTimeAsync(clearAnchor = false)
+                        }
+                    }
                     _playbackState.update { state ->
                         state.copy(
                             positionMs = mc.currentPosition.coerceAtLeast(0L),
@@ -816,10 +943,41 @@ class PlaybackManager(
     }
 
     private fun stopTickers() {
+        sampleListenDeltaLocked()
+        flushListenTimeAsync(clearAnchor = true)
         positionTickerJob?.cancel()
         positionTickerJob = null
         persistTickerJob?.cancel()
         persistTickerJob = null
+    }
+
+    private fun sampleListenDeltaLocked() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastListenSampleElapsedMs > 0L) {
+            val step = (now - lastListenSampleElapsedMs).coerceIn(0L, 2_500L)
+            pendingListenMs += step
+        }
+        lastListenSampleElapsedMs = now
+    }
+
+    private fun drainPendingListenMs(): Long {
+        val amount = pendingListenMs
+        pendingListenMs = 0L
+        lastListenSampleElapsedMs = 0L
+        return amount
+    }
+
+    private fun flushListenTimeAsync(clearAnchor: Boolean) {
+        val amount = pendingListenMs
+        pendingListenMs = 0L
+        if (clearAnchor) {
+            lastListenSampleElapsedMs = 0L
+        }
+        if (amount > 0L) {
+            ioScope.launch {
+                preferencesRepository.addListenedMs(amount)
+            }
+        }
     }
 
     private fun syncAroundActiveItem(mc: MediaController, snapshot: QueueSnapshot) {
@@ -867,6 +1025,9 @@ class PlaybackManager(
     ) {
         val currentTrack = snapshot.currentEntry?.track
         val sameTrack = _playbackState.value.currentTrack?.id == currentTrack?.id
+        if (!sameTrack) {
+            _lyricsResult.value = LyricsResult()
+        }
         _playbackState.update { previous ->
             previous.copy(
                 queue = snapshot.activeQueue,
@@ -945,11 +1106,12 @@ class PlaybackManager(
     private fun triggerLyricsOnly(track: Track, gen: Long) {
         lyricsJob?.cancel()
         lyricsJob = mainScope.launch {
-            val lines = localLyricsLoader.loadSidecarLrc(track)
+            val result = localLyricsLoader.loadLyrics(track)
             if (extractionGeneration.get() == gen &&
                 _playbackState.value.currentTrack?.id == track.id
             ) {
-                _playbackState.update { it.copy(lyricsLines = lines) }
+                _lyricsResult.value = result
+                _playbackState.update { it.copy(lyricsLines = result.lines) }
             }
         }
     }

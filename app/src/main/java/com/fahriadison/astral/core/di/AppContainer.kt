@@ -2,7 +2,9 @@ package com.fahriadison.astral.core.di
 
 import android.content.Context
 import com.fahriadison.astral.core.audio.ArtworkAccentExtractor
+import com.fahriadison.astral.core.audio.AstralEqualizerController
 import com.fahriadison.astral.core.audio.AudioSpecExtractor
+import com.fahriadison.astral.core.audio.AudioTagEditor
 import com.fahriadison.astral.core.audio.LocalLyricsLoader
 import com.fahriadison.astral.core.audio.PlaybackManager
 import com.fahriadison.astral.core.audio.WaveformExtractor
@@ -68,6 +70,14 @@ class AppContainer(context: Context) {
 
     val localLyricsLoader: LocalLyricsLoader by lazy {
         LocalLyricsLoader(appContext)
+    }
+
+    val equalizerController: AstralEqualizerController by lazy {
+        AstralEqualizerController(preferencesRepository)
+    }
+
+    val audioTagEditor: AudioTagEditor by lazy {
+        AudioTagEditor(appContext)
     }
 
     val playbackManager: PlaybackManager by lazy {

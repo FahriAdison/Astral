@@ -6,7 +6,10 @@ object LrcParser {
 
     private val timeTagRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
     private val offsetRegex = Regex("""\[offset:\s*([+-]?\d+)\s*]""", RegexOption.IGNORE_CASE)
+    private val metadataTagRegex = Regex("""^\[(?:ti|ar|al|au|by|re|ve|length|offset):.*]$""", RegexOption.IGNORE_CASE)
     private val inlineWordTagRegex = Regex("""<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>""")
+
+    fun isSynced(lines: List<LyricLine>): Boolean = lines.any { it.timeMs >= 0L }
 
     fun parse(rawContent: String): List<LyricLine> {
         val cleaned = rawContent.removePrefix("\uFEFF")
@@ -54,15 +57,26 @@ object LrcParser {
         return entries.sortedBy { it.timeMs }
     }
 
+    fun parseUnsynced(rawContent: String): List<LyricLine> {
+        val cleaned = rawContent.removePrefix("\uFEFF")
+        if (cleaned.isBlank()) return emptyList()
+        return cleaned.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !metadataTagRegex.matches(it) }
+            .map { LyricLine(timeMs = -1L, text = it) }
+            .toList()
+    }
+
     fun findActiveLineIndex(lines: List<LyricLine>, positionMs: Long): Int {
-        if (lines.isEmpty()) return -1
+        if (lines.isEmpty() || !isSynced(lines)) return -1
         var low = 0
         var high = lines.lastIndex
         var result = -1
 
         while (low <= high) {
             val mid = (low + high) ushr 1
-            if (lines[mid].timeMs <= positionMs) {
+            val timeMs = lines[mid].timeMs
+            if (timeMs in 0L..positionMs) {
                 result = mid
                 low = mid + 1
             } else {

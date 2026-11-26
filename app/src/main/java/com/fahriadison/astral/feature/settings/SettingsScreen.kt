@@ -17,10 +17,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -46,6 +50,10 @@ import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.EqConfig
+import com.fahriadison.astral.core.model.EqPresets
+import com.fahriadison.astral.core.model.SleepTimerState
+import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import java.text.SimpleDateFormat
@@ -67,6 +75,10 @@ fun SettingsScreen(
     onRequestNotificationPermission: () -> Unit,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    eqConfig: EqConfig = EqConfig(),
+    sleepTimerState: SleepTimerState = SleepTimerState(),
+    onOpenEqualizer: () -> Unit = {},
+    onOpenSleepTimer: () -> Unit = {},
 ) {
     var folderDialogType by rememberSaveable { mutableStateOf<FolderRuleType?>(null) }
     val prefs = uiState.preferences
@@ -149,6 +161,41 @@ fun SettingsScreen(
                     description = "Ambil aksen terjaga kontrasnya dari sampul album aktif.",
                     checked = prefs.dynamicArtworkAccent,
                     onCheckedChange = viewModel::setDynamicArtworkAccent,
+                )
+            }
+        }
+
+        item(key = "dsp_tools") {
+            SectionTitle(title = "Audio DSP & Kontrol Waktu")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            val activePresetName = EqPresets.BUILT_INS
+                .firstOrNull { it.id == eqConfig.presetId }?.name
+                ?: if (eqConfig.presetId == "custom") "Custom" else "Flat"
+            AstralSurfaceCard {
+                SettingActionRow(
+                    title = "Equalizer 10-Band",
+                    description = if (eqConfig.enabled) {
+                        "Aktif · Preset $activePresetName"
+                    } else {
+                        "Nonaktif · Kurva respons dan preamp gain"
+                    },
+                    icon = Icons.Rounded.GraphicEq,
+                    onClick = onOpenEqualizer,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingActionRow(
+                    title = "Sleep Timer",
+                    description = when (sleepTimerState.type) {
+                        SleepTimerType.OFF -> "Nonaktif · Hentikan pemutaran otomatis"
+                        SleepTimerType.DURATION -> "Aktif · Target ${sleepTimerState.durationMinutes} menit"
+                        SleepTimerType.END_OF_TRACK -> "Aktif · Berhenti setelah lagu ini"
+                    },
+                    icon = Icons.Rounded.Bedtime,
+                    onClick = onOpenSleepTimer,
                 )
             }
         }
@@ -337,10 +384,54 @@ fun SettingsScreen(
 
 @Composable
 private fun SectionTitle(title: String) {
-    Text(
-        text = title,
-        style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = title.uppercase(Locale.US),
+            style = AstralTypography.TechBadgeMono.copy(color = MaterialTheme.colorScheme.primary),
+        )
+        HorizontalDivider(
+            thickness = AstralShapeTokens.HairlineStroke,
+            color = AstralColors.BorderSubtle,
+        )
+    }
+}
+
+@Composable
+private fun SettingActionRow(
+    title: String,
+    description: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .clickable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = AstralTypography.TrackTitleList,
+            )
+            Text(
+                text = description,
+                style = AstralTypography.SubtitleMeta,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = AstralColors.TextSecondary,
+        )
+    }
 }
 
 @Composable
