@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Astral</string>
+    <string name="playback_notification_channel_name">Playback</string>
+</resources>

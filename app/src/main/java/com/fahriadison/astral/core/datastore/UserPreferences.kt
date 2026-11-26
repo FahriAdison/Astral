@@ -1,0 +1,25 @@
+package com.fahriadison.astral.core.datastore
+
+import androidx.compose.runtime.Immutable
+import com.fahriadison.astral.core.model.RepeatMode
+
+@Immutable
+data class UserPreferences(
+    val usePureBlack: Boolean = false,
+    val dynamicArtworkAccent: Boolean = true,
+    val minDurationSeconds: Int = 15,
+    val includedFolders: Set<String> = emptySet(),
+    val excludedFolders: Set<String> = emptySet(),
+    val pauseOnHeadsetDisconnect: Boolean = true,
+    val gaplessPlayback: Boolean = true,
+    val rememberLastQueue: Boolean = true,
+    val lastQueueTrackIds: List<String> = emptyList(),
+    val lastOriginalQueueTrackIds: List<String> = emptyList(),
+    val lastQueueIndex: Int = 0,
+    val lastTrackId: String? = null,
+    val lastPositionMs: Long = 0L,
+    val lastShuffleEnabled: Boolean = false,
+    val lastRepeatMode: RepeatMode = RepeatMode.OFF,
+    val lastSourceLabel: String = "LIBRARY",
+    val lastScanEpochMs: Long = 0L,
+)

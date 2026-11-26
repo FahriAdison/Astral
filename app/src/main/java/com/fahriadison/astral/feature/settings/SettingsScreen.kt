@@ -1,0 +1,439 @@
+package com.fahriadison.astral.feature.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import com.fahriadison.astral.BuildConfig
+import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralFilterChip
+import com.fahriadison.astral.core.designsystem.AstralIconButton
+import com.fahriadison.astral.core.designsystem.AstralPrimaryButton
+import com.fahriadison.astral.core.designsystem.AstralSecondaryButton
+import com.fahriadison.astral.core.designsystem.AstralShapeTokens
+import com.fahriadison.astral.core.designsystem.AstralSpacing
+import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
+import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.feature.library.AstralUiState
+import com.fahriadison.astral.feature.library.AstralViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class FolderRuleType {
+    WHITELIST,
+    BLACKLIST,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    uiState: AstralUiState,
+    viewModel: AstralViewModel,
+    onRequestPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
+) {
+    var folderDialogType by remember { mutableStateOf<FolderRuleType?>(null) }
+    val prefs = uiState.preferences
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            horizontal = AstralSpacing.ScreenHorizontal,
+            vertical = AstralSpacing.Md,
+        ),
+        verticalArrangement = Arrangement.spacedBy(AstralSpacing.Lg),
+    ) {
+        item(key = "header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onBack != null) {
+                    AstralIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Kembali",
+                        onClick = onBack,
+                    )
+                }
+                Column {
+                    Text(
+                        text = "Settings",
+                        style = AstralTypography.DisplayTitle,
+                    )
+                    Text(
+                        text = "OBSIDIAN STUDIO · PREFERENSI LOKAL",
+                        style = AstralTypography.TechBadgeMono,
+                    )
+                }
+            }
+        }
+
+        item(key = "appearance") {
+            SectionTitle(title = "Tampilan")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                SettingToggleRow(
+                    title = "Pure OLED Black",
+                    description = "Gunakan latar #000000 murni sebagai pengganti #070709.",
+                    checked = prefs.usePureBlack,
+                    onCheckedChange = viewModel::setUsePureBlack,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Aksen Warna Dinamis",
+                    description = "Ambil aksen terjaga kontrasnya dari sampul album aktif.",
+                    checked = prefs.dynamicArtworkAccent,
+                    onCheckedChange = viewModel::setDynamicArtworkAccent,
+                )
+            }
+        }
+
+        item(key = "scanner") {
+            SectionTitle(title = "Pemindai & Filter Pustaka")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                Text(
+                    text = "Filter durasi minimum",
+                    style = AstralTypography.TrackTitleList,
+                )
+                Text(
+                    text = "Abaikan rekaman suara atau klip singkat di bawah batas ini.",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                ) {
+                    listOf(0, 15, 30, 60).forEach { seconds ->
+                        AstralFilterChip(
+                            label = if (seconds == 0) "Semua" else "${seconds}d",
+                            selected = prefs.minDurationSeconds == seconds,
+                            onClick = { viewModel.setMinDurationSeconds(seconds) },
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(AstralSpacing.Md))
+                HorizontalDivider(
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Md))
+
+                FolderRuleList(
+                    title = "Folder Whitelist",
+                    emptyHint = "Kosong (memindai seluruh folder audio yang diizinkan).",
+                    paths = prefs.includedFolders,
+                    onAddClick = { folderDialogType = FolderRuleType.WHITELIST },
+                    onRemovePath = viewModel::removeIncludedFolder,
+                )
+
+                Spacer(modifier = Modifier.height(AstralSpacing.Md))
+                HorizontalDivider(
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Md))
+
+                FolderRuleList(
+                    title = "Folder Blacklist",
+                    emptyHint = "Tidak ada folder yang dikecualikan.",
+                    paths = prefs.excludedFolders,
+                    onAddClick = { folderDialogType = FolderRuleType.BLACKLIST },
+                    onRemovePath = viewModel::removeExcludedFolder,
+                )
+
+                Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+                if (uiState.hasAudioPermission) {
+                    AstralPrimaryButton(
+                        text = if (uiState.isScanning) "Memindai pustaka..." else "Pindai Ulang Pustaka",
+                        icon = Icons.Rounded.Refresh,
+                        enabled = !uiState.isScanning,
+                        onClick = { viewModel.rescanLibrary() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    AstralPrimaryButton(
+                        text = "Izinkan Akses Audio",
+                        onClick = onRequestPermission,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (prefs.lastScanEpochMs > 0L) {
+                    Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                    Text(
+                        text = "Scan terakhir: ${formatTimestamp(prefs.lastScanEpochMs)}",
+                        style = AstralTypography.TechBadgeMono,
+                    )
+                }
+            }
+        }
+
+        item(key = "playback_prefs") {
+            SectionTitle(title = "Preferensi Pemutaran")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                SettingToggleRow(
+                    title = "Jeda saat headset dilepas",
+                    description = "Otomatis pause ketika perangkat audio eksternal terputus.",
+                    checked = prefs.pauseOnHeadsetDisconnect,
+                    onCheckedChange = viewModel::setPauseOnHeadsetDisconnect,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Gapless playback",
+                    description = "Transisi antar trek tanpa jeda hening tambahan.",
+                    checked = prefs.gaplessPlayback,
+                    onCheckedChange = viewModel::setGaplessPlayback,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Ingat antrean terakhir",
+                    description = "Simpan posisi lagu terakhir untuk Continue Listening.",
+                    checked = prefs.rememberLastQueue,
+                    onCheckedChange = viewModel::setRememberLastQueue,
+                )
+            }
+        }
+
+        item(key = "about") {
+            SectionTitle(title = "Tentang Aplikasi")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                Text(
+                    text = "Astral",
+                    style = AstralTypography.TrackTitleList,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                Text(
+                    text = "Versi ${BuildConfig.VERSION_NAME} · Obsidian Studio",
+                    style = AstralTypography.TechBadgeMono,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                Text(
+                    text = "Pemutar audio lokal Android Native berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
+                    style = AstralTypography.SubtitleMeta,
+                )
+            }
+            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+        }
+    }
+
+    folderDialogType?.let { ruleType ->
+        FolderPathDialog(
+            title = if (ruleType == FolderRuleType.WHITELIST) {
+                "Tambah Folder Whitelist"
+            } else {
+                "Tambah Folder Blacklist"
+            },
+            onDismiss = { folderDialogType = null },
+            onConfirm = { path ->
+                if (ruleType == FolderRuleType.WHITELIST) {
+                    viewModel.addIncludedFolder(path)
+                } else {
+                    viewModel.addExcludedFolder(path)
+                }
+                folderDialogType = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun SectionTitle(title: String) {
+    Text(
+        text = title,
+        style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+    )
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = AstralSpacing.Md),
+        ) {
+            Text(
+                text = title,
+                style = AstralTypography.TrackTitleList,
+            )
+            Text(
+                text = description,
+                style = AstralTypography.SubtitleMeta,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = AstralColors.TextSecondary,
+                uncheckedTrackColor = AstralColors.Surface2,
+                uncheckedBorderColor = AstralColors.BorderSubtle,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun FolderRuleList(
+    title: String,
+    emptyHint: String,
+    paths: Set<String>,
+    onAddClick: () -> Unit,
+    onRemovePath: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style = AstralTypography.TrackTitleList,
+            )
+            AstralSecondaryButton(
+                text = "Tambah",
+                icon = Icons.Rounded.Add,
+                onClick = onAddClick,
+            )
+        }
+        if (paths.isEmpty()) {
+            Text(
+                text = emptyHint,
+                style = AstralTypography.SubtitleMeta,
+            )
+        } else {
+            paths.sorted().forEach { path ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = path,
+                        style = AstralTypography.TechBadgeMono.copy(color = AstralColors.TextPrimary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AstralIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Hapus $path",
+                        tint = AstralColors.TextSecondary,
+                        onClick = { onRemovePath(path) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderPathDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var path by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AstralColors.Surface1,
+        titleContentColor = AstralColors.TextPrimary,
+        textContentColor = AstralColors.TextPrimary,
+        title = { Text(text = title, style = AstralTypography.TrackTitleLarge) },
+        text = {
+            OutlinedTextField(
+                value = path,
+                onValueChange = { path = it },
+                label = { Text("Path direktori") },
+                placeholder = { Text("/storage/emulated/0/Music") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(path) },
+                enabled = path.isNotBlank(),
+            ) {
+                Text("Simpan")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        },
+    )
+}
+
+private fun formatTimestamp(epochMs: Long): String {
+    val formatter = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.US)
+    return formatter.format(Date(epochMs))
+}

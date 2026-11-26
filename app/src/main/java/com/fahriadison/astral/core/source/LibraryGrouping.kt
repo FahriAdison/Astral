@@ -1,0 +1,121 @@
+package com.fahriadison.astral.core.source
+
+import com.fahriadison.astral.core.model.AlbumSortOrder
+import com.fahriadison.astral.core.model.AlbumSummary
+import com.fahriadison.astral.core.model.ArtistSortOrder
+import com.fahriadison.astral.core.model.ArtistSummary
+import com.fahriadison.astral.core.model.Track
+import java.util.Locale
+
+object LibraryGrouping {
+
+    fun groupAlbums(
+        tracks: List<Track>,
+        sortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
+    ): List<AlbumSummary> {
+        if (tracks.isEmpty()) return emptyList()
+
+        val grouped = tracks.groupBy { track ->
+            val id = track.albumId.trim()
+            if (id.isNotEmpty() && id != "0") {
+                "id:$id"
+            } else {
+                "name:${track.album.trim().lowercase(Locale.US)}::${track.artist.trim().lowercase(Locale.US)}"
+            }
+        }
+
+        val albums = grouped.map { (key, albumTracks) ->
+            val sortedTracks = albumTracks.sortedWith(
+                compareBy<Track> { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+            val primary = sortedTracks.first()
+            val artwork = sortedTracks.firstNotNullOfOrNull { it.artworkUri?.takeIf(String::isNotBlank) }
+            val distinctArtists = sortedTracks.map { it.artist.trim() }.distinct()
+            val artistLabel = if (distinctArtists.size <= 1) {
+                primary.artist
+            } else {
+                "Various Artists"
+            }
+            AlbumSummary(
+                albumId = key,
+                name = primary.album,
+                artist = artistLabel,
+                artworkUri = artwork,
+                tracks = sortedTracks,
+                totalDurationMs = sortedTracks.sumOf { it.durationMs },
+            )
+        }
+
+        return when (sortOrder) {
+            AlbumSortOrder.TITLE_ASC -> albums.sortedBy { it.name.lowercase(Locale.US) }
+            AlbumSortOrder.ARTIST_ASC -> albums.sortedWith(
+                compareBy<AlbumSummary> { it.artist.lowercase(Locale.US) }
+                    .thenBy { it.name.lowercase(Locale.US) },
+            )
+            AlbumSortOrder.TRACK_COUNT_DESC -> albums.sortedWith(
+                compareByDescending<AlbumSummary> { it.tracks.size }
+                    .thenBy { it.name.lowercase(Locale.US) },
+            )
+        }
+    }
+
+    fun groupArtists(
+        tracks: List<Track>,
+        sortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
+    ): List<ArtistSummary> {
+        if (tracks.isEmpty()) return emptyList()
+
+        val grouped = tracks.groupBy { it.artist.trim().lowercase(Locale.US) }
+        val artists = grouped.values.map { artistTracks ->
+            val sortedTracks = artistTracks.sortedWith(
+                compareBy<Track> { it.album.lowercase(Locale.US) }
+                    .thenBy { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+            val albums = groupAlbums(sortedTracks, AlbumSortOrder.TITLE_ASC)
+            val artwork = sortedTracks.firstNotNullOfOrNull { it.artworkUri?.takeIf(String::isNotBlank) }
+            ArtistSummary(
+                name = sortedTracks.first().artist,
+                albumCount = albums.size,
+                artworkUri = artwork,
+                tracks = sortedTracks,
+                albums = albums,
+            )
+        }
+
+        return when (sortOrder) {
+            ArtistSortOrder.NAME_ASC -> artists.sortedBy { it.name.lowercase(Locale.US) }
+            ArtistSortOrder.TRACK_COUNT_DESC -> artists.sortedWith(
+                compareByDescending<ArtistSummary> { it.tracks.size }
+                    .thenBy { it.name.lowercase(Locale.US) },
+            )
+        }
+    }
+
+    fun collectTracksUnderFolder(allTracks: List<Track>, folderPath: String): List<Track> {
+        val target = AudioFileFilter.normalizePath(folderPath)
+        if (target.isEmpty()) return emptyList()
+        return allTracks
+            .filter { track ->
+                val path = AudioFileFilter.normalizePath(track.folderPath)
+                path == target || path.startsWith("$target/")
+            }
+            .sortedWith(
+                compareBy<Track> { it.folderPath.lowercase(Locale.US) }
+                    .thenBy { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+    }
+
+    fun formatTotalDuration(totalMs: Long): String {
+        val totalMinutes = (totalMs / 60_000L).coerceAtLeast(0L)
+        val hours = totalMinutes / 60L
+        val minutes = totalMinutes % 60L
+        return if (hours > 0L) {
+            "${hours}j ${minutes}m"
+        } else {
+            "${minutes.coerceAtLeast(1L)} mnt"
+        }
+    }
+}

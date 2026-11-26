@@ -1,0 +1,82 @@
+package com.fahriadison.astral.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Upsert
+import com.fahriadison.astral.core.database.entity.TrackEntity
+import kotlinx.coroutines.flow.Flow
+
+data class TrackSignature(
+    val id: String,
+    val uri: String,
+    val sizeBytes: Long,
+    val dateModifiedSec: Long,
+    val durationMs: Long,
+    val folderPath: String,
+    val isFavorite: Boolean,
+)
+
+@Dao
+interface TrackDao {
+
+    @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
+    fun observeAllTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE ASC")
+    fun observeFavoriteTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE folderPath = :folderPath ORDER BY trackNumber ASC, title COLLATE NOCASE ASC")
+    fun observeTracksInFolder(folderPath: String): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT * FROM tracks
+        WHERE title LIKE '%' || :query || '%'
+           OR artist LIKE '%' || :query || '%'
+           OR album LIKE '%' || :query || '%'
+        ORDER BY title COLLATE NOCASE ASC
+        """
+    )
+    fun searchTracks(query: String): Flow<List<TrackEntity>>
+
+    @Query("SELECT id, uri, sizeBytes, dateModifiedSec, durationMs, folderPath, isFavorite FROM tracks")
+    suspend fun getAllTrackSignatures(): List<TrackSignature>
+
+    @Upsert
+    suspend fun upsertTracks(tracks: List<TrackEntity>)
+
+    @Query("DELETE FROM tracks WHERE id IN (:ids)")
+    suspend fun deleteTracksByIdsChunk(ids: List<String>)
+
+    @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE id = :trackId")
+    suspend fun setFavorite(trackId: String, isFavorite: Boolean)
+
+    @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
+    suspend fun getTrackById(trackId: String): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE id IN (:ids)")
+    suspend fun getTracksByIdsChunk(ids: List<String>): List<TrackEntity>
+
+    @Query(
+        """
+        UPDATE tracks
+        SET codec = :codec,
+            bitDepth = :bitDepth,
+            sampleRateHz = :sampleRateHz,
+            bitrateKbps = :bitrateKbps,
+            channelCount = :channelCount
+        WHERE id = :trackId
+        """
+    )
+    suspend fun updateAudioSpec(
+        trackId: String,
+        codec: String,
+        bitDepth: Int?,
+        sampleRateHz: Int?,
+        bitrateKbps: Int?,
+        channelCount: Int?,
+    )
+
+    @Query("SELECT COUNT(*) FROM tracks")
+    suspend fun countTracks(): Int
+}

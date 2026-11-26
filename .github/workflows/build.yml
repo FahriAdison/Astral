@@ -1,0 +1,66 @@
+# Draft CI/CD workflow intended for repository: codexgpt497-ai/astral-builder
+# Required secret in codexgpt497-ai/astral-builder:
+#   ASTRAL_SOURCE_TOKEN (PAT with Contents: Read-only access to FahriAdison/Astral)
+
+name: Build Astral APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA from FahriAdison/Astral"
+        required: false
+        default: "main"
+        type: string
+      build_variant:
+        description: "Android build variant"
+        required: false
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build (${{ inputs.build_variant }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout FahriAdison/Astral
+        uses: actions/checkout@v4
+        with:
+          repository: FahriAdison/Astral
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.ASTRAL_SOURCE_TOKEN }}
+
+      - name: Set up Temurin JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK and run unit tests
+        if: ${{ inputs.build_variant == 'debug' }}
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Build Release APK and run unit tests
+        if: ${{ inputs.build_variant == 'release' }}
+        run: ./gradlew testReleaseUnitTest assembleRelease --no-daemon --stacktrace
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Astral-${{ inputs.build_variant }}-${{ github.run_number }}
+          path: app/build/outputs/apk/${{ inputs.build_variant }}/*.apk
+          retention-days: 7
+          if-no-files-found: error

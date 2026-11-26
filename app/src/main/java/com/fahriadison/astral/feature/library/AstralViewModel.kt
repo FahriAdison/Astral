@@ -1,0 +1,521 @@
+package com.fahriadison.astral.feature.library
+
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.fahriadison.astral.core.audio.PlaybackManager
+import com.fahriadison.astral.core.datastore.UserPreferences
+import com.fahriadison.astral.core.datastore.UserPreferencesRepository
+import com.fahriadison.astral.core.di.AppContainer
+import com.fahriadison.astral.core.model.AlbumSortOrder
+import com.fahriadison.astral.core.model.AlbumSummary
+import com.fahriadison.astral.core.model.ArtistSortOrder
+import com.fahriadison.astral.core.model.ArtistSummary
+import com.fahriadison.astral.core.model.FolderNode
+import com.fahriadison.astral.core.model.LibraryTab
+import com.fahriadison.astral.core.model.PlaybackState
+import com.fahriadison.astral.core.model.Playlist
+import com.fahriadison.astral.core.model.ScanSummary
+import com.fahriadison.astral.core.model.SearchResults
+import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.model.TrackSortOrder
+import com.fahriadison.astral.core.source.FuzzyMatcher
+import com.fahriadison.astral.core.source.LibraryGrouping
+import com.fahriadison.astral.core.source.LibraryRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+@Immutable
+data class AstralUiState(
+    val hasAudioPermission: Boolean = false,
+    val permissionRequestedOnce: Boolean = false,
+    val isScanning: Boolean = false,
+    val scanError: String? = null,
+    val lastScanSummary: ScanSummary? = null,
+    val allTracks: List<Track> = emptyList(),
+    val tracks: List<Track> = emptyList(),
+    val favoriteTracks: List<Track> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+    val albums: List<AlbumSummary> = emptyList(),
+    val artists: List<ArtistSummary> = emptyList(),
+    val recentlyPlayed: List<Track> = emptyList(),
+    val mostPlayed: List<Track> = emptyList(),
+    val recentlyAddedAlbums: List<AlbumSummary> = emptyList(),
+    val folderRoots: List<FolderNode> = emptyList(),
+    val collapseSingleFolders: Boolean = false,
+    val selectedLibraryTab: LibraryTab = LibraryTab.TRACKS,
+    val searchQuery: String = "",
+    val instantSearchQuery: String = "",
+    val searchResults: SearchResults = SearchResults(),
+    val sortOrder: TrackSortOrder = TrackSortOrder.TITLE_ASC,
+    val albumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
+    val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
+    val preferences: UserPreferences = UserPreferences(),
+)
+
+private data class LocalUiControls(
+    val hasAudioPermission: Boolean,
+    val permissionRequestedOnce: Boolean = false,
+    val isScanning: Boolean = false,
+    val scanError: String? = null,
+    val lastScanSummary: ScanSummary? = null,
+    val collapseSingleFolders: Boolean = false,
+    val selectedLibraryTab: LibraryTab = LibraryTab.TRACKS,
+    val searchQuery: String = "",
+    val sortOrder: TrackSortOrder = TrackSortOrder.TITLE_ASC,
+    val albumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
+    val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
+)
+
+private data class LibrarySnapshot(
+    val allTracks: List<Track>,
+    val favorites: List<Track>,
+    val playlists: List<Playlist>,
+    val recentlyPlayed: List<Track>,
+    val mostPlayed: List<Track>,
+)
+
+class AstralViewModel(
+    private val libraryRepository: LibraryRepository,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val playbackManager: PlaybackManager,
+) : ViewModel() {
+
+    val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
+
+    private val controls = MutableStateFlow(
+        LocalUiControls(hasAudioPermission = libraryRepository.hasAudioPermission()),
+    )
+    private val instantSearchQueryFlow = MutableStateFlow("")
+    private var initialScanTriggered = false
+
+    private val librarySnapshotFlow: Flow<LibrarySnapshot> = combine(
+        libraryRepository.allTracks,
+        libraryRepository.favoriteTracks,
+        libraryRepository.playlists,
+        libraryRepository.recentlyPlayed,
+        libraryRepository.mostPlayed,
+    ) { allTracks, favorites, playlists, recents, mostPlayed ->
+        LibrarySnapshot(
+            allTracks = allTracks,
+            favorites = favorites,
+            playlists = playlists,
+            recentlyPlayed = recents,
+            mostPlayed = mostPlayed,
+        )
+    }
+
+    private val fuzzySearchFlow: Flow<Pair<String, SearchResults>> = combine(
+        instantSearchQueryFlow,
+        libraryRepository.allTracks,
+    ) { query, allTracks ->
+        if (query.isBlank()) {
+            query to SearchResults()
+        } else {
+            val albums = LibraryGrouping.groupAlbums(allTracks, AlbumSortOrder.TITLE_ASC)
+            val artists = LibraryGrouping.groupArtists(allTracks, ArtistSortOrder.NAME_ASC)
+            query to FuzzyMatcher.search(query, allTracks, albums, artists)
+        }
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<AstralUiState> = combine(
+        controls,
+        librarySnapshotFlow,
+        libraryRepository.preferences,
+        fuzzySearchFlow,
+    ) { ctrl, lib, prefs, (instantQuery, searchResults) ->
+        val filteredTracks = filterAndSortTracks(
+            tracks = lib.allTracks,
+            query = ctrl.searchQuery,
+            sortOrder = ctrl.sortOrder,
+        )
+        val albums = LibraryGrouping.groupAlbums(lib.allTracks, ctrl.albumSortOrder)
+        val artists = LibraryGrouping.groupArtists(lib.allTracks, ctrl.artistSortOrder)
+        val recentAlbums = lib.allTracks
+            .sortedByDescending { it.dateAddedEpochSec }
+            .take(40)
+            .let { LibraryGrouping.groupAlbums(it, AlbumSortOrder.TITLE_ASC) }
+            .sortedByDescending { album -> album.tracks.maxOfOrNull { t -> t.dateAddedEpochSec } ?: 0L }
+            .take(10)
+        val folders = libraryRepository.buildFolderTree(
+            tracks = lib.allTracks,
+            collapseSingleChild = ctrl.collapseSingleFolders,
+        )
+
+        AstralUiState(
+            hasAudioPermission = ctrl.hasAudioPermission,
+            permissionRequestedOnce = ctrl.permissionRequestedOnce,
+            isScanning = ctrl.isScanning,
+            scanError = ctrl.scanError,
+            lastScanSummary = ctrl.lastScanSummary,
+            allTracks = lib.allTracks,
+            tracks = filteredTracks,
+            favoriteTracks = lib.favorites,
+            playlists = lib.playlists,
+            albums = albums,
+            artists = artists,
+            recentlyPlayed = lib.recentlyPlayed,
+            mostPlayed = lib.mostPlayed,
+            recentlyAddedAlbums = recentAlbums,
+            folderRoots = folders,
+            collapseSingleFolders = ctrl.collapseSingleFolders,
+            selectedLibraryTab = ctrl.selectedLibraryTab,
+            searchQuery = ctrl.searchQuery,
+            instantSearchQuery = instantQuery,
+            searchResults = searchResults,
+            sortOrder = ctrl.sortOrder,
+            albumSortOrder = ctrl.albumSortOrder,
+            artistSortOrder = ctrl.artistSortOrder,
+            preferences = prefs,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = AstralUiState(hasAudioPermission = libraryRepository.hasAudioPermission()),
+    )
+
+    init {
+        if (libraryRepository.hasAudioPermission()) {
+            initialScanTriggered = true
+            rescanLibrary()
+        }
+    }
+
+    fun requiredRuntimePermissions(): Array<String> {
+        return libraryRepository.requiredRuntimePermissions()
+    }
+
+    fun refreshPermissionState() {
+        val granted = libraryRepository.hasAudioPermission()
+        controls.update { it.copy(hasAudioPermission = granted) }
+        if (granted && !initialScanTriggered) {
+            initialScanTriggered = true
+            rescanLibrary()
+        }
+    }
+
+    fun onPermissionResult(granted: Boolean) {
+        controls.update {
+            it.copy(
+                hasAudioPermission = granted,
+                permissionRequestedOnce = true,
+            )
+        }
+        if (granted) {
+            initialScanTriggered = true
+            rescanLibrary()
+        }
+    }
+
+    fun rescanLibrary() {
+        if (!libraryRepository.hasAudioPermission()) {
+            controls.update { it.copy(hasAudioPermission = false) }
+            return
+        }
+        viewModelScope.launch {
+            controls.update { it.copy(isScanning = true, scanError = null) }
+            try {
+                val summary = libraryRepository.rescanLibrary()
+                controls.update {
+                    it.copy(
+                        isScanning = false,
+                        lastScanSummary = summary,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                controls.update {
+                    it.copy(
+                        isScanning = false,
+                        scanError = e.message ?: "Gagal memindai pustaka lokal.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissScanBanner() {
+        controls.update { it.copy(lastScanSummary = null) }
+    }
+
+    fun selectLibraryTab(tab: LibraryTab) {
+        controls.update { it.copy(selectedLibraryTab = tab) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        controls.update { it.copy(searchQuery = query) }
+    }
+
+    fun updateInstantSearchQuery(query: String) {
+        instantSearchQueryFlow.value = query
+    }
+
+    fun updateSortOrder(order: TrackSortOrder) {
+        controls.update { it.copy(sortOrder = order) }
+    }
+
+    fun updateAlbumSortOrder(order: AlbumSortOrder) {
+        controls.update { it.copy(albumSortOrder = order) }
+    }
+
+    fun updateArtistSortOrder(order: ArtistSortOrder) {
+        controls.update { it.copy(artistSortOrder = order) }
+    }
+
+    fun toggleCollapseSingleFolders() {
+        controls.update { it.copy(collapseSingleFolders = !it.collapseSingleFolders) }
+    }
+
+    fun toggleFavorite(track: Track) {
+        viewModelScope.launch {
+            libraryRepository.toggleFavorite(track)
+        }
+    }
+
+    fun observeTracksInFolder(folderPath: String): Flow<List<Track>> {
+        return libraryRepository.observeTracksInFolder(folderPath)
+    }
+
+    fun observeTracksInPlaylist(playlistId: Long): Flow<List<Track>> {
+        return libraryRepository.observeTracksInPlaylist(playlistId)
+    }
+
+    fun createPlaylist(name: String) {
+        viewModelScope.launch {
+            libraryRepository.createPlaylist(name)
+        }
+    }
+
+    fun createPlaylistAndAddTrack(name: String, trackId: String) {
+        viewModelScope.launch {
+            val playlistId = libraryRepository.createPlaylist(name) ?: return@launch
+            libraryRepository.addTrackToPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        viewModelScope.launch {
+            libraryRepository.renamePlaylist(playlistId, newName)
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            libraryRepository.deletePlaylist(playlistId)
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, trackId: String) {
+        viewModelScope.launch {
+            libraryRepository.addTrackToPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
+        viewModelScope.launch {
+            libraryRepository.removeTrackFromPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun setUsePureBlack(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setUsePureBlack(enabled)
+        }
+    }
+
+    fun setDynamicArtworkAccent(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setDynamicArtworkAccent(enabled)
+        }
+    }
+
+    fun setMinDurationSeconds(seconds: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setMinDurationSeconds(seconds)
+            if (libraryRepository.hasAudioPermission()) {
+                rescanLibrary()
+            }
+        }
+    }
+
+    fun addIncludedFolder(path: String) {
+        viewModelScope.launch {
+            preferencesRepository.addIncludedFolder(path)
+            if (libraryRepository.hasAudioPermission()) {
+                rescanLibrary()
+            }
+        }
+    }
+
+    fun removeIncludedFolder(path: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeIncludedFolder(path)
+            if (libraryRepository.hasAudioPermission()) {
+                rescanLibrary()
+            }
+        }
+    }
+
+    fun addExcludedFolder(path: String) {
+        viewModelScope.launch {
+            preferencesRepository.addExcludedFolder(path)
+            if (libraryRepository.hasAudioPermission()) {
+                rescanLibrary()
+            }
+        }
+    }
+
+    fun removeExcludedFolder(path: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeExcludedFolder(path)
+            if (libraryRepository.hasAudioPermission()) {
+                rescanLibrary()
+            }
+        }
+    }
+
+    fun setPauseOnHeadsetDisconnect(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setPauseOnHeadsetDisconnect(enabled)
+        }
+    }
+
+    fun setGaplessPlayback(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setGaplessPlayback(enabled)
+        }
+    }
+
+    fun setRememberLastQueue(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setRememberLastQueue(enabled)
+        }
+    }
+
+    fun playTracks(tracks: List<Track>, startIndex: Int, sourceLabel: String = "LIBRARY") {
+        playbackManager.playTracks(tracks, startIndex, sourceLabel)
+    }
+
+    fun shufflePlayTracks(tracks: List<Track>, sourceLabel: String = "SHUFFLE") {
+        if (tracks.isEmpty()) return
+        playbackManager.setShuffleEnabled(true)
+        val randomStart = tracks.indices.random()
+        playbackManager.playTracks(tracks, randomStart, sourceLabel)
+    }
+
+    fun shufflePlayAll() {
+        val all = uiState.value.allTracks
+        shufflePlayTracks(all, "ALL TRACKS")
+    }
+
+    fun playFolderRecursive(folderPath: String, label: String) {
+        val folderTracks = LibraryGrouping.collectTracksUnderFolder(uiState.value.allTracks, folderPath)
+        if (folderTracks.isNotEmpty()) {
+            playbackManager.playTracks(folderTracks, 0, label.uppercase())
+        }
+    }
+
+    fun playNext(tracks: List<Track>) {
+        playbackManager.playNext(tracks)
+    }
+
+    fun addToQueue(tracks: List<Track>) {
+        playbackManager.addToQueue(tracks)
+    }
+
+    fun reorderQueue(fromIndex: Int, toIndex: Int) {
+        playbackManager.reorderQueue(fromIndex, toIndex)
+    }
+
+    fun removeFromQueue(index: Int) {
+        playbackManager.removeFromQueue(index)
+    }
+
+    fun clearQueue() {
+        playbackManager.clearQueue()
+    }
+
+    fun playQueueItemAt(index: Int) {
+        playbackManager.playQueueItemAt(index)
+    }
+
+    fun togglePlayPause() {
+        playbackManager.togglePlayPause()
+    }
+
+    fun skipToNext() {
+        playbackManager.skipToNext()
+    }
+
+    fun skipToPrevious() {
+        playbackManager.skipToPrevious()
+    }
+
+    fun seekToFraction(fraction: Float) {
+        playbackManager.seekToFraction(fraction)
+    }
+
+    fun seekToPosition(positionMs: Long) {
+        playbackManager.seekToPosition(positionMs)
+    }
+
+    fun toggleShuffle() {
+        playbackManager.toggleShuffle()
+    }
+
+    fun cycleRepeatMode() {
+        playbackManager.cycleRepeatMode()
+    }
+
+    private fun filterAndSortTracks(
+        tracks: List<Track>,
+        query: String,
+        sortOrder: TrackSortOrder,
+    ): List<Track> {
+        val trimmed = query.trim()
+        val filtered = if (trimmed.isEmpty()) {
+            tracks
+        } else {
+            tracks.filter { track ->
+                track.title.contains(trimmed, ignoreCase = true) ||
+                    track.artist.contains(trimmed, ignoreCase = true) ||
+                    track.album.contains(trimmed, ignoreCase = true)
+            }
+        }
+        return when (sortOrder) {
+            TrackSortOrder.TITLE_ASC -> filtered.sortedBy { it.title.lowercase() }
+            TrackSortOrder.ARTIST_ASC -> filtered.sortedWith(
+                compareBy<Track> { it.artist.lowercase() }.thenBy { it.title.lowercase() },
+            )
+            TrackSortOrder.DATE_ADDED_DESC -> filtered.sortedByDescending { it.dateAddedEpochSec }
+            TrackSortOrder.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
+        }
+    }
+}
+
+class AstralViewModelFactory(
+    private val container: AppContainer,
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(AstralViewModel::class.java)) {
+            return AstralViewModel(
+                libraryRepository = container.libraryRepository,
+                preferencesRepository = container.preferencesRepository,
+                playbackManager = container.playbackManager,
+            ) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}

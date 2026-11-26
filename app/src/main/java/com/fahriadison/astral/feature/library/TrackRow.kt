@@ -1,0 +1,422 @@
+package com.fahriadison.astral.feature.library
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralIconButton
+import com.fahriadison.astral.core.designsystem.AstralPrimaryButton
+import com.fahriadison.astral.core.designsystem.AstralSecondaryButton
+import com.fahriadison.astral.core.designsystem.AstralShapeTokens
+import com.fahriadison.astral.core.designsystem.AstralSpacing
+import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
+import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
+import com.fahriadison.astral.core.model.Playlist
+import com.fahriadison.astral.core.model.Track
+import java.util.Locale
+
+@Composable
+fun TrackRow(
+    track: Track,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
+    isActiveTrack: Boolean = false,
+    onMoreClick: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 68.dp)
+                .clickable(onClick = onClick)
+                .padding(
+                    start = AstralSpacing.ScreenHorizontal,
+                    end = AstralSpacing.Xs,
+                    top = AstralSpacing.Sm,
+                    bottom = AstralSpacing.Sm,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TrackArtworkThumbnail(
+                artworkUri = track.artworkUri,
+                contentDescription = "${track.album} cover art",
+                modifier = Modifier.size(48.dp),
+            )
+            Spacer(modifier = Modifier.width(AstralSpacing.Md))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = track.title,
+                    style = AstralTypography.TrackTitleList.copy(
+                        color = if (isActiveTrack) MaterialTheme.colorScheme.primary else AstralColors.TextPrimary,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${track.artist} · ${track.album}",
+                    style = AstralTypography.SubtitleMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                ) {
+                    AudioTelemetryPill(audioSpec = track.audioSpec)
+                    Text(
+                        text = track.formattedDuration(),
+                        style = AstralTypography.TechBadgeMono,
+                        maxLines = 1,
+                    )
+                }
+            }
+            AstralIconButton(
+                icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (track.isFavorite) {
+                    "Hapus ${track.title} dari favorit"
+                } else {
+                    "Tambah ${track.title} ke favorit"
+                },
+                tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
+                onClick = onToggleFavorite,
+            )
+            if (onRemoveFromPlaylist != null) {
+                AstralIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Hapus ${track.title} dari playlist",
+                    tint = AstralColors.TextSecondary,
+                    onClick = onRemoveFromPlaylist,
+                )
+            } else if (onMoreClick != null) {
+                AstralIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "Opsi lagu ${track.title}",
+                    tint = AstralColors.TextSecondary,
+                    onClick = onMoreClick,
+                )
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 76.dp, end = AstralSpacing.ScreenHorizontal),
+            thickness = AstralShapeTokens.HairlineStroke,
+            color = AstralColors.BorderSubtle,
+        )
+    }
+}
+
+@Composable
+fun TrackArtworkThumbnail(
+    artworkUri: String?,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(AstralShapeTokens.ArtworkCorner)
+    Surface(
+        modifier = modifier.clip(shape),
+        color = AstralColors.Surface2,
+        shape = shape,
+        border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AstralColors.Surface2),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = AstralColors.TextSecondary,
+                modifier = Modifier.size(20.dp),
+            )
+            if (!artworkUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = artworkUri,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrackDetailSheet(
+    track: Track,
+    playlists: List<Playlist>,
+    onDismiss: () -> Unit,
+    onPlayNow: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onAddToPlaylist: (Long) -> Unit,
+    onCreatePlaylistAndAdd: (String) -> Unit,
+) {
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = AstralColors.Surface1,
+        contentColor = AstralColors.TextPrimary,
+        shape = RoundedCornerShape(
+            topStart = AstralShapeTokens.SheetCorner,
+            topEnd = AstralShapeTokens.SheetCorner,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = AstralSpacing.ScreenHorizontal)
+                .padding(bottom = AstralSpacing.Xl),
+            verticalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+            ) {
+                TrackArtworkThumbnail(
+                    artworkUri = track.artworkUri,
+                    contentDescription = "${track.album} cover art",
+                    modifier = Modifier.size(64.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = AstralTypography.TrackTitleLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${track.artist} · ${track.album}",
+                        style = AstralTypography.SubtitleMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            AudioTelemetryPill(audioSpec = track.audioSpec)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                AstralPrimaryButton(
+                    text = "Putar",
+                    icon = Icons.Rounded.PlayArrow,
+                    onClick = {
+                        onPlayNow()
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                AstralSecondaryButton(
+                    text = "Play Next",
+                    icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                    onClick = {
+                        onPlayNext()
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                AstralSecondaryButton(
+                    text = "Add to Queue",
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    onClick = {
+                        onAddToQueue()
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                AstralSecondaryButton(
+                    text = if (track.isFavorite) "Favorit" else "Tambah Favorit",
+                    icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            AstralSurfaceCard(emphasized = true) {
+                DetailLine(label = "Duration", value = track.formattedDuration())
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                DetailLine(label = "Size", value = formatFileSize(track.sizeBytes))
+                if (track.mimeType.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                    DetailLine(label = "MIME", value = track.mimeType)
+                }
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                DetailLine(label = "Folder", value = track.folderPath)
+            }
+
+            AstralSecondaryButton(
+                text = "Playlist Baru",
+                icon = Icons.Rounded.Add,
+                onClick = { showCreatePlaylist = !showCreatePlaylist },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (showCreatePlaylist) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                ) {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("Nama playlist") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AstralPrimaryButton(
+                        text = "Simpan",
+                        enabled = newPlaylistName.isNotBlank(),
+                        onClick = {
+                            onCreatePlaylistAndAdd(newPlaylistName)
+                            newPlaylistName = ""
+                            showCreatePlaylist = false
+                            onDismiss()
+                        },
+                    )
+                }
+            }
+
+            if (playlists.isNotEmpty()) {
+                Text(
+                    text = "Tambahkan ke playlist",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs)) {
+                    playlists.forEach { playlist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+                                .clip(RoundedCornerShape(AstralShapeTokens.ButtonCorner))
+                                .clickable {
+                                    onAddToPlaylist(playlist.id)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = AstralSpacing.Md),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = AstralColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = playlist.name,
+                                    style = AstralTypography.TrackTitleList,
+                                )
+                            }
+                            Text(
+                                text = "${playlist.trackCount} lagu",
+                                style = AstralTypography.TechBadgeMono,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label.uppercase(Locale.US),
+            style = AstralTypography.TechBadgeMono,
+            modifier = Modifier.width(84.dp),
+        )
+        Text(
+            text = value,
+            style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) {
+        String.format(Locale.US, "%.2f MB", mb)
+    } else {
+        "${(bytes / 1024L).coerceAtLeast(1L)} KB"
+    }
+}

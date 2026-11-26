@@ -1,0 +1,307 @@
+package com.fahriadison.astral.navigation
+
+import android.util.Base64
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.fahriadison.astral.core.designsystem.AstralBottomNav
+import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralNavDestination
+import com.fahriadison.astral.core.model.LibraryTab
+import com.fahriadison.astral.core.model.PlaybackState
+import com.fahriadison.astral.feature.folders.FoldersScreen
+import com.fahriadison.astral.feature.home.HomeScreen
+import com.fahriadison.astral.feature.library.AlbumDetailScreen
+import com.fahriadison.astral.feature.library.ArtistDetailScreen
+import com.fahriadison.astral.feature.library.AstralUiState
+import com.fahriadison.astral.feature.library.AstralViewModel
+import com.fahriadison.astral.feature.library.LibraryScreen
+import com.fahriadison.astral.feature.player.MiniPlayerBar
+import com.fahriadison.astral.feature.player.NowPlayingSheet
+import com.fahriadison.astral.feature.player.QueueSheet
+import com.fahriadison.astral.feature.search.SearchScreen
+import com.fahriadison.astral.feature.settings.SettingsScreen
+
+object AstralRoutes {
+    const val HOME = "home"
+    const val LIBRARY = "library"
+    const val FOLDERS = "folders"
+    const val SEARCH = "search"
+    const val SETTINGS = "settings"
+    const val ALBUM_DETAIL = "album_detail/{albumId}"
+    const val ARTIST_DETAIL = "artist_detail/{artistName}"
+
+    fun albumDetail(albumId: String): String = "album_detail/${encodeArg(albumId)}"
+    fun artistDetail(artistName: String): String = "artist_detail/${encodeArg(artistName)}"
+
+    private fun encodeArg(raw: String): String {
+        return Base64.encodeToString(
+            raw.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+        )
+    }
+
+    fun decodeArg(encoded: String): String {
+        if (encoded.isEmpty()) return ""
+        return runCatching {
+            String(
+                Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
+                Charsets.UTF_8,
+            )
+        }.getOrDefault("")
+    }
+}
+
+private val PrimaryDestinations = listOf(
+    AstralNavDestination(
+        route = AstralRoutes.HOME,
+        label = "Home",
+        icon = Icons.Rounded.Home,
+    ),
+    AstralNavDestination(
+        route = AstralRoutes.LIBRARY,
+        label = "Library",
+        icon = Icons.Rounded.LibraryMusic,
+    ),
+    AstralNavDestination(
+        route = AstralRoutes.FOLDERS,
+        label = "Folders",
+        icon = Icons.Rounded.Folder,
+    ),
+    AstralNavDestination(
+        route = AstralRoutes.SEARCH,
+        label = "Search",
+        icon = Icons.Rounded.Search,
+    ),
+)
+
+@Composable
+fun AstralAppShell(
+    uiState: AstralUiState,
+    playbackState: PlaybackState,
+    viewModel: AstralViewModel,
+    onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+
+    var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var showQueue by rememberSaveable { mutableStateOf(false) }
+    var openFavoritesSignal by rememberSaveable { mutableIntStateOf(0) }
+
+    LaunchedEffect(playbackState.currentTrack == null) {
+        if (playbackState.currentTrack == null) {
+            showNowPlaying = false
+        }
+    }
+
+    fun navigateToTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val containerColor = if (uiState.preferences.usePureBlack) {
+        AstralColors.PureBlack
+    } else {
+        AstralColors.Void
+    }
+
+    val activeTrackId = playbackState.currentTrack?.id
+    val isSettingsRoute = currentRoute == AstralRoutes.SETTINGS
+    val selectedNavRoute = when {
+        currentRoute?.startsWith("album_detail/") == true -> AstralRoutes.LIBRARY
+        currentRoute?.startsWith("artist_detail/") == true -> AstralRoutes.LIBRARY
+        else -> currentRoute
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = containerColor,
+        bottomBar = {
+            if (!isSettingsRoute) {
+                Column {
+                    MiniPlayerBar(
+                        playbackState = playbackState,
+                        onOpenNowPlaying = { showNowPlaying = true },
+                        onTogglePlayPause = { viewModel.togglePlayPause() },
+                        onSkipNext = { viewModel.skipToNext() },
+                        onSkipPrevious = { viewModel.skipToPrevious() },
+                    )
+                    AstralBottomNav(
+                        destinations = PrimaryDestinations,
+                        currentRoute = selectedNavRoute,
+                        onNavigate = { destination -> navigateToTab(destination.route) },
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = AstralRoutes.HOME,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            composable(AstralRoutes.HOME) {
+                HomeScreen(
+                    uiState = uiState,
+                    playbackState = playbackState,
+                    viewModel = viewModel,
+                    onRequestPermission = onRequestPermission,
+                    onOpenAppSettings = onOpenAppSettings,
+                    onOpenSettingsScreen = { navController.navigate(AstralRoutes.SETTINGS) },
+                    onOpenNowPlaying = { showNowPlaying = true },
+                    onOpenFavorites = {
+                        viewModel.selectLibraryTab(LibraryTab.PLAYLISTS)
+                        openFavoritesSignal++
+                        navigateToTab(AstralRoutes.LIBRARY)
+                    },
+                    onOpenAlbum = { albumId ->
+                        navController.navigate(AstralRoutes.albumDetail(albumId))
+                    },
+                )
+            }
+            composable(AstralRoutes.LIBRARY) {
+                LibraryScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onRequestPermission = onRequestPermission,
+                    onOpenAppSettings = onOpenAppSettings,
+                    onOpenSettingsTab = { navController.navigate(AstralRoutes.SETTINGS) },
+                    onOpenAlbum = { albumId ->
+                        navController.navigate(AstralRoutes.albumDetail(albumId))
+                    },
+                    onOpenArtist = { artistName ->
+                        navController.navigate(AstralRoutes.artistDetail(artistName))
+                    },
+                    activeTrackId = activeTrackId,
+                    openFavoritesSignal = openFavoritesSignal,
+                )
+            }
+            composable(AstralRoutes.FOLDERS) {
+                FoldersScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onRequestPermission = onRequestPermission,
+                    onOpenAppSettings = onOpenAppSettings,
+                    onOpenSettingsTab = { navController.navigate(AstralRoutes.SETTINGS) },
+                    activeTrackId = activeTrackId,
+                )
+            }
+            composable(AstralRoutes.SEARCH) {
+                SearchScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    activeTrackId = activeTrackId,
+                    onRequestPermission = onRequestPermission,
+                    onOpenAppSettings = onOpenAppSettings,
+                    onOpenAlbum = { albumId ->
+                        navController.navigate(AstralRoutes.albumDetail(albumId))
+                    },
+                    onOpenArtist = { artistName ->
+                        navController.navigate(AstralRoutes.artistDetail(artistName))
+                    },
+                )
+            }
+            composable(AstralRoutes.SETTINGS) {
+                SettingsScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onRequestPermission = onRequestPermission,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable(
+                route = AstralRoutes.ALBUM_DETAIL,
+                arguments = listOf(navArgument("albumId") { type = NavType.StringType }),
+            ) { entry ->
+                val rawId = entry.arguments?.getString("albumId").orEmpty()
+                val albumId = AstralRoutes.decodeArg(rawId)
+                val album = uiState.albums.find { it.albumId == albumId }
+                AlbumDetailScreen(
+                    album = album,
+                    uiState = uiState,
+                    activeTrackId = activeTrackId,
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable(
+                route = AstralRoutes.ARTIST_DETAIL,
+                arguments = listOf(navArgument("artistName") { type = NavType.StringType }),
+            ) { entry ->
+                val rawName = entry.arguments?.getString("artistName").orEmpty()
+                val artistName = AstralRoutes.decodeArg(rawName)
+                val artist = uiState.artists.find { it.name.equals(artistName, ignoreCase = true) }
+                ArtistDetailScreen(
+                    artist = artist,
+                    uiState = uiState,
+                    activeTrackId = activeTrackId,
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    onOpenAlbum = { albumId ->
+                        navController.navigate(AstralRoutes.albumDetail(albumId))
+                    },
+                )
+            }
+        }
+    }
+
+    if (showNowPlaying && playbackState.currentTrack != null) {
+        NowPlayingSheet(
+            playbackState = playbackState,
+            usePureBlack = uiState.preferences.usePureBlack,
+            onDismiss = { showNowPlaying = false },
+            onTogglePlayPause = { viewModel.togglePlayPause() },
+            onSkipNext = { viewModel.skipToNext() },
+            onSkipPrevious = { viewModel.skipToPrevious() },
+            onSeekToFraction = { fraction -> viewModel.seekToFraction(fraction) },
+            onSeekToPosition = { positionMs -> viewModel.seekToPosition(positionMs) },
+            onToggleShuffle = { viewModel.toggleShuffle() },
+            onCycleRepeat = { viewModel.cycleRepeatMode() },
+            onToggleFavorite = { track -> viewModel.toggleFavorite(track) },
+            onOpenQueue = { showQueue = true },
+        )
+    }
+
+    if (showQueue) {
+        QueueSheet(
+            playbackState = playbackState,
+            onDismiss = { showQueue = false },
+            onSelectIndex = { index -> viewModel.playQueueItemAt(index) },
+            onReorder = { from, to -> viewModel.reorderQueue(from, to) },
+            onRemoveAt = { index -> viewModel.removeFromQueue(index) },
+            onClearQueue = { viewModel.clearQueue() },
+        )
+    }
+}

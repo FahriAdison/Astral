@@ -1,0 +1,30 @@
+# Gradle & Build outputs
+.gradle/
+build/
+**/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local environment & secrets
+local.properties
+.astral.env
+*.env
+*.jks
+*.keystore
+keystore.properties
+
+# Android Studio / IDE
+.idea/
+*.iml
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# OS / Misc
+.DS_Store
+Thumbs.db
+*.log
