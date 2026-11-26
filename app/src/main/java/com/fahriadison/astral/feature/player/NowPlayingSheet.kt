@@ -782,10 +782,10 @@ fun NowPlayingSheet(
                                 }
                                 Surface(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(AstralShapeTokens.PillCorner))
+                                        .clip(RoundedCornerShape(AstralShapeTokens.ChipPillCorner))
                                         .clickable(role = Role.Button, onClick = onOpenSleepTimer),
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(AstralShapeTokens.PillCorner),
+                                    shape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner),
                                     border = BorderStroke(
                                         AstralShapeTokens.HairlineStroke,
                                         MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
@@ -1055,10 +1055,10 @@ private fun FullScreenLyricsPane(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = AstralSpacing.Sm)
-                            .clip(RoundedCornerShape(AstralShapeTokens.PillCorner))
+                            .clip(RoundedCornerShape(AstralShapeTokens.ChipPillCorner))
                             .clickable(role = Role.Button) { isUserScrolling = false },
                         color = AstralColors.Surface1,
-                        shape = RoundedCornerShape(AstralShapeTokens.PillCorner),
+                        shape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner),
                         border = BorderStroke(AstralShapeTokens.HairlineStroke, accent.copy(alpha = 0.5f)),
                     ) {
                         Row(

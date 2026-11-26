@@ -942,11 +942,11 @@ class AudioTagEditor(
         val rawHeader: ByteArray,
         val lacing: ByteArray,
         val data: ByteArray,
+        val serial: Int,
+        val seqNo: Int,
+        val granule: Long,
     ) {
         val headerType: Int get() = rawHeader[5].toInt() and 0xFF
-        val serial: Int get() = readU32LE(rawHeader, 14)
-        val seqNo: Int get() = readU32LE(rawHeader, 18)
-        val granule: Long get() = readI64LE(rawHeader, 6)
     }
 
     private fun readNextOggPage(input: InputStream): OggPage? {
@@ -963,7 +963,12 @@ class AudioTagEditor(
         val payloadLen = lacing.sumOf { it.toInt() and 0xFF }
         val data = ByteArray(payloadLen)
         if (payloadLen > 0 && !readFully(input, data, 0, payloadLen)) return null
-        return OggPage(header, lacing, data)
+        return OggPage(
+            header, lacing, data,
+            serial = readU32LE(header, 14),
+            seqNo = readU32LE(header, 18),
+            granule = readI64LE(header, 6),
+        )
     }
 
     private fun rewriteOgg(

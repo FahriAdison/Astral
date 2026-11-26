@@ -148,7 +148,7 @@ class AstralEqualizerController(
     private fun initDynamicsProcessing(sessionId: Int, config: EqConfig) {
         try {
             val dpConfig = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.Config.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                 2,
                 true,
                 EqConstants.BAND_COUNT,
