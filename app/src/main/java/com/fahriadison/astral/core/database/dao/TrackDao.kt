@@ -9,11 +9,21 @@ import kotlinx.coroutines.flow.Flow
 data class TrackSignature(
     val id: String,
     val uri: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val albumId: String,
+    val trackNumber: Int,
     val sizeBytes: Long,
     val dateModifiedSec: Long,
     val durationMs: Long,
     val folderPath: String,
     val isFavorite: Boolean,
+    val codec: String,
+    val bitDepth: Int?,
+    val sampleRateHz: Int?,
+    val bitrateKbps: Int?,
+    val channelCount: Int?,
 )
 
 @Dao
@@ -39,7 +49,14 @@ interface TrackDao {
     )
     fun searchTracks(query: String): Flow<List<TrackEntity>>
 
-    @Query("SELECT id, uri, sizeBytes, dateModifiedSec, durationMs, folderPath, isFavorite FROM tracks")
+    @Query(
+        """
+        SELECT id, uri, title, artist, album, albumId, trackNumber,
+               sizeBytes, dateModifiedSec, durationMs, folderPath, isFavorite,
+               codec, bitDepth, sampleRateHz, bitrateKbps, channelCount
+        FROM tracks
+        """
+    )
     suspend fun getAllTrackSignatures(): List<TrackSignature>
 
     @Upsert

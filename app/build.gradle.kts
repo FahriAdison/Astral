@@ -16,10 +16,22 @@ android {
         applicationId = "com.fahriadison.astral"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.0"
+        versionCode = 5
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("ciRelease") {
+            val ksFile = (project.findProperty("astral.keystore.file") as String?)?.let { File(it) }
+            if (ksFile != null && ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = project.findProperty("astral.keystore.password") as String
+                keyAlias = project.findProperty("astral.key.alias") as String
+                keyPassword = project.findProperty("astral.key.password") as String
+            }
+        }
     }
 
     buildTypes {
@@ -30,6 +42,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (signingConfigs.getByName("ciRelease").storeFile != null) {
+                signingConfig = signingConfigs.getByName("ciRelease")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

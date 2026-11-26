@@ -5,8 +5,10 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.FlagSet
 import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
@@ -23,7 +25,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Foreground Media3 session service managing gapless ExoPlayer lifecycle,
@@ -37,6 +42,7 @@ class AstralPlaybackService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private lateinit var playbackManager: PlaybackManager
+    private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
     private val analyticsListener = object : AnalyticsListener {
         override fun onAudioInputFormatChanged(
@@ -80,13 +86,25 @@ class AstralPlaybackService : MediaSessionService() {
         exoPlayer = player
 
         serviceScope.launch {
-            container.preferencesRepository.preferences.collect { prefs ->
-                player.setHandleAudioBecomingNoisy(prefs.pauseOnHeadsetDisconnect)
-                player.pauseAtEndOfMediaItems = !prefs.gaplessPlayback
-            }
+            container.preferencesRepository.preferences
+                .map { it.pauseOnHeadsetDisconnect }
+                .distinctUntilChanged()
+                .collect { pauseOnNoisy ->
+                    player.setHandleAudioBecomingNoisy(pauseOnNoisy)
+                }
         }
 
         val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun addListener(listener: Player.Listener) {
+                sessionListeners.add(listener)
+                super.addListener(listener)
+            }
+
+            override fun removeListener(listener: Player.Listener) {
+                sessionListeners.remove(listener)
+                super.removeListener(listener)
+            }
+
             override fun seekToPreviousMediaItem() {
                 wrappedPlayer.seekToPrevious()
             }
@@ -98,6 +116,21 @@ class AstralPlaybackService : MediaSessionService() {
             override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
                 playbackManager.setShuffleEnabled(shuffleModeEnabled)
             }
+        }
+
+        serviceScope.launch {
+            playbackManager.playbackState
+                .map { it.isShuffled }
+                .distinctUntilChanged()
+                .collect { shuffled ->
+                    val events = Player.Events(
+                        FlagSet.Builder().add(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED).build(),
+                    )
+                    sessionListeners.forEach { listener ->
+                        listener.onShuffleModeEnabledChanged(shuffled)
+                        listener.onEvents(sessionPlayer, events)
+                    }
+                }
         }
 
         val launchIntent = Intent(this, MainActivity::class.java)
@@ -136,15 +169,16 @@ class AstralPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        playbackManager.flushSessionFromService(exoPlayer?.currentPosition ?: 0L)
+        playbackManager.flushSessionBlocking(exoPlayer?.currentPosition ?: 0L)
         if (!isPlaybackOngoing()) {
             pauseAllPlayersAndStopSelf()
         }
     }
 
     override fun onDestroy() {
-        playbackManager.flushSessionFromService(exoPlayer?.currentPosition ?: 0L)
+        playbackManager.flushSessionBlocking(exoPlayer?.currentPosition ?: 0L)
         serviceScope.cancel()
+        sessionListeners.clear()
         mediaSession?.run {
             release()
             mediaSession = null

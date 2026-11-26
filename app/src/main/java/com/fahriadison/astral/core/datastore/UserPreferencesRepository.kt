@@ -2,6 +2,7 @@ package com.fahriadison.astral.core.datastore
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -13,6 +14,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -22,6 +24,7 @@ import java.io.IOException
 
 private val Context.astralDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "astral_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
 class UserPreferencesRepository(context: Context) {
@@ -42,6 +45,7 @@ class UserPreferencesRepository(context: Context) {
                 visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
                 usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
                 dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
+                hasRequestedAudioPermission = prefs[Keys.HAS_REQUESTED_AUDIO_PERMISSION] ?: false,
                 minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
                 includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
                 excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
@@ -72,6 +76,10 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.DYNAMIC_ARTWORK_ACCENT] = enabled }
     }
 
+    suspend fun setHasRequestedAudioPermission(requested: Boolean) {
+        dataStore.edit { it[Keys.HAS_REQUESTED_AUDIO_PERMISSION] = requested }
+    }
+
     suspend fun setMinDurationSeconds(seconds: Int) {
         dataStore.edit { it[Keys.MIN_DURATION_SECONDS] = seconds.coerceAtLeast(0) }
     }
@@ -80,14 +88,19 @@ class UserPreferencesRepository(context: Context) {
         val normalized = normalizeFolderPath(path) ?: return
         dataStore.edit { prefs ->
             val current = prefs[Keys.INCLUDED_FOLDERS].orEmpty()
+                .filterNot { it.equals(normalized, ignoreCase = true) }
+                .toSet()
             prefs[Keys.INCLUDED_FOLDERS] = current + normalized
         }
     }
 
     suspend fun removeIncludedFolder(path: String) {
+        val normalized = normalizeFolderPath(path)
         dataStore.edit { prefs ->
             val current = prefs[Keys.INCLUDED_FOLDERS].orEmpty()
-            prefs[Keys.INCLUDED_FOLDERS] = current - path
+            prefs[Keys.INCLUDED_FOLDERS] = current.filterNot { existing ->
+                existing == path || (normalized != null && AudioFileFilter.normalizePath(existing).equals(normalized, ignoreCase = true))
+            }.toSet()
         }
     }
 
@@ -95,14 +108,19 @@ class UserPreferencesRepository(context: Context) {
         val normalized = normalizeFolderPath(path) ?: return
         dataStore.edit { prefs ->
             val current = prefs[Keys.EXCLUDED_FOLDERS].orEmpty()
+                .filterNot { it.equals(normalized, ignoreCase = true) }
+                .toSet()
             prefs[Keys.EXCLUDED_FOLDERS] = current + normalized
         }
     }
 
     suspend fun removeExcludedFolder(path: String) {
+        val normalized = normalizeFolderPath(path)
         dataStore.edit { prefs ->
             val current = prefs[Keys.EXCLUDED_FOLDERS].orEmpty()
-            prefs[Keys.EXCLUDED_FOLDERS] = current - path
+            prefs[Keys.EXCLUDED_FOLDERS] = current.filterNot { existing ->
+                existing == path || (normalized != null && AudioFileFilter.normalizePath(existing).equals(normalized, ignoreCase = true))
+            }.toSet()
         }
     }
 
@@ -115,7 +133,12 @@ class UserPreferencesRepository(context: Context) {
     }
 
     suspend fun setRememberLastQueue(enabled: Boolean) {
-        dataStore.edit { it[Keys.REMEMBER_LAST_QUEUE] = enabled }
+        dataStore.edit { prefs ->
+            prefs[Keys.REMEMBER_LAST_QUEUE] = enabled
+            if (!enabled) {
+                clearSessionKeys(prefs)
+            }
+        }
     }
 
     suspend fun saveLastPlaybackSession(
@@ -146,12 +169,16 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun clearPlaybackSession() {
         dataStore.edit { prefs ->
-            prefs.remove(Keys.LAST_QUEUE_IDS_JSON)
-            prefs.remove(Keys.LAST_ORIGINAL_QUEUE_IDS_JSON)
-            prefs.remove(Keys.LAST_QUEUE_INDEX)
-            prefs.remove(Keys.LAST_TRACK_ID)
-            prefs.remove(Keys.LAST_POSITION_MS)
+            clearSessionKeys(prefs)
         }
+    }
+
+    private fun clearSessionKeys(prefs: androidx.datastore.preferences.core.MutablePreferences) {
+        prefs.remove(Keys.LAST_QUEUE_IDS_JSON)
+        prefs.remove(Keys.LAST_ORIGINAL_QUEUE_IDS_JSON)
+        prefs.remove(Keys.LAST_QUEUE_INDEX)
+        prefs.remove(Keys.LAST_TRACK_ID)
+        prefs.remove(Keys.LAST_POSITION_MS)
     }
 
     suspend fun setLastScanEpochMs(epochMs: Long) {
@@ -174,14 +201,15 @@ class UserPreferencesRepository(context: Context) {
     }
 
     private fun normalizeFolderPath(raw: String): String? {
-        val trimmed = raw.trim().trimEnd('/')
-        return trimmed.takeIf { it.isNotEmpty() }
+        val normalized = AudioFileFilter.normalizePath(raw)
+        return normalized.takeIf { it.isNotEmpty() }
     }
 
     private object Keys {
         val VISUAL_STYLE = stringPreferencesKey("visual_style")
         val USE_PURE_BLACK = booleanPreferencesKey("use_pure_black")
         val DYNAMIC_ARTWORK_ACCENT = booleanPreferencesKey("dynamic_artwork_accent")
+        val HAS_REQUESTED_AUDIO_PERMISSION = booleanPreferencesKey("has_requested_audio_permission")
         val MIN_DURATION_SECONDS = intPreferencesKey("min_duration_seconds")
         val INCLUDED_FOLDERS = stringSetPreferencesKey("included_folders")
         val EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")

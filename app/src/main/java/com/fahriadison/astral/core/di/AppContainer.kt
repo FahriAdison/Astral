@@ -44,6 +44,7 @@ class AppContainer(context: Context) {
 
     val libraryRepository: LibraryRepository by lazy {
         LibraryRepository(
+            database = database,
             trackDao = database.trackDao(),
             playlistDao = database.playlistDao(),
             historyDao = database.historyDao(),

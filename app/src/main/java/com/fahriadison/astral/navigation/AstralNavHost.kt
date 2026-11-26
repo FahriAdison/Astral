@@ -3,11 +3,16 @@ package com.fahriadison.astral.navigation
 import android.util.Base64
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
@@ -15,6 +20,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -121,6 +127,7 @@ fun AstralAppShell(
     viewModel: AstralViewModel,
     onRequestPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val navController = rememberNavController()
@@ -147,6 +154,18 @@ fun AstralAppShell(
         }
     }
 
+    fun openAlbumDetail(albumId: String) {
+        if (albumId.isNotBlank()) {
+            navController.navigate(AstralRoutes.albumDetail(albumId))
+        }
+    }
+
+    fun openArtistDetail(artistName: String) {
+        if (artistName.isNotBlank()) {
+            navController.navigate(AstralRoutes.artistDetail(artistName))
+        }
+    }
+
     val containerColor = if (uiState.preferences.usePureBlack) {
         AstralColors.PureBlack
     } else {
@@ -166,9 +185,13 @@ fun AstralAppShell(
         else -> currentRoute
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = containerColor,
+    Box(modifier = modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = containerColor,
+            contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+            ),
         bottomBar = {
             if (!isSettingsRoute) {
                 if (isLiquid) {
@@ -265,9 +288,7 @@ fun AstralAppShell(
                         openFavoritesSignal++
                         navigateToTab(AstralRoutes.LIBRARY)
                     },
-                    onOpenAlbum = { albumId ->
-                        navController.navigate(AstralRoutes.albumDetail(albumId))
-                    },
+                    onOpenAlbum = ::openAlbumDetail,
                 )
             }
             composable(AstralRoutes.LIBRARY) {
@@ -277,14 +298,11 @@ fun AstralAppShell(
                     onRequestPermission = onRequestPermission,
                     onOpenAppSettings = onOpenAppSettings,
                     onOpenSettingsTab = { navController.navigate(AstralRoutes.SETTINGS) },
-                    onOpenAlbum = { albumId ->
-                        navController.navigate(AstralRoutes.albumDetail(albumId))
-                    },
-                    onOpenArtist = { artistName ->
-                        navController.navigate(AstralRoutes.artistDetail(artistName))
-                    },
+                    onOpenAlbum = ::openAlbumDetail,
+                    onOpenArtist = ::openArtistDetail,
                     activeTrackId = activeTrackId,
                     openFavoritesSignal = openFavoritesSignal,
+                    onFavoritesSignalConsumed = { openFavoritesSignal = 0 },
                 )
             }
             composable(AstralRoutes.FOLDERS) {
@@ -304,12 +322,8 @@ fun AstralAppShell(
                     activeTrackId = activeTrackId,
                     onRequestPermission = onRequestPermission,
                     onOpenAppSettings = onOpenAppSettings,
-                    onOpenAlbum = { albumId ->
-                        navController.navigate(AstralRoutes.albumDetail(albumId))
-                    },
-                    onOpenArtist = { artistName ->
-                        navController.navigate(AstralRoutes.artistDetail(artistName))
-                    },
+                    onOpenAlbum = ::openAlbumDetail,
+                    onOpenArtist = ::openArtistDetail,
                 )
             }
             composable(AstralRoutes.SETTINGS) {
@@ -317,6 +331,8 @@ fun AstralAppShell(
                     uiState = uiState,
                     viewModel = viewModel,
                     onRequestPermission = onRequestPermission,
+                    onOpenAppSettings = onOpenAppSettings,
+                    onRequestNotificationPermission = onRequestNotificationPermission,
                     onBack = { navController.popBackStack() },
                 )
             }
@@ -348,41 +364,41 @@ fun AstralAppShell(
                     activeTrackId = activeTrackId,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
-                    onOpenAlbum = { albumId ->
-                        navController.navigate(AstralRoutes.albumDetail(albumId))
-                    },
+                    onOpenAlbum = ::openAlbumDetail,
                 )
             }
         }
             }
         }
-    }
+        }
 
-    if (showNowPlaying && playbackState.currentTrack != null) {
-        NowPlayingSheet(
-            playbackState = playbackState,
-            usePureBlack = uiState.preferences.usePureBlack,
-            onDismiss = { showNowPlaying = false },
-            onTogglePlayPause = { viewModel.togglePlayPause() },
-            onSkipNext = { viewModel.skipToNext() },
-            onSkipPrevious = { viewModel.skipToPrevious() },
-            onSeekToFraction = { fraction -> viewModel.seekToFraction(fraction) },
-            onSeekToPosition = { positionMs -> viewModel.seekToPosition(positionMs) },
-            onToggleShuffle = { viewModel.toggleShuffle() },
-            onCycleRepeat = { viewModel.cycleRepeatMode() },
-            onToggleFavorite = { track -> viewModel.toggleFavorite(track) },
-            onOpenQueue = { showQueue = true },
-        )
-    }
+        if (playbackState.currentTrack != null) {
+            NowPlayingSheet(
+                visible = showNowPlaying,
+                playbackState = playbackState,
+                usePureBlack = uiState.preferences.usePureBlack,
+                onDismiss = { showNowPlaying = false },
+                onTogglePlayPause = { viewModel.togglePlayPause() },
+                onSkipNext = { viewModel.skipToNext() },
+                onSkipPrevious = { viewModel.skipToPrevious() },
+                onSeekToFraction = { fraction -> viewModel.seekToFraction(fraction) },
+                onSeekToPosition = { positionMs -> viewModel.seekToPosition(positionMs) },
+                onToggleShuffle = { viewModel.toggleShuffle() },
+                onCycleRepeat = { viewModel.cycleRepeatMode() },
+                onToggleFavorite = { track -> viewModel.toggleFavorite(track) },
+                onOpenQueue = { showQueue = true },
+            )
+        }
 
-    if (showQueue) {
-        QueueSheet(
-            playbackState = playbackState,
-            onDismiss = { showQueue = false },
-            onSelectIndex = { index -> viewModel.playQueueItemAt(index) },
-            onReorder = { from, to -> viewModel.reorderQueue(from, to) },
-            onRemoveAt = { index -> viewModel.removeFromQueue(index) },
-            onClearQueue = { viewModel.clearQueue() },
-        )
+        if (showQueue) {
+            QueueSheet(
+                playbackState = playbackState,
+                onDismiss = { showQueue = false },
+                onSelectIndex = { index -> viewModel.playQueueItemAt(index) },
+                onReorder = { from, to -> viewModel.reorderQueue(from, to) },
+                onRemoveEntry = { entryId -> viewModel.removeFromQueueByEntryId(entryId) },
+                onClearQueue = { viewModel.clearQueue() },
+            )
+        }
     }
 }

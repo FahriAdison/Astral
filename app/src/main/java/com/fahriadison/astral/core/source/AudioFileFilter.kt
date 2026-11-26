@@ -110,7 +110,8 @@ object AudioFileFilter {
     }
 
     private fun isSameOrSubpath(path: String, root: String): Boolean {
-        return path == root || path.startsWith("$root/")
+        if (root == "/") return path.startsWith("/")
+        return path.equals(root, ignoreCase = true) || path.startsWith("$root/", ignoreCase = true)
     }
 
     private fun extractExtension(fileNameOrPath: String): String? {

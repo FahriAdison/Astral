@@ -39,12 +39,15 @@ class QueueOrderEngine(
         tracks: List<Track>,
         startIndex: Int,
         sourceLabel: String = state.sourceLabel,
+        shuffle: Boolean? = null,
     ): QueueSnapshot {
+        val targetShuffle = shuffle ?: state.isShuffled
         if (tracks.isEmpty()) {
             state = state.copy(
                 originalOrder = emptyList(),
                 activeQueue = emptyList(),
                 currentIndex = -1,
+                isShuffled = targetShuffle,
                 sourceLabel = sourceLabel,
             )
             return state
@@ -53,13 +56,14 @@ class QueueOrderEngine(
         val entries = tracks.map { QueueEntry(entryId = idGenerator(), track = it) }
         val safeStart = startIndex.coerceIn(0, entries.lastIndex)
 
-        state = if (state.isShuffled) {
+        state = if (targetShuffle) {
             val anchor = entries[safeStart]
             val remaining = entries.filterIndexed { idx, _ -> idx != safeStart }.shuffled(random)
             state.copy(
                 originalOrder = entries,
                 activeQueue = listOf(anchor) + remaining,
                 currentIndex = 0,
+                isShuffled = true,
                 sourceLabel = sourceLabel,
             )
         } else {
@@ -67,6 +71,7 @@ class QueueOrderEngine(
                 originalOrder = entries,
                 activeQueue = entries,
                 currentIndex = safeStart,
+                isShuffled = false,
                 sourceLabel = sourceLabel,
             )
         }
@@ -164,6 +169,14 @@ class QueueOrderEngine(
         return QueueRemoveResult(snapshot = state, removedActiveTrack = removedActive)
     }
 
+    fun removeByEntryId(entryId: String): QueueRemoveResult {
+        val index = state.activeQueue.indexOfFirst { it.entryId == entryId }
+        if (index < 0) {
+            return QueueRemoveResult(snapshot = state, removedActiveTrack = false)
+        }
+        return removeAt(index)
+    }
+
     fun clear(): QueueSnapshot {
         state = state.copy(
             originalOrder = emptyList(),
@@ -250,6 +263,62 @@ class QueueOrderEngine(
         }
         state = state.copy(originalOrder = updatedOriginal, activeQueue = updatedActive)
         return state
+    }
+
+    fun reconcileWithLibrary(tracksById: Map<String, Track>): QueueRemoveResult {
+        if (state.activeQueue.isEmpty()) {
+            return QueueRemoveResult(snapshot = state, removedActiveTrack = false)
+        }
+        val oldActiveId = state.currentEntry?.entryId
+        var mutated = false
+
+        val updatedActive = ArrayList<QueueEntry>(state.activeQueue.size)
+        for (entry in state.activeQueue) {
+            val fresh = tracksById[entry.track.id]
+            if (fresh == null) {
+                mutated = true
+            } else if (fresh != entry.track) {
+                mutated = true
+                updatedActive.add(entry.copy(track = fresh))
+            } else {
+                updatedActive.add(entry)
+            }
+        }
+
+        val updatedOriginal = ArrayList<QueueEntry>(state.originalOrder.size)
+        for (entry in state.originalOrder) {
+            val fresh = tracksById[entry.track.id]
+            if (fresh == null) {
+                mutated = true
+            } else if (fresh != entry.track) {
+                mutated = true
+                updatedOriginal.add(entry.copy(track = fresh))
+            } else {
+                updatedOriginal.add(entry)
+            }
+        }
+
+        if (!mutated) {
+            return QueueRemoveResult(snapshot = state, removedActiveTrack = false)
+        }
+
+        val resolvedIndex = if (updatedActive.isEmpty()) {
+            -1
+        } else if (oldActiveId != null) {
+            val preserved = updatedActive.indexOfFirst { it.entryId == oldActiveId }
+            if (preserved >= 0) preserved else state.currentIndex.coerceIn(0, updatedActive.lastIndex)
+        } else {
+            state.currentIndex.coerceIn(0, updatedActive.lastIndex)
+        }
+
+        val removedActive = oldActiveId != null && updatedActive.none { it.entryId == oldActiveId }
+
+        state = state.copy(
+            originalOrder = updatedOriginal,
+            activeQueue = updatedActive,
+            currentIndex = resolvedIndex,
+        )
+        return QueueRemoveResult(snapshot = state, removedActiveTrack = removedActive)
     }
 
     fun restore(

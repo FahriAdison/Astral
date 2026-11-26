@@ -1,5 +1,7 @@
 package com.fahriadison.astral.core.source
 
+import androidx.room.withTransaction
+import com.fahriadison.astral.core.database.AstralDatabase
 import com.fahriadison.astral.core.database.dao.HistoryDao
 import com.fahriadison.astral.core.database.dao.PlaylistDao
 import com.fahriadison.astral.core.database.dao.TrackDao
@@ -21,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 class LibraryRepository(
+    private val database: AstralDatabase,
     private val trackDao: TrackDao,
     private val playlistDao: PlaylistDao,
     private val historyDao: HistoryDao,
@@ -70,7 +73,11 @@ class LibraryRepository(
         return folderIndexer.buildTree(tracks, collapseSingleChild)
     }
 
+    fun audioPermissionName(): String = mediaScanner.audioPermissionName()
+
     fun hasAudioPermission(): Boolean = mediaScanner.hasAudioPermission()
+
+    fun hasNotificationPermission(): Boolean = mediaScanner.hasNotificationPermission()
 
     fun requiredRuntimePermissions(): Array<String> = mediaScanner.requiredRuntimePermissions()
 
@@ -109,15 +116,17 @@ class LibraryRepository(
     }
 
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: String) {
-        val nextPosition = playlistDao.getMaxPosition(playlistId) + 1
-        playlistDao.addTrackToPlaylist(
-            PlaylistTrackCrossRef(
-                playlistId = playlistId,
-                trackId = trackId,
-                position = nextPosition,
-                addedAtEpochMs = System.currentTimeMillis(),
-            ),
-        )
+        database.withTransaction {
+            val nextPosition = playlistDao.getMaxPosition(playlistId) + 1
+            playlistDao.addTrackToPlaylist(
+                PlaylistTrackCrossRef(
+                    playlistId = playlistId,
+                    trackId = trackId,
+                    position = nextPosition,
+                    addedAtEpochMs = System.currentTimeMillis(),
+                ),
+            )
+        }
     }
 
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
@@ -147,14 +156,16 @@ class LibraryRepository(
     }
 
     suspend fun recordPlay(trackId: String) {
-        val now = System.currentTimeMillis()
-        val existing = historyDao.getHistoryEntry(trackId)
-        historyDao.upsertHistory(
-            HistoryEntity(
-                trackId = trackId,
-                playedAtEpochMs = now,
-                playCount = (existing?.playCount ?: 0) + 1,
-            ),
-        )
+        database.withTransaction {
+            val now = System.currentTimeMillis()
+            val existing = historyDao.getHistoryEntry(trackId)
+            historyDao.upsertHistory(
+                HistoryEntity(
+                    trackId = trackId,
+                    playedAtEpochMs = now,
+                    playCount = (existing?.playCount ?: 0) + 1,
+                ),
+            )
+        }
     }
 }

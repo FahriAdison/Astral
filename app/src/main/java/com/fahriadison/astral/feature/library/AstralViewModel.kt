@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -39,7 +40,8 @@ import kotlinx.coroutines.launch
 @Immutable
 data class AstralUiState(
     val hasAudioPermission: Boolean = false,
-    val permissionRequestedOnce: Boolean = false,
+    val hasNotificationPermission: Boolean = true,
+    val isAudioPermissionPermanentlyDenied: Boolean = false,
     val isScanning: Boolean = false,
     val scanError: String? = null,
     val lastScanSummary: ScanSummary? = null,
@@ -51,6 +53,7 @@ data class AstralUiState(
     val artists: List<ArtistSummary> = emptyList(),
     val recentlyPlayed: List<Track> = emptyList(),
     val mostPlayed: List<Track> = emptyList(),
+    val newestTracks: List<Track> = emptyList(),
     val recentlyAddedAlbums: List<AlbumSummary> = emptyList(),
     val folderRoots: List<FolderNode> = emptyList(),
     val collapseSingleFolders: Boolean = false,
@@ -66,8 +69,9 @@ data class AstralUiState(
 
 private data class LocalUiControls(
     val hasAudioPermission: Boolean,
-    val permissionRequestedOnce: Boolean = false,
-    val isScanning: Boolean = false,
+    val hasNotificationPermission: Boolean,
+    val canShowAudioRationale: Boolean = false,
+    val activeScanCount: Int = 0,
     val scanError: String? = null,
     val lastScanSummary: ScanSummary? = null,
     val collapseSingleFolders: Boolean = false,
@@ -95,7 +99,10 @@ class AstralViewModel(
     val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
 
     private val controls = MutableStateFlow(
-        LocalUiControls(hasAudioPermission = libraryRepository.hasAudioPermission()),
+        LocalUiControls(
+            hasAudioPermission = libraryRepository.hasAudioPermission(),
+            hasNotificationPermission = libraryRepository.hasNotificationPermission(),
+        ),
     )
     private val instantSearchQueryFlow = MutableStateFlow("")
     private var initialScanTriggered = false
@@ -116,6 +123,22 @@ class AstralViewModel(
         )
     }
 
+    // Ignore volatile playback session fields so 5s position ticks never trigger library re-grouping.
+    private val uiPreferencesFlow: Flow<UserPreferences> = libraryRepository.preferences
+        .distinctUntilChanged { old, new ->
+            old.visualStyle == new.visualStyle &&
+                old.usePureBlack == new.usePureBlack &&
+                old.dynamicArtworkAccent == new.dynamicArtworkAccent &&
+                old.hasRequestedAudioPermission == new.hasRequestedAudioPermission &&
+                old.minDurationSeconds == new.minDurationSeconds &&
+                old.includedFolders == new.includedFolders &&
+                old.excludedFolders == new.excludedFolders &&
+                old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
+                old.gaplessPlayback == new.gaplessPlayback &&
+                old.rememberLastQueue == new.rememberLastQueue &&
+                old.lastScanEpochMs == new.lastScanEpochMs
+        }
+
     private val fuzzySearchFlow: Flow<Pair<String, SearchResults>> = combine(
         instantSearchQueryFlow,
         libraryRepository.allTracks,
@@ -132,7 +155,7 @@ class AstralViewModel(
     val uiState: StateFlow<AstralUiState> = combine(
         controls,
         librarySnapshotFlow,
-        libraryRepository.preferences,
+        uiPreferencesFlow,
         fuzzySearchFlow,
     ) { ctrl, lib, prefs, (instantQuery, searchResults) ->
         val filteredTracks = filterAndSortTracks(
@@ -142,8 +165,9 @@ class AstralViewModel(
         )
         val albums = LibraryGrouping.groupAlbums(lib.allTracks, ctrl.albumSortOrder)
         val artists = LibraryGrouping.groupArtists(lib.allTracks, ctrl.artistSortOrder)
-        val recentAlbums = lib.allTracks
-            .sortedByDescending { it.dateAddedEpochSec }
+        val sortedByAdded = lib.allTracks.sortedByDescending { it.dateAddedEpochSec }
+        val newestTracks = sortedByAdded.take(8)
+        val recentAlbums = sortedByAdded
             .take(40)
             .let { LibraryGrouping.groupAlbums(it, AlbumSortOrder.TITLE_ASC) }
             .sortedByDescending { album -> album.tracks.maxOfOrNull { t -> t.dateAddedEpochSec } ?: 0L }
@@ -152,11 +176,15 @@ class AstralViewModel(
             tracks = lib.allTracks,
             collapseSingleChild = ctrl.collapseSingleFolders,
         )
+        val permanentlyDenied = !ctrl.hasAudioPermission &&
+            prefs.hasRequestedAudioPermission &&
+            !ctrl.canShowAudioRationale
 
         AstralUiState(
             hasAudioPermission = ctrl.hasAudioPermission,
-            permissionRequestedOnce = ctrl.permissionRequestedOnce,
-            isScanning = ctrl.isScanning,
+            hasNotificationPermission = ctrl.hasNotificationPermission,
+            isAudioPermissionPermanentlyDenied = permanentlyDenied,
+            isScanning = ctrl.activeScanCount > 0,
             scanError = ctrl.scanError,
             lastScanSummary = ctrl.lastScanSummary,
             allTracks = lib.allTracks,
@@ -167,6 +195,7 @@ class AstralViewModel(
             artists = artists,
             recentlyPlayed = lib.recentlyPlayed,
             mostPlayed = lib.mostPlayed,
+            newestTracks = newestTracks,
             recentlyAddedAlbums = recentAlbums,
             folderRoots = folders,
             collapseSingleFolders = ctrl.collapseSingleFolders,
@@ -179,11 +208,16 @@ class AstralViewModel(
             artistSortOrder = ctrl.artistSortOrder,
             preferences = prefs,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = AstralUiState(hasAudioPermission = libraryRepository.hasAudioPermission()),
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AstralUiState(
+                hasAudioPermission = libraryRepository.hasAudioPermission(),
+                hasNotificationPermission = libraryRepository.hasNotificationPermission(),
+            ),
+        )
 
     init {
         if (libraryRepository.hasAudioPermission()) {
@@ -192,24 +226,41 @@ class AstralViewModel(
         }
     }
 
+    fun audioPermissionName(): String = libraryRepository.audioPermissionName()
+
     fun requiredRuntimePermissions(): Array<String> {
         return libraryRepository.requiredRuntimePermissions()
     }
 
-    fun refreshPermissionState() {
+    fun refreshPermissionState(canShowAudioRationale: Boolean = false) {
         val granted = libraryRepository.hasAudioPermission()
-        controls.update { it.copy(hasAudioPermission = granted) }
+        val notifGranted = libraryRepository.hasNotificationPermission()
+        controls.update {
+            it.copy(
+                hasAudioPermission = granted,
+                hasNotificationPermission = notifGranted,
+                canShowAudioRationale = if (granted) false else canShowAudioRationale,
+            )
+        }
         if (granted && !initialScanTriggered) {
             initialScanTriggered = true
             rescanLibrary()
         }
     }
 
-    fun onPermissionResult(granted: Boolean) {
+    fun onPermissionResult(
+        granted: Boolean,
+        notificationGranted: Boolean = libraryRepository.hasNotificationPermission(),
+        canShowAudioRationale: Boolean = false,
+    ) {
+        viewModelScope.launch {
+            preferencesRepository.setHasRequestedAudioPermission(true)
+        }
         controls.update {
             it.copy(
                 hasAudioPermission = granted,
-                permissionRequestedOnce = true,
+                hasNotificationPermission = notificationGranted,
+                canShowAudioRationale = if (granted) false else canShowAudioRationale,
             )
         }
         if (granted) {
@@ -220,27 +271,49 @@ class AstralViewModel(
 
     fun rescanLibrary() {
         if (!libraryRepository.hasAudioPermission()) {
-            controls.update { it.copy(hasAudioPermission = false) }
+            controls.update {
+                it.copy(
+                    hasAudioPermission = false,
+                    hasNotificationPermission = libraryRepository.hasNotificationPermission(),
+                )
+            }
             return
         }
         viewModelScope.launch {
-            controls.update { it.copy(isScanning = true, scanError = null) }
+            controls.update {
+                it.copy(
+                    activeScanCount = it.activeScanCount + 1,
+                    scanError = null,
+                )
+            }
             try {
                 val summary = libraryRepository.rescanLibrary()
+                val stillPermitted = libraryRepository.hasAudioPermission()
                 controls.update {
                     it.copy(
-                        isScanning = false,
-                        lastScanSummary = summary,
+                        hasAudioPermission = stillPermitted,
+                        hasNotificationPermission = libraryRepository.hasNotificationPermission(),
+                        lastScanSummary = if (stillPermitted) summary else null,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val stillPermitted = libraryRepository.hasAudioPermission()
                 controls.update {
                     it.copy(
-                        isScanning = false,
-                        scanError = e.message ?: "Gagal memindai pustaka lokal.",
+                        hasAudioPermission = stillPermitted,
+                        hasNotificationPermission = libraryRepository.hasNotificationPermission(),
+                        scanError = if (stillPermitted) {
+                            e.message ?: "Gagal memindai pustaka lokal."
+                        } else {
+                            null
+                        },
                     )
+                }
+            } finally {
+                controls.update {
+                    it.copy(activeScanCount = (it.activeScanCount - 1).coerceAtLeast(0))
                 }
             }
         }
@@ -416,9 +489,8 @@ class AstralViewModel(
 
     fun shufflePlayTracks(tracks: List<Track>, sourceLabel: String = "SHUFFLE") {
         if (tracks.isEmpty()) return
-        playbackManager.setShuffleEnabled(true)
         val randomStart = tracks.indices.random()
-        playbackManager.playTracks(tracks, randomStart, sourceLabel)
+        playbackManager.playTracks(tracks, randomStart, sourceLabel, shuffle = true)
     }
 
     fun shufflePlayAll() {
@@ -447,6 +519,10 @@ class AstralViewModel(
 
     fun removeFromQueue(index: Int) {
         playbackManager.removeFromQueue(index)
+    }
+
+    fun removeFromQueueByEntryId(entryId: String) {
+        playbackManager.removeFromQueueByEntryId(entryId)
     }
 
     fun clearQueue() {

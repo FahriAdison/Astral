@@ -65,12 +65,12 @@ class WaveformExtractor(
 
     private fun readFromDiskCache(key: String): FloatArray? {
         val file = File(cacheDir, "$key.wavef")
-        if (!file.isFile || file.length() <= 0L || file.length() % 4L != 0L) {
+        if (!file.isFile || file.length() !in 4L..MAX_CACHE_FILE_BYTES || file.length() % 4L != 0L) {
             return null
         }
         return runCatching {
             val bytes = file.readBytes()
-            decodeFloat32Le(bytes)
+            decodeFloat32Le(bytes).takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
 
@@ -292,7 +292,7 @@ class WaveformExtractor(
             var attempts = 0
             var inputEos = false
 
-            while (framesDecoded < 2 && attempts < 12) {
+            while (framesDecoded < 2 && attempts < 48) {
                 attempts++
                 if (!inputEos) {
                     val inIdx = codec.dequeueInputBuffer(CODEC_TIMEOUT_US)
@@ -346,22 +346,40 @@ class WaveformExtractor(
         pcmEncoding: Int,
     ): Float {
         val dup = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-        dup.position(offset)
-        val limit = (offset + size).coerceAtMost(dup.capacity())
+        dup.clear()
+        val safeOffset = offset.coerceIn(0, dup.capacity())
+        val limit = (safeOffset + size.coerceAtLeast(0)).coerceAtMost(dup.capacity())
         dup.limit(limit)
+        dup.position(safeOffset)
 
         var maxAmp = 0f
         when (pcmEncoding) {
             AudioFormat.ENCODING_PCM_FLOAT -> {
                 while (dup.remaining() >= 4) {
                     val amp = abs(dup.float)
-                    if (amp > maxAmp) maxAmp = amp
+                    if (amp.isFinite() && amp > maxAmp) maxAmp = amp
                 }
             }
             AudioFormat.ENCODING_PCM_8BIT -> {
                 while (dup.remaining() >= 1) {
                     val sample = (dup.get().toInt() and 0xFF) - 128
                     val amp = abs(sample) / 128f
+                    if (amp > maxAmp) maxAmp = amp
+                }
+            }
+            PCM_24BIT_PACKED -> {
+                while (dup.remaining() >= 3) {
+                    val b0 = dup.get().toInt() and 0xFF
+                    val b1 = dup.get().toInt() and 0xFF
+                    val b2 = dup.get().toInt()
+                    val sample = (b2 shl 16) or (b1 shl 8) or b0
+                    val amp = abs(sample) / 8388608f
+                    if (amp > maxAmp) maxAmp = amp
+                }
+            }
+            PCM_32BIT -> {
+                while (dup.remaining() >= 4) {
+                    val amp = abs(dup.int.toFloat()) / 2147483648f
                     if (amp > maxAmp) maxAmp = amp
                 }
             }
@@ -373,11 +391,14 @@ class WaveformExtractor(
                 }
             }
         }
-        return maxAmp.coerceIn(0f, 1f)
+        return if (maxAmp.isFinite()) maxAmp.coerceIn(0f, 1f) else 0f
     }
 
     companion object {
         const val TARGET_SAMPLES = 256
+        private const val MAX_CACHE_FILE_BYTES = TARGET_SAMPLES * 4L * 4L
+        private const val PCM_24BIT_PACKED = 21
+        private const val PCM_32BIT = 22
         private const val SPARSE_THRESHOLD_US = 90_000_000L
         private const val CODEC_TIMEOUT_US = 5_000L
         private const val MAX_LINEAR_ITERATIONS = 40_000
@@ -393,7 +414,7 @@ class WaveformExtractor(
         fun encodeFloat32Le(amplitudes: FloatArray): ByteArray {
             val buffer = ByteBuffer.allocate(amplitudes.size * 4).order(ByteOrder.LITTLE_ENDIAN)
             for (value in amplitudes) {
-                buffer.putFloat(value)
+                buffer.putFloat(if (value.isFinite()) value.coerceIn(0f, 1f) else 0f)
             }
             return buffer.array()
         }
@@ -402,14 +423,17 @@ class WaveformExtractor(
             if (bytes.isEmpty() || bytes.size % 4 != 0) return FloatArray(0)
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             val count = bytes.size / 4
-            return FloatArray(count) { buffer.float.coerceIn(0f, 1f) }
+            return FloatArray(count) {
+                val v = buffer.float
+                if (v.isFinite()) v.coerceIn(0f, 1f) else 0f
+            }
         }
 
         fun normalizeAmplitudes(peaks: FloatArray): FloatArray {
             if (peaks.isEmpty()) return FloatArray(0)
             var maxPeak = 0f
             for (p in peaks) {
-                if (p > maxPeak) maxPeak = p
+                if (p.isFinite() && p > maxPeak) maxPeak = p
             }
             if (maxPeak <= 0.0001f) {
                 return FloatArray(peaks.size) { 0.08f }

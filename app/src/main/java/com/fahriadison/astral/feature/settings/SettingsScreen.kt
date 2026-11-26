@@ -30,7 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,10 +63,12 @@ fun SettingsScreen(
     uiState: AstralUiState,
     viewModel: AstralViewModel,
     onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
 ) {
-    var folderDialogType by remember { mutableStateOf<FolderRuleType?>(null) }
+    var folderDialogType by rememberSaveable { mutableStateOf<FolderRuleType?>(null) }
     val prefs = uiState.preferences
 
     LazyColumn(
@@ -217,8 +219,30 @@ fun SettingsScreen(
                     )
                 } else {
                     AstralPrimaryButton(
-                        text = "Izinkan Akses Audio",
-                        onClick = onRequestPermission,
+                        text = if (uiState.isAudioPermissionPermanentlyDenied) {
+                            "Buka Pengaturan"
+                        } else {
+                            "Izinkan Akses Audio"
+                        },
+                        onClick = if (uiState.isAudioPermissionPermanentlyDenied) {
+                            onOpenAppSettings
+                        } else {
+                            onRequestPermission
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (!uiState.hasNotificationPermission) {
+                    Spacer(modifier = Modifier.height(AstralSpacing.Md))
+                    Text(
+                        text = "Izin notifikasi belum aktif — kontrol pemutar di lockscreen tidak muncul.",
+                        style = AstralTypography.SubtitleMeta,
+                    )
+                    Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                    AstralSecondaryButton(
+                        text = "Aktifkan Notifikasi",
+                        onClick = onRequestNotificationPermission,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -425,7 +449,7 @@ private fun FolderPathDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var path by remember { mutableStateOf("") }
+    var path by rememberSaveable { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,

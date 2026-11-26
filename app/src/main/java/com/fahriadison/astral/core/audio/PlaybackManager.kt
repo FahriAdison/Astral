@@ -16,7 +16,6 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
-import com.fahriadison.astral.core.model.AudioSpec
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.QueueEntry
 import com.fahriadison.astral.core.model.RepeatMode
@@ -38,7 +37,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -57,6 +60,9 @@ class PlaybackManager(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val queueEngine = QueueOrderEngine()
+    private val playbackMutex = Mutex()
+    private val sessionPersistMutex = Mutex()
+
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
@@ -69,14 +75,20 @@ class PlaybackManager(
     private var waveformJob: Job? = null
     private var accentJob: Job? = null
     private var lyricsJob: Job? = null
+
+    @Volatile
     private var dynamicAccentEnabled: Boolean = true
+
+    @Volatile
+    private var rememberLastQueueEnabled: Boolean = true
+
     private var restoredStartPositionMs: Long = 0L
     private var lastRecordedTrackId: String? = null
     private val extractionGeneration = AtomicLong(0L)
 
     init {
         observeLibraryTrackUpdates()
-        observeDynamicAccentPreference()
+        observePreferenceFlags()
         restoreSessionOnStartup()
     }
 
@@ -86,134 +98,201 @@ class PlaybackManager(
         tracks: List<Track>,
         startIndex: Int,
         sourceLabel: String = "LIBRARY",
+        shuffle: Boolean? = null,
     ) {
         if (tracks.isEmpty()) return
         mainScope.launch {
-            restoredStartPositionMs = 0L
-            val snapshot = queueEngine.setQueue(tracks, startIndex, sourceLabel)
-            publishQueueSnapshot(snapshot, positionMs = 0L)
-
-            val mc = awaitController() ?: return@launch
-            mc.repeatMode = toExoRepeatMode(snapshot.repeatMode)
-            mc.setMediaItems(snapshot.activeQueue.map(::toMediaItem), snapshot.currentIndex, 0L)
-            mc.prepare()
-            mc.play()
-            recordActivePlayIfNeeded(snapshot.currentEntry?.track)
-            triggerActiveTrackEnrichment(snapshot.currentEntry?.track, playerFormat = null)
-            persistSessionNow(positionMs = 0L)
+            playbackMutex.withLock {
+                playTracksLocked(tracks, startIndex, sourceLabel, shuffle)
+            }
         }
+    }
+
+    private suspend fun playTracksLocked(
+        tracks: List<Track>,
+        startIndex: Int,
+        sourceLabel: String,
+        shuffle: Boolean?,
+    ) {
+        restoredStartPositionMs = 0L
+        lastRecordedTrackId = null
+        val snapshot = queueEngine.setQueue(tracks, startIndex, sourceLabel, shuffle = shuffle)
+        val activeTrack = snapshot.currentEntry?.track
+        publishQueueSnapshot(snapshot, positionMs = 0L)
+
+        val mc = awaitController() ?: return
+        mc.repeatMode = toExoRepeatMode(snapshot.repeatMode)
+        mc.setMediaItems(snapshot.activeQueue.map(::toMediaItem), snapshot.currentIndex.coerceAtLeast(0), 0L)
+        mc.prepare()
+        mc.play()
+        recordActivePlayIfNeeded(activeTrack)
+        triggerActiveTrackEnrichment(activeTrack, playerFormat = null)
+        persistSessionNow(positionMs = 0L)
     }
 
     fun playNext(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         mainScope.launch {
-            val wasEmpty = queueEngine.currentSnapshot().activeQueue.isEmpty()
-            val snapshot = queueEngine.playNext(tracks)
-            if (wasEmpty) {
-                playTracks(tracks, 0, snapshot.sourceLabel)
-                return@launch
-            }
-            publishQueueSnapshot(snapshot)
+            playbackMutex.withLock {
+                val snapshotBefore = queueEngine.currentSnapshot()
+                if (snapshotBefore.activeQueue.isEmpty()) {
+                    playTracksLocked(tracks, 0, snapshotBefore.sourceLabel, shuffle = null)
+                    return@withLock
+                }
+                val snapshot = queueEngine.playNext(tracks)
+                publishQueueSnapshot(snapshot)
 
-            val mc = controller
-            if (mc != null && mc.mediaItemCount > 0) {
-                val insertAt = (snapshot.currentIndex + 1).coerceIn(0, mc.mediaItemCount)
-                val insertedEnd = (insertAt + tracks.size).coerceAtMost(snapshot.activeQueue.size)
-                val insertedEntries = if (insertAt < insertedEnd) {
-                    snapshot.activeQueue.subList(insertAt, insertedEnd)
-                } else {
-                    emptyList()
+                val mc = activeConnectedController()
+                if (mc != null && mc.mediaItemCount > 0) {
+                    val insertAt = (snapshot.currentIndex + 1).coerceIn(0, mc.mediaItemCount)
+                    val insertedEnd = (insertAt + tracks.size).coerceAtMost(snapshot.activeQueue.size)
+                    val insertedEntries = if (insertAt < insertedEnd) {
+                        snapshot.activeQueue.subList(insertAt, insertedEnd)
+                    } else {
+                        emptyList()
+                    }
+                    if (insertedEntries.isNotEmpty()) {
+                        mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
+                    }
                 }
-                if (insertedEntries.isNotEmpty()) {
-                    mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
-                }
+                persistSessionNow()
             }
-            persistSessionNow()
         }
     }
 
     fun addToQueue(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         mainScope.launch {
-            val wasEmpty = queueEngine.currentSnapshot().activeQueue.isEmpty()
-            val snapshot = queueEngine.addToQueue(tracks)
-            publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackState.value.positionMs)
+            playbackMutex.withLock {
+                val snapshotBefore = queueEngine.currentSnapshot()
+                val wasEmpty = snapshotBefore.activeQueue.isEmpty()
+                val snapshot = queueEngine.addToQueue(tracks)
+                publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackState.value.positionMs)
 
-            if (wasEmpty) {
-                restoredStartPositionMs = 0L
-                val mc = awaitController() ?: return@launch
-                mc.repeatMode = toExoRepeatMode(snapshot.repeatMode)
-                mc.setMediaItems(snapshot.activeQueue.map(::toMediaItem), snapshot.currentIndex, 0L)
-                mc.prepare()
-                triggerActiveTrackEnrichment(snapshot.currentEntry?.track, playerFormat = null)
-            } else {
-                val mc = controller
-                if (mc != null && mc.mediaItemCount > 0) {
-                    val appendedEntries = snapshot.activeQueue.takeLast(tracks.size)
-                    if (appendedEntries.isNotEmpty()) {
-                        mc.addMediaItems(appendedEntries.map(::toMediaItem))
+                if (wasEmpty) {
+                    restoredStartPositionMs = 0L
+                    lastRecordedTrackId = null
+                    val mc = awaitController() ?: return@withLock
+                    val latest = queueEngine.currentSnapshot()
+                    if (latest.activeQueue.isEmpty()) return@withLock
+                    mc.repeatMode = toExoRepeatMode(latest.repeatMode)
+                    mc.setMediaItems(
+                        latest.activeQueue.map(::toMediaItem),
+                        latest.currentIndex.coerceAtLeast(0),
+                        0L,
+                    )
+                    mc.prepare()
+                    triggerActiveTrackEnrichment(latest.currentEntry?.track, playerFormat = null)
+                } else {
+                    val mc = activeConnectedController()
+                    if (mc != null && mc.mediaItemCount > 0) {
+                        val appendedEntries = snapshot.activeQueue.takeLast(tracks.size)
+                        if (appendedEntries.isNotEmpty()) {
+                            mc.addMediaItems(appendedEntries.map(::toMediaItem))
+                        }
                     }
                 }
+                persistSessionNow()
             }
-            persistSessionNow()
         }
     }
 
     fun reorderQueue(fromIndex: Int, toIndex: Int) {
         mainScope.launch {
-            val snapshot = queueEngine.reorder(fromIndex, toIndex)
-            publishQueueSnapshot(snapshot)
+            playbackMutex.withLock {
+                val snapshot = queueEngine.reorder(fromIndex, toIndex)
+                publishQueueSnapshot(snapshot)
 
-            val mc = controller
-            if (mc != null && fromIndex in 0 until mc.mediaItemCount && toIndex in 0 until mc.mediaItemCount) {
-                mc.moveMediaItem(fromIndex, toIndex)
+                val mc = activeConnectedController()
+                if (mc != null && fromIndex in 0 until mc.mediaItemCount && toIndex in 0 until mc.mediaItemCount) {
+                    mc.moveMediaItem(fromIndex, toIndex)
+                }
+                persistSessionNow()
             }
-            persistSessionNow()
         }
     }
 
     fun removeFromQueue(index: Int) {
         mainScope.launch {
-            val result = queueEngine.removeAt(index)
-            val snapshot = result.snapshot
-            publishQueueSnapshot(snapshot, positionMs = if (result.removedActiveTrack) 0L else _playbackState.value.positionMs)
+            playbackMutex.withLock {
+                val result = queueEngine.removeAt(index)
+                applyQueueRemovalLocked(index, result)
+            }
+        }
+    }
 
-            val mc = controller
-            if (mc != null) {
-                if (snapshot.activeQueue.isEmpty()) {
-                    mc.stop()
-                    mc.clearMediaItems()
-                } else if (index in 0 until mc.mediaItemCount) {
-                    mc.removeMediaItem(index)
+    fun removeFromQueueByEntryId(entryId: String) {
+        mainScope.launch {
+            playbackMutex.withLock {
+                val currentIdx = queueEngine.currentSnapshot().activeQueue.indexOfFirst { it.entryId == entryId }
+                if (currentIdx < 0) return@withLock
+                val result = queueEngine.removeAt(currentIdx)
+                applyQueueRemovalLocked(currentIdx, result)
+            }
+        }
+    }
+
+    private fun applyQueueRemovalLocked(removedIndex: Int, result: QueueRemoveResult) {
+        val snapshot = result.snapshot
+        publishQueueSnapshot(
+            snapshot,
+            positionMs = if (result.removedActiveTrack) 0L else _playbackState.value.positionMs,
+        )
+
+        val mc = activeConnectedController()
+        if (mc != null) {
+            if (snapshot.activeQueue.isEmpty()) {
+                mc.stop()
+                mc.clearMediaItems()
+            } else if (removedIndex in 0 until mc.mediaItemCount) {
+                mc.removeMediaItem(removedIndex)
+            }
+        }
+        if (result.removedActiveTrack || snapshot.activeQueue.isEmpty()) {
+            restoredStartPositionMs = 0L
+            lastRecordedTrackId = null
+            triggerActiveTrackEnrichment(snapshot.currentEntry?.track, playerFormat = null)
+        }
+        if (snapshot.activeQueue.isEmpty()) {
+            stopTickers()
+            ioScope.launch {
+                sessionPersistMutex.withLock {
+                    preferencesRepository.clearPlaybackSession()
                 }
             }
-            if (result.removedActiveTrack) {
-                restoredStartPositionMs = 0L
-                triggerActiveTrackEnrichment(snapshot.currentEntry?.track, playerFormat = null)
-            }
+        } else {
             persistSessionNow()
         }
     }
 
     fun clearQueue() {
         mainScope.launch {
-            val snapshot = queueEngine.clear()
-            restoredStartPositionMs = 0L
-            lastRecordedTrackId = null
-            specJob?.cancel()
-            waveformJob?.cancel()
-            accentJob?.cancel()
-            lyricsJob?.cancel()
-            _playbackState.value = PlaybackState(
-                isShuffled = snapshot.isShuffled,
-                repeatMode = snapshot.repeatMode,
-                sourceLabel = snapshot.sourceLabel,
-            )
-            controller?.let { mc ->
-                mc.stop()
-                mc.clearMediaItems()
+            playbackMutex.withLock {
+                clearQueueLocked()
             }
-            ioScope.launch {
+        }
+    }
+
+    private fun clearQueueLocked() {
+        val snapshot = queueEngine.clear()
+        restoredStartPositionMs = 0L
+        lastRecordedTrackId = null
+        stopTickers()
+        specJob?.cancel()
+        waveformJob?.cancel()
+        accentJob?.cancel()
+        lyricsJob?.cancel()
+        _playbackState.value = PlaybackState(
+            isShuffled = snapshot.isShuffled,
+            repeatMode = snapshot.repeatMode,
+            sourceLabel = snapshot.sourceLabel,
+        )
+        activeConnectedController()?.let { mc ->
+            mc.stop()
+            mc.clearMediaItems()
+        }
+        ioScope.launch {
+            sessionPersistMutex.withLock {
                 preferencesRepository.clearPlaybackSession()
             }
         }
@@ -221,91 +300,116 @@ class PlaybackManager(
 
     fun playQueueItemAt(index: Int) {
         mainScope.launch {
-            val snapshot = queueEngine.setCurrentIndex(index)
-            val entry = snapshot.currentEntry ?: return@launch
-            restoredStartPositionMs = 0L
-            publishQueueSnapshot(snapshot, positionMs = 0L)
+            playbackMutex.withLock {
+                val before = queueEngine.currentSnapshot()
+                if (index !in before.activeQueue.indices) return@withLock
+                val snapshot = queueEngine.setCurrentIndex(index)
+                val entry = snapshot.currentEntry ?: return@withLock
+                restoredStartPositionMs = 0L
+                lastRecordedTrackId = null
+                publishQueueSnapshot(snapshot, positionMs = 0L)
 
-            val mc = awaitController() ?: return@launch
-            if (mc.mediaItemCount != snapshot.activeQueue.size) {
-                mc.repeatMode = toExoRepeatMode(snapshot.repeatMode)
-                mc.setMediaItems(snapshot.activeQueue.map(::toMediaItem), index, 0L)
-                mc.prepare()
-            } else {
-                mc.seekTo(index, 0L)
+                val mc = awaitController() ?: return@withLock
+                val latest = queueEngine.currentSnapshot()
+                if (latest.activeQueue.isEmpty()) return@withLock
+                val targetIndex = latest.activeQueue.indexOfFirst { it.entryId == entry.entryId }
+                    .takeIf { it >= 0 }
+                    ?: latest.currentIndex.coerceIn(0, latest.activeQueue.lastIndex)
+
+                if (mc.mediaItemCount != latest.activeQueue.size) {
+                    mc.repeatMode = toExoRepeatMode(latest.repeatMode)
+                    mc.setMediaItems(latest.activeQueue.map(::toMediaItem), targetIndex, 0L)
+                    mc.prepare()
+                } else {
+                    mc.seekTo(targetIndex, 0L)
+                }
+                mc.play()
+                recordActivePlayIfNeeded(entry.track)
+                triggerActiveTrackEnrichment(entry.track, playerFormat = null)
+                persistSessionNow(positionMs = 0L)
             }
-            mc.play()
-            recordActivePlayIfNeeded(entry.track)
-            triggerActiveTrackEnrichment(entry.track, playerFormat = null)
-            persistSessionNow(positionMs = 0L)
         }
     }
 
     fun togglePlayPause() {
         mainScope.launch {
-            val snapshot = queueEngine.currentSnapshot()
-            if (snapshot.activeQueue.isEmpty()) return@launch
+            playbackMutex.withLock {
+                val snapshot = queueEngine.currentSnapshot()
+                if (snapshot.activeQueue.isEmpty()) return@withLock
 
-            val mc = awaitController() ?: return@launch
-            if (mc.mediaItemCount == 0) {
-                val startIndex = snapshot.currentIndex.coerceIn(0, snapshot.activeQueue.lastIndex)
-                val startPos = restoredStartPositionMs.coerceAtLeast(0L)
-                mc.repeatMode = toExoRepeatMode(snapshot.repeatMode)
-                mc.setMediaItems(snapshot.activeQueue.map(::toMediaItem), startIndex, startPos)
-                mc.prepare()
-                mc.play()
-                restoredStartPositionMs = 0L
-                recordActivePlayIfNeeded(snapshot.currentEntry?.track)
-                return@launch
-            }
-
-            if (mc.isPlaying) {
-                mc.pause()
-            } else {
-                if (mc.playbackState == Player.STATE_ENDED) {
-                    mc.seekTo(snapshot.currentIndex.coerceAtLeast(0), 0L)
+                val mc = awaitController() ?: return@withLock
+                val latest = queueEngine.currentSnapshot()
+                if (latest.activeQueue.isEmpty()) return@withLock
+                if (mc.mediaItemCount == 0) {
+                    val startIndex = latest.currentIndex.coerceIn(0, latest.activeQueue.lastIndex)
+                    val startPos = restoredStartPositionMs.coerceAtLeast(0L)
+                    mc.repeatMode = toExoRepeatMode(latest.repeatMode)
+                    mc.setMediaItems(latest.activeQueue.map(::toMediaItem), startIndex, startPos)
+                    mc.prepare()
+                    mc.play()
+                    restoredStartPositionMs = 0L
+                    recordActivePlayIfNeeded(latest.currentEntry?.track)
+                    return@withLock
                 }
-                mc.play()
+
+                if (mc.isPlaying) {
+                    mc.pause()
+                } else {
+                    if (mc.playbackState == Player.STATE_ENDED) {
+                        lastRecordedTrackId = null
+                        mc.seekTo(latest.currentIndex.coerceIn(0, latest.activeQueue.lastIndex), 0L)
+                    }
+                    mc.play()
+                }
             }
         }
     }
 
     fun skipToNext() {
         mainScope.launch {
-            val snapshot = queueEngine.currentSnapshot()
-            if (snapshot.activeQueue.isEmpty()) return@launch
-            val mc = awaitController() ?: return@launch
-            if (mc.mediaItemCount == 0) {
-                val startIndex = snapshot.currentIndex.coerceIn(0, snapshot.activeQueue.lastIndex)
-                mc.repeatMode = toExoRepeatMode(snapshot.repeatMode)
-                mc.setMediaItems(snapshot.activeQueue.map(::toMediaItem), startIndex, 0L)
-                mc.prepare()
-            }
-            if (mc.hasNextMediaItem()) {
-                mc.seekToNextMediaItem()
-                mc.play()
-            } else if (snapshot.repeatMode == RepeatMode.ALL && snapshot.activeQueue.isNotEmpty()) {
-                mc.seekTo(0, 0L)
-                mc.play()
+            playbackMutex.withLock {
+                val snapshot = queueEngine.currentSnapshot()
+                if (snapshot.activeQueue.isEmpty()) return@withLock
+                val mc = awaitController() ?: return@withLock
+                val latest = queueEngine.currentSnapshot()
+                if (latest.activeQueue.isEmpty()) return@withLock
+                if (mc.mediaItemCount == 0) {
+                    val startIndex = latest.currentIndex.coerceIn(0, latest.activeQueue.lastIndex)
+                    mc.repeatMode = toExoRepeatMode(latest.repeatMode)
+                    mc.setMediaItems(latest.activeQueue.map(::toMediaItem), startIndex, 0L)
+                    mc.prepare()
+                }
+                if (mc.hasNextMediaItem()) {
+                    mc.seekToNextMediaItem()
+                    mc.play()
+                } else if (latest.repeatMode == RepeatMode.ALL && latest.activeQueue.isNotEmpty()) {
+                    lastRecordedTrackId = null
+                    mc.seekTo(0, 0L)
+                    mc.play()
+                }
             }
         }
     }
 
     fun skipToPrevious() {
         mainScope.launch {
-            val snapshot = queueEngine.currentSnapshot()
-            if (snapshot.activeQueue.isEmpty()) return@launch
-            val mc = awaitController() ?: return@launch
-            if (mc.mediaItemCount == 0) {
-                val startIndex = snapshot.currentIndex.coerceIn(0, snapshot.activeQueue.lastIndex)
-                mc.repeatMode = toExoRepeatMode(snapshot.repeatMode)
-                mc.setMediaItems(snapshot.activeQueue.map(::toMediaItem), startIndex, 0L)
-                mc.prepare()
+            playbackMutex.withLock {
+                val snapshot = queueEngine.currentSnapshot()
+                if (snapshot.activeQueue.isEmpty()) return@withLock
+                val mc = awaitController() ?: return@withLock
+                val latest = queueEngine.currentSnapshot()
+                if (latest.activeQueue.isEmpty()) return@withLock
+                if (mc.mediaItemCount == 0) {
+                    val startIndex = latest.currentIndex.coerceIn(0, latest.activeQueue.lastIndex)
+                    mc.repeatMode = toExoRepeatMode(latest.repeatMode)
+                    mc.setMediaItems(latest.activeQueue.map(::toMediaItem), startIndex, 0L)
+                    mc.prepare()
+                    mc.play()
+                    return@withLock
+                }
+                mc.seekToPrevious()
                 mc.play()
-                return@launch
             }
-            mc.seekToPrevious()
-            mc.play()
         }
     }
 
@@ -318,14 +422,21 @@ class PlaybackManager(
 
     fun seekToPosition(positionMs: Long) {
         mainScope.launch {
-            val clamped = positionMs.coerceAtLeast(0L)
-            restoredStartPositionMs = clamped
-            _playbackState.update { it.copy(positionMs = clamped) }
-            val mc = controller
-            if (mc != null && mc.mediaItemCount > 0) {
-                mc.seekTo(clamped)
+            playbackMutex.withLock {
+                val duration = _playbackState.value.durationMs
+                val clamped = if (duration > 0L) {
+                    positionMs.coerceIn(0L, duration)
+                } else {
+                    positionMs.coerceAtLeast(0L)
+                }
+                restoredStartPositionMs = clamped
+                _playbackState.update { it.copy(positionMs = clamped) }
+                val mc = activeConnectedController()
+                if (mc != null && mc.mediaItemCount > 0) {
+                    mc.seekTo(clamped)
+                }
+                persistSessionNow(positionMs = clamped)
             }
-            persistSessionNow(positionMs = clamped)
         }
     }
 
@@ -335,35 +446,41 @@ class PlaybackManager(
 
     fun setShuffleEnabled(enabled: Boolean) {
         mainScope.launch {
-            val current = queueEngine.currentSnapshot()
-            if (current.isShuffled == enabled) return@launch
-            val snapshot = queueEngine.setShuffleEnabled(enabled)
-            publishQueueSnapshot(snapshot)
+            playbackMutex.withLock {
+                val current = queueEngine.currentSnapshot()
+                if (current.isShuffled == enabled) return@withLock
+                val snapshot = queueEngine.setShuffleEnabled(enabled)
+                publishQueueSnapshot(snapshot)
 
-            val mc = controller
-            if (mc != null && mc.mediaItemCount > 0 && snapshot.activeQueue.isNotEmpty()) {
-                syncAroundActiveItem(mc, snapshot)
+                val mc = activeConnectedController()
+                if (mc != null && mc.mediaItemCount > 0 && snapshot.activeQueue.isNotEmpty()) {
+                    syncAroundActiveItem(mc, snapshot)
+                }
+                persistSessionNow()
             }
-            persistSessionNow()
         }
     }
 
     fun cycleRepeatMode() {
         mainScope.launch {
-            val snapshot = queueEngine.cycleRepeatMode()
-            publishQueueSnapshot(snapshot)
-            controller?.repeatMode = toExoRepeatMode(snapshot.repeatMode)
-            persistSessionNow()
+            playbackMutex.withLock {
+                val snapshot = queueEngine.cycleRepeatMode()
+                publishQueueSnapshot(snapshot)
+                activeConnectedController()?.repeatMode = toExoRepeatMode(snapshot.repeatMode)
+                persistSessionNow()
+            }
         }
     }
 
     fun setRepeatModeFromExternal(exoRepeatMode: Int) {
         mainScope.launch {
-            val mapped = fromExoRepeatMode(exoRepeatMode)
-            if (queueEngine.currentSnapshot().repeatMode == mapped) return@launch
-            val snapshot = queueEngine.setRepeatMode(mapped)
-            publishQueueSnapshot(snapshot)
-            persistSessionNow()
+            playbackMutex.withLock {
+                val mapped = fromExoRepeatMode(exoRepeatMode)
+                if (queueEngine.currentSnapshot().repeatMode == mapped) return@withLock
+                val snapshot = queueEngine.setRepeatMode(mapped)
+                publishQueueSnapshot(snapshot)
+                persistSessionNow()
+            }
         }
     }
 
@@ -375,65 +492,107 @@ class PlaybackManager(
         triggerAudioSpecOnly(currentTrack, format)
     }
 
-    fun flushSessionFromService(positionMs: Long) {
+    fun flushSessionBlocking(positionMs: Long) {
         val snapshot = queueEngine.currentSnapshot()
-        if (snapshot.activeQueue.isEmpty()) return
+        if (snapshot.activeQueue.isEmpty() || !rememberLastQueueEnabled) return
         val safePos = positionMs.coerceAtLeast(0L)
         val trackId = snapshot.currentEntry?.track?.id
-        ioScope.launch {
-            val prefs = preferencesRepository.preferences.first()
-            if (!prefs.rememberLastQueue) return@launch
-            preferencesRepository.saveLastPlaybackSession(
-                queueTrackIds = snapshot.activeQueue.map { it.track.id },
-                originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
-                currentIndex = snapshot.currentIndex.coerceAtLeast(0),
-                trackId = trackId,
-                positionMs = safePos,
-                isShuffled = snapshot.isShuffled,
-                repeatMode = snapshot.repeatMode,
-                sourceLabel = snapshot.sourceLabel,
-            )
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(750L) {
+                sessionPersistMutex.withLock {
+                    if (!rememberLastQueueEnabled) return@withLock
+                    preferencesRepository.saveLastPlaybackSession(
+                        queueTrackIds = snapshot.activeQueue.map { it.track.id },
+                        originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
+                        currentIndex = snapshot.currentIndex.coerceAtLeast(0),
+                        trackId = trackId,
+                        positionMs = safePos,
+                        isShuffled = snapshot.isShuffled,
+                        repeatMode = snapshot.repeatMode,
+                        sourceLabel = snapshot.sourceLabel,
+                    )
+                }
+            }
         }
     }
 
     @OptIn(UnstableApi::class)
     suspend fun buildPlaybackResumptionItems(): MediaSession.MediaItemsWithStartPosition {
-        var snapshot = queueEngine.currentSnapshot()
-        var startPos = restoredStartPositionMs
-        if (snapshot.activeQueue.isEmpty()) {
-            val prefs = preferencesRepository.preferences.first()
-            if (prefs.rememberLastQueue && prefs.lastQueueTrackIds.isNotEmpty()) {
-                val activeTracks = libraryRepository.getTracksByIds(prefs.lastQueueTrackIds)
-                val originalTracks = libraryRepository.getTracksByIds(prefs.lastOriginalQueueTrackIds)
-                if (activeTracks.isNotEmpty()) {
-                    val idx = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
-                    snapshot = queueEngine.restore(
-                        activeTracks = activeTracks,
-                        originalTracks = originalTracks,
-                        currentIndex = idx,
-                        isShuffled = prefs.lastShuffleEnabled,
-                        repeatMode = prefs.lastRepeatMode,
-                        sourceLabel = prefs.lastSourceLabel,
-                    )
-                    startPos = prefs.lastPositionMs.coerceAtLeast(0L)
-                    restoredStartPositionMs = startPos
-                    publishQueueSnapshot(snapshot, positionMs = startPos)
+        return playbackMutex.withLock {
+            var snapshot = queueEngine.currentSnapshot()
+            var startPos = restoredStartPositionMs
+            if (snapshot.activeQueue.isEmpty()) {
+                val prefs = preferencesRepository.preferences.first()
+                if (prefs.rememberLastQueue && prefs.lastQueueTrackIds.isNotEmpty()) {
+                    val activeTracks = libraryRepository.getTracksByIds(prefs.lastQueueTrackIds)
+                    val originalTracks = libraryRepository.getTracksByIds(prefs.lastOriginalQueueTrackIds)
+                    if (activeTracks.isNotEmpty()) {
+                        val idx = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
+                        snapshot = queueEngine.restore(
+                            activeTracks = activeTracks,
+                            originalTracks = originalTracks,
+                            currentIndex = idx,
+                            isShuffled = prefs.lastShuffleEnabled,
+                            repeatMode = prefs.lastRepeatMode,
+                            sourceLabel = prefs.lastSourceLabel,
+                        )
+                        val trackChanged = prefs.lastTrackId != null &&
+                            activeTracks.none { it.id == prefs.lastTrackId }
+                        val dur = snapshot.currentEntry?.track?.durationMs?.coerceAtLeast(0L) ?: 0L
+                        startPos = if (trackChanged) {
+                            0L
+                        } else if (dur > 0L) {
+                            prefs.lastPositionMs.coerceIn(0L, dur)
+                        } else {
+                            prefs.lastPositionMs.coerceAtLeast(0L)
+                        }
+                        restoredStartPositionMs = startPos
+                        publishQueueSnapshot(snapshot, positionMs = startPos)
+                    }
                 }
             }
+            val items = snapshot.activeQueue.map(::toMediaItem)
+            if (items.isEmpty()) {
+                MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET)
+            } else {
+                val startIndex = snapshot.currentIndex.coerceIn(0, items.lastIndex)
+                val dur = snapshot.currentEntry?.track?.durationMs?.coerceAtLeast(0L) ?: 0L
+                val safePos = if (dur > 0L) startPos.coerceIn(0L, dur) else startPos.coerceAtLeast(0L)
+                MediaSession.MediaItemsWithStartPosition(items, startIndex, safePos)
+            }
         }
-        val items = snapshot.activeQueue.map(::toMediaItem)
-        val startIndex = snapshot.currentIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
-        return MediaSession.MediaItemsWithStartPosition(items, startIndex, startPos)
     }
 
     private fun observeLibraryTrackUpdates() {
         mainScope.launch {
             libraryRepository.allTracks.collect { allTracks ->
-                if (allTracks.isEmpty()) return@collect
-                val byId = allTracks.associateBy { it.id }
-                val updated = queueEngine.updateTracksMetadata(byId)
-                if (updated.activeQueue.isNotEmpty()) {
-                    publishQueueSnapshot(updated)
+                playbackMutex.withLock {
+                    if (queueEngine.currentSnapshot().activeQueue.isEmpty()) return@withLock
+                    if (allTracks.isEmpty() && !libraryRepository.hasAudioPermission()) return@withLock
+
+                    val byId = allTracks.associateBy { it.id }
+                    val result = queueEngine.reconcileWithLibrary(byId)
+                    val updated = result.snapshot
+
+                    if (updated.activeQueue.isEmpty()) {
+                        clearQueueLocked()
+                        return@withLock
+                    }
+
+                    publishQueueSnapshot(
+                        updated,
+                        positionMs = if (result.removedActiveTrack) 0L else _playbackState.value.positionMs,
+                    )
+
+                    val mc = activeConnectedController()
+                    if (mc != null && (mc.mediaItemCount != updated.activeQueue.size || result.removedActiveTrack)) {
+                        syncAroundActiveItem(mc, updated)
+                    }
+                    if (result.removedActiveTrack) {
+                        restoredStartPositionMs = 0L
+                        lastRecordedTrackId = null
+                        triggerActiveTrackEnrichment(updated.currentEntry?.track, playerFormat = null)
+                    }
                 }
             }
         }
@@ -443,39 +602,59 @@ class PlaybackManager(
         mainScope.launch {
             val prefs = preferencesRepository.preferences.first()
             if (!prefs.rememberLastQueue || prefs.lastQueueTrackIds.isEmpty()) return@launch
-            if (queueEngine.currentSnapshot().activeQueue.isNotEmpty()) return@launch
+            playbackMutex.withLock {
+                if (queueEngine.currentSnapshot().activeQueue.isNotEmpty()) return@withLock
 
-            val activeTracks = libraryRepository.getTracksByIds(prefs.lastQueueTrackIds)
-            if (activeTracks.isEmpty() || queueEngine.currentSnapshot().activeQueue.isNotEmpty()) {
-                return@launch
+                val activeTracks = libraryRepository.getTracksByIds(prefs.lastQueueTrackIds)
+                if (activeTracks.isEmpty() || queueEngine.currentSnapshot().activeQueue.isNotEmpty()) {
+                    return@withLock
+                }
+                val originalTracks = libraryRepository.getTracksByIds(prefs.lastOriginalQueueTrackIds)
+                val restoredIndex = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
+
+                val snapshot = queueEngine.restore(
+                    activeTracks = activeTracks,
+                    originalTracks = originalTracks,
+                    currentIndex = restoredIndex,
+                    isShuffled = prefs.lastShuffleEnabled,
+                    repeatMode = prefs.lastRepeatMode,
+                    sourceLabel = prefs.lastSourceLabel,
+                )
+                val trackMissing = prefs.lastTrackId != null &&
+                    activeTracks.none { it.id == prefs.lastTrackId }
+                val restoredTrack = snapshot.currentEntry?.track
+                val safePosition = if (trackMissing) {
+                    0L
+                } else {
+                    restoredTrack?.let {
+                        prefs.lastPositionMs.coerceIn(0L, it.durationMs.coerceAtLeast(0L))
+                    } ?: 0L
+                }
+
+                restoredStartPositionMs = safePosition
+                publishQueueSnapshot(snapshot, positionMs = safePosition)
+                triggerActiveTrackEnrichment(restoredTrack, playerFormat = null)
             }
-            val originalTracks = libraryRepository.getTracksByIds(prefs.lastOriginalQueueTrackIds)
-            if (queueEngine.currentSnapshot().activeQueue.isNotEmpty()) return@launch
-            val restoredIndex = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
+        }
+    }
 
-            val snapshot = queueEngine.restore(
-                activeTracks = activeTracks,
-                originalTracks = originalTracks,
-                currentIndex = restoredIndex,
-                isShuffled = prefs.lastShuffleEnabled,
-                repeatMode = prefs.lastRepeatMode,
-                sourceLabel = prefs.lastSourceLabel,
-            )
-            val restoredTrack = snapshot.currentEntry?.track
-            val safePosition = restoredTrack?.let {
-                prefs.lastPositionMs.coerceIn(0L, it.durationMs.coerceAtLeast(0L))
-            } ?: 0L
-
-            restoredStartPositionMs = safePosition
-            publishQueueSnapshot(snapshot, positionMs = safePosition)
-            triggerActiveTrackEnrichment(restoredTrack, playerFormat = null)
+    private fun activeConnectedController(): MediaController? {
+        val current = controller ?: return null
+        return if (current.isConnected) {
+            current
+        } else {
+            controller = null
+            null
         }
     }
 
     private suspend fun awaitController(): MediaController? {
-        controller?.let { if (it.isConnected) return it }
+        activeConnectedController()?.let { return it }
         controllerDeferred?.let { deferred ->
-            return runCatching { deferred.await() }.getOrNull()
+            val awaited = runCatching { deferred.await() }.getOrNull()
+            if (awaited != null && awaited.isConnected) {
+                return awaited
+            }
         }
 
         val deferred = CompletableDeferred<MediaController>()
@@ -486,7 +665,22 @@ class PlaybackManager(
                 appContext,
                 ComponentName(appContext, AstralPlaybackService::class.java),
             )
-            val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+            val future = MediaController.Builder(appContext, sessionToken)
+                .setListener(
+                    object : MediaController.Listener {
+                        override fun onDisconnected(mc: MediaController) {
+                            if (controller === mc) {
+                                controller = null
+                                stopTickers()
+                                _playbackState.update {
+                                    it.copy(isPlaying = false, isBuffering = false)
+                                }
+                            }
+                        }
+                    },
+                )
+                .buildAsync()
+
             val built = suspendCancellableCoroutine<MediaController> { cont ->
                 future.addListener(
                     {
@@ -509,8 +703,11 @@ class PlaybackManager(
             throw e
         } catch (e: Exception) {
             deferred.completeExceptionally(e)
-            controllerDeferred = null
             null
+        } finally {
+            if (controllerDeferred === deferred) {
+                controllerDeferred = null
+            }
         }
     }
 
@@ -527,6 +724,7 @@ class PlaybackManager(
                     }
                     if (isPlaying) {
                         startTickers()
+                        recordActivePlayIfNeeded(queueEngine.currentSnapshot().currentEntry?.track)
                     } else {
                         stopTickers()
                         persistSessionNow(positionMs = mc.currentPosition.coerceAtLeast(0L))
@@ -541,23 +739,32 @@ class PlaybackManager(
                         )
                     }
                     if (playbackState == Player.STATE_ENDED) {
+                        lastRecordedTrackId = null
                         persistSessionNow(positionMs = 0L)
                     }
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                        lastRecordedTrackId = null
+                    }
                     val idx = mc.currentMediaItemIndex
                     val snapshot = queueEngine.currentSnapshot()
-                    if (idx in snapshot.activeQueue.indices &&
-                        snapshot.activeQueue[idx].track.id == mediaItem?.mediaId
-                    ) {
+                    val itemEntryId = mediaItem?.mediaMetadata?.extras?.getString("entryId")
+                    val candidate = snapshot.activeQueue.getOrNull(idx)
+                    val matched = candidate != null && if (itemEntryId != null) {
+                        candidate.entryId == itemEntryId
+                    } else {
+                        candidate.track.id == mediaItem?.mediaId
+                    }
+                    if (matched) {
                         val updated = queueEngine.setCurrentIndex(idx)
                         val activeTrack = updated.currentEntry?.track
                         publishQueueSnapshot(
                             updated,
                             positionMs = mc.currentPosition.coerceAtLeast(0L),
                         )
-                        if (mc.playWhenReady) {
+                        if (mc.playWhenReady || mc.isPlaying) {
                             recordActivePlayIfNeeded(activeTrack)
                         }
                         triggerActiveTrackEnrichment(activeTrack, playerFormat = null)
@@ -584,7 +791,7 @@ class PlaybackManager(
         if (positionTickerJob?.isActive != true) {
             positionTickerJob = mainScope.launch {
                 while (isActive) {
-                    val mc = controller ?: break
+                    val mc = activeConnectedController() ?: break
                     _playbackState.update { state ->
                         state.copy(
                             positionMs = mc.currentPosition.coerceAtLeast(0L),
@@ -599,7 +806,7 @@ class PlaybackManager(
             persistTickerJob = mainScope.launch {
                 while (isActive) {
                     delay(5_000L)
-                    val mc = controller ?: break
+                    val mc = activeConnectedController() ?: break
                     if (mc.isPlaying) {
                         persistSessionNow(positionMs = mc.currentPosition.coerceAtLeast(0L))
                     }
@@ -618,13 +825,18 @@ class PlaybackManager(
     private fun syncAroundActiveItem(mc: MediaController, snapshot: QueueSnapshot) {
         val activeEntry = snapshot.currentEntry ?: return
         val oldIndex = mc.currentMediaItemIndex
-        val samePlayingItem = oldIndex in 0 until mc.mediaItemCount &&
-            mc.getMediaItemAt(oldIndex).mediaId == activeEntry.track.id
+        val oldItem = if (oldIndex in 0 until mc.mediaItemCount) mc.getMediaItemAt(oldIndex) else null
+        val oldEntryId = oldItem?.mediaMetadata?.extras?.getString("entryId")
+        val samePlayingItem = oldItem != null && if (oldEntryId != null) {
+            oldEntryId == activeEntry.entryId
+        } else {
+            oldItem.mediaId == activeEntry.track.id
+        }
 
         if (!samePlayingItem) {
             mc.setMediaItems(
                 snapshot.activeQueue.map(::toMediaItem),
-                snapshot.currentIndex,
+                snapshot.currentIndex.coerceAtLeast(0),
                 mc.currentPosition.coerceAtLeast(0L),
             )
             mc.prepare()
@@ -742,20 +954,25 @@ class PlaybackManager(
         }
     }
 
-    private fun observeDynamicAccentPreference() {
+    private fun observePreferenceFlags() {
         mainScope.launch {
             preferencesRepository.preferences
-                .map { it.dynamicArtworkAccent }
+                .map { it.dynamicArtworkAccent to it.rememberLastQueue }
                 .distinctUntilChanged()
-                .collect { enabled ->
-                    dynamicAccentEnabled = enabled
-                    if (!enabled) {
-                        _playbackState.update { it.copy(dynamicAccentArgb = null) }
-                    } else {
-                        val currentTrack = queueEngine.currentSnapshot().currentEntry?.track
-                        if (currentTrack != null) {
-                            triggerAccentOnly(currentTrack, extractionGeneration.get())
+                .collect { (accentEnabled, rememberQueue) ->
+                    rememberLastQueueEnabled = rememberQueue
+                    if (dynamicAccentEnabled != accentEnabled) {
+                        dynamicAccentEnabled = accentEnabled
+                        if (!accentEnabled) {
+                            _playbackState.update { it.copy(dynamicAccentArgb = null) }
+                        } else {
+                            val currentTrack = queueEngine.currentSnapshot().currentEntry?.track
+                            if (currentTrack != null) {
+                                triggerAccentOnly(currentTrack, extractionGeneration.get())
+                            }
                         }
+                    } else {
+                        dynamicAccentEnabled = accentEnabled
                     }
                 }
         }
@@ -792,23 +1009,25 @@ class PlaybackManager(
     }
 
     private fun persistSessionNow(positionMs: Long = _playbackState.value.positionMs) {
+        if (!rememberLastQueueEnabled) return
         val snapshot = queueEngine.currentSnapshot()
         if (snapshot.activeQueue.isEmpty()) return
         val safePos = positionMs.coerceAtLeast(0L)
         val activeId = snapshot.currentEntry?.track?.id
         ioScope.launch {
-            val prefs = preferencesRepository.preferences.first()
-            if (!prefs.rememberLastQueue) return@launch
-            preferencesRepository.saveLastPlaybackSession(
-                queueTrackIds = snapshot.activeQueue.map { it.track.id },
-                originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
-                currentIndex = snapshot.currentIndex.coerceAtLeast(0),
-                trackId = activeId,
-                positionMs = safePos,
-                isShuffled = snapshot.isShuffled,
-                repeatMode = snapshot.repeatMode,
-                sourceLabel = snapshot.sourceLabel,
-            )
+            sessionPersistMutex.withLock {
+                if (!rememberLastQueueEnabled) return@withLock
+                preferencesRepository.saveLastPlaybackSession(
+                    queueTrackIds = snapshot.activeQueue.map { it.track.id },
+                    originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
+                    currentIndex = snapshot.currentIndex.coerceAtLeast(0),
+                    trackId = activeId,
+                    positionMs = safePos,
+                    isShuffled = snapshot.isShuffled,
+                    repeatMode = snapshot.repeatMode,
+                    sourceLabel = snapshot.sourceLabel,
+                )
+            }
         }
     }
 

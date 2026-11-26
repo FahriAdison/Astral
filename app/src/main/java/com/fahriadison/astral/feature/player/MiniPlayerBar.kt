@@ -1,9 +1,12 @@
 package com.fahriadison.astral.feature.player
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fahriadison.astral.core.designsystem.AstralColors
@@ -47,6 +53,7 @@ import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
+import kotlin.math.abs
 
 @Composable
 fun MiniPlayerBar(
@@ -68,9 +75,18 @@ fun MiniPlayerBar(
         0f
     }
 
+    val density = LocalDensity.current
+    val skipThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val openThresholdPx = remember(density) { with(density) { 36.dp.toPx() } }
     val currentOnNext by rememberUpdatedState(onSkipNext)
     val currentOnPrev by rememberUpdatedState(onSkipPrevious)
-    var accumulatedDrag by remember { mutableFloatStateOf(0f) }
+    val currentOnOpenNowPlaying by rememberUpdatedState(onOpenNowPlaying)
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = dragOffsetX,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "mini_swipe_offset",
+    )
 
     val resolvedColor = containerColor ?: if (isLiquid) {
         AstralGlassTokens.DockFallbackTint
@@ -83,21 +99,50 @@ fun MiniPlayerBar(
         modifier = modifier
             .fillMaxWidth()
             .pointerInput(track.id) {
-                detectHorizontalDragGestures(
-                    onDragStart = { accumulatedDrag = 0f },
-                    onHorizontalDrag = { _, dragAmount ->
-                        accumulatedDrag += dragAmount
-                    },
-                    onDragEnd = {
-                        if (accumulatedDrag <= -72f) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var decided = 0
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val delta = change.positionChange()
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        if (decided == 0) {
+                            if (abs(totalDx) > viewConfiguration.touchSlop &&
+                                abs(totalDx) > abs(totalDy) * 1.15f
+                            ) {
+                                decided = 1
+                            } else if (totalDy < -viewConfiguration.touchSlop &&
+                                abs(totalDy) > abs(totalDx)
+                            ) {
+                                decided = 2
+                            }
+                        }
+                        if (decided == 1) {
+                            change.consume()
+                            dragOffsetX = totalDx
+                        } else if (decided == 2) {
+                            change.consume()
+                            if (totalDy <= -openThresholdPx) {
+                                dragOffsetX = 0f
+                                currentOnOpenNowPlaying()
+                                decided = -1
+                            }
+                        }
+                    }
+                    if (decided == 1) {
+                        if (totalDx <= -skipThresholdPx) {
                             currentOnNext()
-                        } else if (accumulatedDrag >= 72f) {
+                        } else if (totalDx >= skipThresholdPx) {
                             currentOnPrev()
                         }
-                        accumulatedDrag = 0f
-                    },
-                    onDragCancel = { accumulatedDrag = 0f },
-                )
+                    }
+                    dragOffsetX = 0f
+                }
             }
             .clickable(onClick = onOpenNowPlaying),
         color = resolvedColor,
@@ -128,40 +173,49 @@ fun MiniPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val artShape = RoundedCornerShape(AstralShapeTokens.ArtworkCorner)
-                TrackArtworkThumbnail(
-                    artworkUri = track.artworkUri,
-                    contentDescription = "${track.album} cover art",
+                Row(
                     modifier = Modifier
-                        .size(44.dp)
-                        .then(
-                            if (isLiquid) {
-                                Modifier.border(
-                                    width = AstralShapeTokens.HairlineStroke,
-                                    brush = astralSpecularRimBrush(emphasized = true),
-                                    shape = artShape,
-                                )
-                            } else {
-                                Modifier
-                            },
-                        ),
-                )
-                Spacer(modifier = Modifier.width(AstralSpacing.Md))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                        .weight(1f)
+                        .graphicsLayer {
+                            translationX = (animatedDragX * 0.24f).coerceIn(-64f, 64f)
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = track.title,
-                        style = AstralTypography.TrackTitleList,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    TrackArtworkThumbnail(
+                        artworkUri = track.artworkUri,
+                        contentDescription = "${track.album} cover art",
+                        modifier = Modifier
+                            .size(44.dp)
+                            .then(
+                                if (isLiquid) {
+                                    Modifier.border(
+                                        width = AstralShapeTokens.HairlineStroke,
+                                        brush = astralSpecularRimBrush(emphasized = true),
+                                        shape = artShape,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
-                    Text(
-                        text = track.artist,
-                        style = AstralTypography.SubtitleMeta,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Spacer(modifier = Modifier.width(AstralSpacing.Md))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = track.title,
+                            style = AstralTypography.TrackTitleList,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = track.artist,
+                            style = AstralTypography.SubtitleMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 AstralIconButton(
                     icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,

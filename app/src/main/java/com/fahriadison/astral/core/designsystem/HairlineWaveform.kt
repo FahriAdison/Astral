@@ -46,6 +46,7 @@ fun HairlineWaveform(
     onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onSeekFinished: (() -> Unit)? = null,
+    onSeekCanceled: (() -> Unit)? = null,
     activeColor: Color = MaterialTheme.colorScheme.primary,
     inactiveColor: Color = AstralColors.ScrubberInactive,
     enabled: Boolean = true,
@@ -55,6 +56,7 @@ fun HairlineWaveform(
     val haptic = LocalHapticFeedback.current
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnSeekFinished by rememberUpdatedState(onSeekFinished)
+    val currentOnSeekCanceled by rememberUpdatedState(onSeekCanceled)
 
     var widthPx by remember { mutableIntStateOf(0) }
     val barWidthPx = remember(density) { with(density) { 2.dp.toPx().roundToInt().coerceAtLeast(1) }.toFloat() }
@@ -86,7 +88,7 @@ fun HairlineWaveform(
                     currentOnSeek(startFraction)
                     lastTickBucket = fractionToBucket(startFraction, barCount)
 
-                    horizontalDrag(down.id) { change ->
+                    val completed = horizontalDrag(down.id) { change ->
                         change.consume()
                         val dragFraction = (change.position.x / totalWidth).coerceIn(0f, 1f)
                         currentOnSeek(dragFraction)
@@ -96,7 +98,11 @@ fun HairlineWaveform(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     }
-                    currentOnSeekFinished?.invoke()
+                    if (completed) {
+                        currentOnSeekFinished?.invoke()
+                    } else {
+                        currentOnSeekCanceled?.invoke()
+                    }
                 }
             },
         contentAlignment = Alignment.Center,

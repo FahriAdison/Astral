@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -62,19 +63,44 @@ class MainActivity : ComponentActivity() {
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions(),
             ) { grants ->
-                val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Manifest.permission.READ_MEDIA_AUDIO
-                } else {
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                }
+                val audioPerm = viewModel.audioPermissionName()
                 val granted = grants[audioPerm] == true || app.container.mediaScanner.hasAudioPermission()
-                viewModel.onPermissionResult(granted)
+                val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    grants[Manifest.permission.POST_NOTIFICATIONS] == true ||
+                        app.container.mediaScanner.hasNotificationPermission()
+                } else {
+                    true
+                }
+                val canShowRationale = !granted &&
+                    ActivityCompat.shouldShowRequestPermissionRationale(this@MainActivity, audioPerm)
+                viewModel.onPermissionResult(
+                    granted = granted,
+                    notificationGranted = notifGranted,
+                    canShowAudioRationale = canShowRationale,
+                )
+            }
+
+            val notificationLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) {
+                val audioPerm = viewModel.audioPermissionName()
+                viewModel.refreshPermissionState(
+                    canShowAudioRationale = ActivityCompat.shouldShowRequestPermissionRationale(
+                        this@MainActivity,
+                        audioPerm,
+                    ),
+                )
             }
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
-                        viewModel.refreshPermissionState()
+                        val audioPerm = viewModel.audioPermissionName()
+                        val rationale = ActivityCompat.shouldShowRequestPermissionRationale(
+                            this@MainActivity,
+                            audioPerm,
+                        )
+                        viewModel.refreshPermissionState(canShowAudioRationale = rationale)
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -101,6 +127,29 @@ class MainActivity : ComponentActivity() {
                             Uri.fromParts("package", packageName, null),
                         )
                         startActivity(intent)
+                    },
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val canAsk = ActivityCompat.shouldShowRequestPermissionRationale(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            )
+                            if (canAsk) {
+                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                }
+                                runCatching { startActivity(intent) }.onFailure {
+                                    startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", packageName, null),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     },
                 )
             }

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import com.fahriadison.astral.core.model.LyricLine
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -72,9 +73,13 @@ class LocalLyricsLoader(
             )?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
                 val dataIdx = cursor.getColumnIndex(dataColumn)
+                val normalizedTargetFolder = AudioFileFilter.normalizePath(folderPath)
                 while (cursor.moveToNext()) {
                     val path = if (dataIdx >= 0) cursor.getString(dataIdx) else null
-                    if (path.isNullOrBlank() || path.startsWith(folderPath)) {
+                    val parentFolder = path?.let {
+                        AudioFileFilter.normalizePath(it.substringBeforeLast('/', ""))
+                    }
+                    if (parentFolder != null && parentFolder.equals(normalizedTargetFolder, ignoreCase = true)) {
                         val contentUri = ContentUris.withAppendedId(filesUri, cursor.getLong(idIdx))
                         context.contentResolver.openInputStream(contentUri)?.use { stream ->
                             return@runCatching readBoundedUtf8(stream)

@@ -45,6 +45,11 @@ class FolderIndexer {
 
         for ((path, count) in countsByPath) {
             val segments = toSegments(path)
+            if (segments.isEmpty()) {
+                val rootNode = roots.getOrPut("/") { MutableNode(path = "/", name = "Root") }
+                rootNode.directTrackCount += count
+                continue
+            }
             if (segments.size <= rootPrefixSegments.size) continue
 
             var currentChildren = roots

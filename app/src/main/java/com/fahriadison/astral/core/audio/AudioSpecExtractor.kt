@@ -127,7 +127,9 @@ class AudioSpecExtractor(
             }
         }.getOrNull() ?: return null
 
-        return parseFlacStreamInfo(bytes) ?: parseWavFormatHeader(bytes)
+        return runCatching {
+            parseFlacStreamInfo(bytes) ?: parseWavFormatHeader(bytes)
+        }.getOrNull()
     }
 
     private data class ExtractorTelemetry(
@@ -290,14 +292,14 @@ class AudioSpecExtractor(
             }
 
             var offset = 12
-            while (offset + 8 <= bytes.size) {
-                val chunkSize = readLeInt32(bytes, offset + 4)
+            while (offset in 12..(bytes.size - 8)) {
+                val rawChunkSize = readLeInt32(bytes, offset + 4).toLong() and 0xFFFF_FFFFL
                 val isFmt = bytes[offset] == 'f'.code.toByte() &&
                     bytes[offset + 1] == 'm'.code.toByte() &&
                     bytes[offset + 2] == 't'.code.toByte() &&
                     bytes[offset + 3] == ' '.code.toByte()
 
-                if (isFmt && offset + 24 <= bytes.size) {
+                if (isFmt && offset <= bytes.size - 24) {
                     val channels = readLeUint16(bytes, offset + 10)
                     val sampleRate = readLeInt32(bytes, offset + 12)
                     val bitDepth = readLeUint16(bytes, offset + 22)
@@ -308,9 +310,12 @@ class AudioSpecExtractor(
                     )
                 }
 
-                if (chunkSize < 0) break
-                val paddedSize = chunkSize + (chunkSize and 1)
-                offset += 8 + paddedSize
+                val paddedSize = rawChunkSize + (rawChunkSize and 1L)
+                val nextOffset = offset.toLong() + 8L + paddedSize
+                if (nextOffset <= offset.toLong() || nextOffset > bytes.size.toLong()) {
+                    break
+                }
+                offset = nextOffset.toInt()
             }
             return null
         }

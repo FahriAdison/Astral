@@ -9,12 +9,13 @@ object LrcParser {
     private val inlineWordTagRegex = Regex("""<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>""")
 
     fun parse(rawContent: String): List<LyricLine> {
-        if (rawContent.isBlank()) return emptyList()
+        val cleaned = rawContent.removePrefix("\uFEFF")
+        if (cleaned.isBlank()) return emptyList()
 
         var offsetMs = 0L
         val entries = ArrayList<LyricLine>()
 
-        for (rawLine in rawContent.lineSequence()) {
+        for (rawLine in cleaned.lineSequence()) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
 

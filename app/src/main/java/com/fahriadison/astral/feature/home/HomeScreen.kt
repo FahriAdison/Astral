@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +82,7 @@ fun HomeScreen(
     onOpenAlbum: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var selectedTrackId by remember { mutableStateOf<String?>(null) }
+    var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -138,7 +139,7 @@ fun HomeScreen(
         when {
             !uiState.hasAudioPermission -> {
                 AstralPermissionState(
-                    permanentlyDenied = uiState.permissionRequestedOnce,
+                    permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                     onGrantPermission = onRequestPermission,
                     onOpenSettings = onOpenAppSettings,
                 )
@@ -170,9 +171,6 @@ fun HomeScreen(
             }
             else -> {
                 val activeTrackId = playbackState.currentTrack?.id
-                val recentTracksFallback = remember(uiState.allTracks) {
-                    uiState.allTracks.sortedByDescending { it.dateAddedEpochSec }.take(8)
-                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -279,7 +277,7 @@ fun HomeScreen(
                     val highlightTracks = if (uiState.mostPlayed.isNotEmpty()) {
                         uiState.mostPlayed.take(6)
                     } else {
-                        recentTracksFallback
+                        uiState.newestTracks
                     }
                     val highlightLabel = if (uiState.mostPlayed.isNotEmpty()) {
                         "Most Played"

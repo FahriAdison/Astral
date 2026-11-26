@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -31,7 +33,13 @@ fun AstralLoadingState(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = AstralSpacing.Xxl),
+            .verticalScroll(rememberScrollState())
+            .padding(
+                start = AstralSpacing.Xxl,
+                end = AstralSpacing.Xxl,
+                top = AstralSpacing.Lg,
+                bottom = AstralSpacing.Lg + LocalAstralBottomBarPadding.current,
+            ),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -70,7 +78,13 @@ fun AstralEmptyState(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = AstralSpacing.Xxl),
+            .verticalScroll(rememberScrollState())
+            .padding(
+                start = AstralSpacing.Xxl,
+                end = AstralSpacing.Xxl,
+                top = AstralSpacing.Lg,
+                bottom = AstralSpacing.Lg + LocalAstralBottomBarPadding.current,
+            ),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -118,7 +132,13 @@ fun AstralErrorState(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = AstralSpacing.Xxl),
+            .verticalScroll(rememberScrollState())
+            .padding(
+                start = AstralSpacing.Xxl,
+                end = AstralSpacing.Xxl,
+                top = AstralSpacing.Lg,
+                bottom = AstralSpacing.Lg + LocalAstralBottomBarPadding.current,
+            ),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

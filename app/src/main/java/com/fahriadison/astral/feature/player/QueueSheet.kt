@@ -1,9 +1,8 @@
 package com.fahriadison.astral.feature.player
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,8 +34,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -72,18 +73,27 @@ fun QueueSheet(
     onDismiss: () -> Unit,
     onSelectIndex: (Int) -> Unit,
     onReorder: (Int, Int) -> Unit,
-    onRemoveAt: (Int) -> Unit,
+    onRemoveEntry: (String) -> Unit,
     onClearQueue: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
-    val currentQueue by rememberUpdatedState(playbackState.queue)
     val currentOnReorder by rememberUpdatedState(onReorder)
 
     var draggedEntryId by remember { mutableStateOf<String?>(null) }
+    var workingQueue by remember { mutableStateOf(playbackState.queue) }
+    var dragStartIndex by remember { mutableIntStateOf(-1) }
+    var dragCurrentIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
+    LaunchedEffect(playbackState.queue, draggedEntryId) {
+        if (draggedEntryId == null) {
+            workingQueue = playbackState.queue
+        }
+    }
+
+    val activeEntryId = playbackState.queue.getOrNull(playbackState.currentIndex)?.entryId
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
 
@@ -115,7 +125,7 @@ fun QueueSheet(
                             style = AstralTypography.TrackTitleLarge,
                         )
                         Text(
-                            text = "${playbackState.queue.size} LAGU · ${playbackState.sourceLabel}",
+                            text = "${workingQueue.size} LAGU · ${playbackState.sourceLabel}",
                             style = AstralTypography.TechBadgeMono,
                         )
                     }
@@ -124,13 +134,13 @@ fun QueueSheet(
                             onClearQueue()
                             onDismiss()
                         },
-                        enabled = playbackState.queue.isNotEmpty(),
+                        enabled = workingQueue.isNotEmpty(),
                         modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
                     ) {
                         Text(
                             text = "Bersihkan",
                             style = AstralTypography.SubtitleMeta.copy(
-                                color = if (playbackState.queue.isNotEmpty()) {
+                                color = if (workingQueue.isNotEmpty()) {
                                     AstralColors.Error
                                 } else {
                                     AstralColors.TextSecondary
@@ -170,7 +180,7 @@ fun QueueSheet(
                 color = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle,
             )
 
-            if (playbackState.queue.isEmpty()) {
+            if (workingQueue.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -193,10 +203,10 @@ fun QueueSheet(
                     contentPadding = PaddingValues(vertical = AstralSpacing.Sm),
                 ) {
                     itemsIndexed(
-                        items = playbackState.queue,
+                        items = workingQueue,
                         key = { _, entry -> entry.entryId },
                     ) { index, entry ->
-                        val isCurrent = index == playbackState.currentIndex
+                        val isCurrent = activeEntryId != null && entry.entryId == activeEntryId
                         val isDragging = draggedEntryId == entry.entryId
                         val rowShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
 
@@ -210,6 +220,10 @@ fun QueueSheet(
                                 .zIndex(if (isDragging) 1f else 0f)
                                 .graphicsLayer {
                                     translationY = if (isDragging) dragOffsetY else 0f
+                                    if (isDragging) {
+                                        scaleX = 1.015f
+                                        scaleY = 1.015f
+                                    }
                                 },
                             color = when {
                                 isDragging && isLiquid -> AstralGlassTokens.PanelElevated
@@ -252,41 +266,64 @@ fun QueueSheet(
                                     modifier = Modifier
                                         .size(AstralSpacing.MinTouchTarget)
                                         .pointerInput(entry.entryId) {
-                                            detectDragGestures(
+                                            detectVerticalDragGestures(
                                                 onDragStart = {
-                                                    draggedEntryId = entry.entryId
-                                                    dragOffsetY = 0f
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val startIdx = workingQueue.indexOfFirst { it.entryId == entry.entryId }
+                                                    if (startIdx >= 0) {
+                                                        draggedEntryId = entry.entryId
+                                                        dragStartIndex = startIdx
+                                                        dragCurrentIndex = startIdx
+                                                        dragOffsetY = 0f
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
                                                 },
-                                                onDrag = { change, dragAmount ->
+                                                onVerticalDrag = { change, dragAmount ->
                                                     change.consume()
-                                                    dragOffsetY += dragAmount.y
-                                                    val idx = currentQueue.indexOfFirst { it.entryId == entry.entryId }
-                                                    if (idx < 0) return@detectDragGestures
+                                                    dragOffsetY += dragAmount
+                                                    val idx = dragCurrentIndex
+                                                    if (idx !in workingQueue.indices) return@detectVerticalDragGestures
                                                     val visible = listState.layoutInfo.visibleItemsInfo
-                                                    if (dragOffsetY > 0f && idx + 1 < currentQueue.size) {
+                                                    if (dragOffsetY > 0f && idx + 1 < workingQueue.size) {
                                                         val nextInfo = visible.firstOrNull { it.index == idx + 1 }
                                                         if (nextInfo != null && dragOffsetY > nextInfo.size * 0.5f) {
-                                                            currentOnReorder(idx, idx + 1)
+                                                            workingQueue = workingQueue.toMutableList().apply {
+                                                                val moved = removeAt(idx)
+                                                                add(idx + 1, moved)
+                                                            }
+                                                            dragCurrentIndex = idx + 1
                                                             dragOffsetY -= nextInfo.size
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         }
                                                     } else if (dragOffsetY < 0f && idx - 1 >= 0) {
                                                         val prevInfo = visible.firstOrNull { it.index == idx - 1 }
                                                         if (prevInfo != null && dragOffsetY < -(prevInfo.size * 0.5f)) {
-                                                            currentOnReorder(idx, idx - 1)
+                                                            workingQueue = workingQueue.toMutableList().apply {
+                                                                val moved = removeAt(idx)
+                                                                add(idx - 1, moved)
+                                                            }
+                                                            dragCurrentIndex = idx - 1
                                                             dragOffsetY += prevInfo.size
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         }
                                                     }
                                                 },
                                                 onDragEnd = {
+                                                    val from = dragStartIndex
+                                                    val to = dragCurrentIndex
                                                     draggedEntryId = null
+                                                    dragStartIndex = -1
+                                                    dragCurrentIndex = -1
                                                     dragOffsetY = 0f
+                                                    if (from >= 0 && to >= 0 && from != to) {
+                                                        currentOnReorder(from, to)
+                                                    }
                                                 },
                                                 onDragCancel = {
                                                     draggedEntryId = null
+                                                    dragStartIndex = -1
+                                                    dragCurrentIndex = -1
                                                     dragOffsetY = 0f
+                                                    workingQueue = playbackState.queue
                                                 },
                                             )
                                         },
@@ -343,7 +380,7 @@ fun QueueSheet(
                                     icon = Icons.Rounded.Close,
                                     contentDescription = "Hapus ${entry.track.title} dari antrean",
                                     tint = AstralColors.TextSecondary,
-                                    onClick = { onRemoveAt(index) },
+                                    onClick = { onRemoveEntry(entry.entryId) },
                                 )
                             }
                         }

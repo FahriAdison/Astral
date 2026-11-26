@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,10 +69,15 @@ fun FoldersScreen(
     activeTrackId: String? = null,
 ) {
     var activeFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedTrackId by remember { mutableStateOf<String?>(null) }
+    var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val activeNode = remember(uiState.folderRoots, activeFolderPath) {
         activeFolderPath?.let { findFolderNode(uiState.folderRoots, it) }
+    }
+    LaunchedEffect(uiState.folderRoots, activeFolderPath, activeNode) {
+        if (activeFolderPath != null && uiState.folderRoots.isNotEmpty() && activeNode == null) {
+            activeFolderPath = null
+        }
     }
     val parentPath = remember(uiState.folderRoots, activeNode) {
         activeNode?.let { findParentPath(uiState.folderRoots, it.path) }
@@ -132,7 +138,7 @@ fun FoldersScreen(
         when {
             !uiState.hasAudioPermission -> {
                 AstralPermissionState(
-                    permanentlyDenied = uiState.permissionRequestedOnce,
+                    permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                     onGrantPermission = onRequestPermission,
                     onOpenSettings = onOpenAppSettings,
                 )

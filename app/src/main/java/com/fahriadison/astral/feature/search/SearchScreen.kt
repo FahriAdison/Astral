@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -17,7 +18,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Person
@@ -31,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,9 +72,13 @@ fun SearchScreen(
     onOpenArtist: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var selectedTrackId by remember { mutableStateOf<String?>(null) }
+    var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding(),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -93,7 +101,7 @@ fun SearchScreen(
 
         if (!uiState.hasAudioPermission) {
             AstralPermissionState(
-                permanentlyDenied = uiState.permissionRequestedOnce,
+                permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                 onGrantPermission = onRequestPermission,
                 onOpenSettings = onOpenAppSettings,
             )
@@ -158,7 +166,13 @@ fun SearchScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = AstralSpacing.Xxl),
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = AstralSpacing.Xxl,
+                            end = AstralSpacing.Xxl,
+                            top = AstralSpacing.Lg,
+                            bottom = AstralSpacing.Lg + LocalAstralBottomBarPadding.current,
+                        ),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {

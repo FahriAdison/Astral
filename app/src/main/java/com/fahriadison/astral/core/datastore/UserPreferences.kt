@@ -9,6 +9,7 @@ data class UserPreferences(
     val visualStyle: AstralVisualStyle = AstralVisualStyle.LIQUID_GLASS,
     val usePureBlack: Boolean = false,
     val dynamicArtworkAccent: Boolean = true,
+    val hasRequestedAudioPermission: Boolean = false,
     val minDurationSeconds: Int = 15,
     val includedFolders: Set<String> = emptySet(),
     val excludedFolders: Set<String> = emptySet(),

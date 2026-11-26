@@ -76,15 +76,17 @@ fun PlaylistsScreen(
     activeTrackId: String? = null,
     embeddedInLibrary: Boolean = false,
     openFavoritesSignal: Int = 0,
+    onFavoritesSignalConsumed: () -> Unit = {},
 ) {
     var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<Playlist?>(null) }
-    var selectedTrackId by remember { mutableStateOf<String?>(null) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var renameTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openFavoritesSignal) {
         if (openFavoritesSignal > 0) {
             selectedPlaylistId = FAVORITES_SELECTION
+            onFavoritesSignalConsumed()
         }
     }
 
@@ -246,7 +248,7 @@ fun PlaylistsScreen(
                     PlaylistRow(
                         playlist = playlist,
                         onOpen = { selectedPlaylistId = playlist.id },
-                        onRename = { renameTarget = playlist },
+                        onRename = { renameTargetId = playlist.id },
                         onDelete = { viewModel.deletePlaylist(playlist.id) },
                     )
                 }
@@ -341,15 +343,18 @@ fun PlaylistsScreen(
         )
     }
 
+    val renameTarget = remember(renameTargetId, uiState.playlists) {
+        renameTargetId?.let { id -> uiState.playlists.find { it.id == id } }
+    }
     renameTarget?.let { target ->
         PlaylistNameDialog(
             title = "Ganti nama playlist",
             initialName = target.name,
             confirmLabel = "Simpan",
-            onDismiss = { renameTarget = null },
+            onDismiss = { renameTargetId = null },
             onConfirm = { newName ->
                 viewModel.renamePlaylist(target.id, newName)
-                renameTarget = null
+                renameTargetId = null
             },
         )
     }
@@ -471,7 +476,7 @@ private fun PlaylistNameDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var name by remember { mutableStateOf(initialName) }
+    var name by rememberSaveable { mutableStateOf(initialName) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

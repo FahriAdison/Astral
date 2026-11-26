@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,8 +97,9 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
     activeTrackId: String? = null,
     openFavoritesSignal: Int = 0,
+    onFavoritesSignalConsumed: () -> Unit = {},
 ) {
-    var selectedTrackId by remember { mutableStateOf<String?>(null) }
+    var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -154,7 +157,7 @@ fun LibraryScreen(
         when {
             !uiState.hasAudioPermission -> {
                 AstralPermissionState(
-                    permanentlyDenied = uiState.permissionRequestedOnce,
+                    permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                     onGrantPermission = onRequestPermission,
                     onOpenSettings = onOpenAppSettings,
                 )
@@ -220,6 +223,7 @@ fun LibraryScreen(
                             activeTrackId = activeTrackId,
                             embeddedInLibrary = true,
                             openFavoritesSignal = openFavoritesSignal,
+                            onFavoritesSignalConsumed = onFavoritesSignalConsumed,
                         )
                     }
                 }
@@ -345,7 +349,7 @@ private fun TracksTabContent(
     val searchBg = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1
     val unfocusedBorder = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().imePadding()) {
         OutlinedTextField(
             value = uiState.searchQuery,
             onValueChange = { viewModel.updateSearchQuery(it) },
