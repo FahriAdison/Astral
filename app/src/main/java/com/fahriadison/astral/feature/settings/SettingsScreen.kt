@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,14 +33,17 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fahriadison.astral.BuildConfig
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralFilterChip
@@ -55,6 +59,7 @@ import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqPresets
 import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
+import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import java.text.SimpleDateFormat
@@ -82,7 +87,18 @@ fun SettingsScreen(
     onOpenSleepTimer: () -> Unit = {},
 ) {
     var folderDialogType by rememberSaveable { mutableStateOf<FolderRuleType?>(null) }
+    var showOnlineDialog by rememberSaveable { mutableStateOf(false) }
+    var editingServerId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val usbDacStatus by viewModel.usbDacStatus.collectAsStateWithLifecycle()
+    val onlineServers by viewModel.onlineServers.collectAsStateWithLifecycle()
+    val isSyncingOnline by viewModel.isSyncingOnline.collectAsStateWithLifecycle()
+    val onlineSyncError by viewModel.onlineSyncError.collectAsStateWithLifecycle()
     val prefs = uiState.preferences
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshUsbDacState()
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -197,6 +213,52 @@ fun SettingsScreen(
                     },
                     icon = Icons.Rounded.Bedtime,
                     onClick = onOpenSleepTimer,
+                )
+            }
+        }
+
+        item(key = "usb_dac") {
+            SectionTitle(title = "Output Audio & USB DAC")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                SettingToggleRow(
+                    title = "Mode Bit-Perfect USB DAC",
+                    description = "Rute audio PCM langsung ke USB DAC lewat AAudio Exclusive atau USB Mixer bila kompatibel.",
+                    checked = prefs.usbDacBitPerfectEnabled,
+                    onCheckedChange = viewModel::setUsbDacBitPerfectEnabled,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                UsbDacDeviceSummaryBlock(
+                    status = usbDacStatus,
+                    onRequestUsbPermission = { viewModel.requestUsbDacPermission() },
+                )
+            }
+        }
+
+        item(key = "online_sources") {
+            SectionTitle(title = "Sumber Online")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                OnlineSourcesSection(
+                    servers = onlineServers,
+                    isSyncing = isSyncingOnline,
+                    syncError = onlineSyncError,
+                    onAddClick = {
+                        editingServerId = null
+                        showOnlineDialog = true
+                    },
+                    onSyncAll = { viewModel.syncOnlineServers() },
+                    onTestServer = { id -> viewModel.testSavedOnlineServer(id) },
+                    onToggleEnabled = { id, enabled -> viewModel.setOnlineServerEnabled(id, enabled) },
+                    onEditServer = { server ->
+                        editingServerId = server.id
+                        showOnlineDialog = true
+                    },
+                    onRemoveServer = { id -> viewModel.removeOnlineServer(id) },
                 )
             }
         }
@@ -337,6 +399,17 @@ fun SettingsScreen(
                     checked = prefs.rememberLastQueue,
                     onCheckedChange = viewModel::setRememberLastQueue,
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Lirik Online (LrcLib)",
+                    description = "Ambil lirik tersinkronisasi dari lrclib.net bila .lrc lokal atau tag tersemat tidak ditemukan. Judul lagu dan nama artis dikirim ke lrclib.net untuk pencocokan.",
+                    checked = prefs.onlineLyricsEnabled,
+                    onCheckedChange = viewModel::setOnlineLyricsEnabled,
+                )
             }
         }
 
@@ -355,7 +428,7 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                 Text(
-                    text = "Pemutar audio lokal Android Native berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
+                    text = "Pemutar audio lokal & streaming server Android Native berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
                     style = AstralTypography.SubtitleMeta,
                 )
             }
@@ -380,6 +453,87 @@ fun SettingsScreen(
                 folderDialogType = null
             },
         )
+    }
+
+    if (showOnlineDialog) {
+        val editingServer = remember(editingServerId, onlineServers) {
+            editingServerId?.let { id ->
+                onlineServers.firstOrNull { it.config.id == id }?.config
+            }
+        }
+        OnlineServerEditorDialog(
+            existing = editingServer,
+            onDismiss = {
+                showOnlineDialog = false
+                editingServerId = null
+            },
+            onTestConnection = { type, url, user, pass ->
+                viewModel.testOnlineServerConnection(type, url, user, pass)
+            },
+            onSaveServer = { id, type, srvName, url, user, pass ->
+                viewModel.saveOnlineServer(id, type, srvName, url, user, pass)
+            },
+        )
+    }
+}
+
+@Composable
+private fun UsbDacDeviceSummaryBlock(
+    status: UsbDacRuntimeStatus,
+    onRequestUsbPermission: () -> Unit,
+) {
+    val device = status.activeDevice
+    Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Usb,
+                contentDescription = null,
+                tint = if (status.isBitPerfectActive) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    AstralColors.TextSecondary
+                },
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = device?.productName ?: "Tidak ada USB DAC terhubung",
+                    style = AstralTypography.TrackTitleList,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = status.statusMessage,
+                    style = AstralTypography.SubtitleMeta,
+                    color = if (status.isBitPerfectActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        AstralColors.TextSecondary
+                    },
+                )
+                if (device != null && device.supportedRates.isNotEmpty()) {
+                    val ratesLabel = device.supportedRates.joinToString(" · ") { rate ->
+                        if (rate % 1000 == 0) "${rate / 1000} kHz" else String.format(Locale.US, "%.1f kHz", rate / 1000.0)
+                    }
+                    Text(
+                        text = "Rates: $ratesLabel",
+                        style = AstralTypography.TechBadgeMono,
+                    )
+                }
+            }
+        }
+
+        if (device?.needsUsbPermission == true) {
+            AstralSecondaryButton(
+                text = "Izinkan Akses USB DAC",
+                icon = Icons.Rounded.Usb,
+                onClick = onRequestUsbPermission,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 

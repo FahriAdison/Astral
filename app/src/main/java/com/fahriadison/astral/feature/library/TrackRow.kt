@@ -315,11 +315,14 @@ fun TrackDetailSheet(
                     DetailLine(label = "MIME", value = track.mimeType)
                 }
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
-                DetailLine(label = "Folder", value = track.folderPath)
+                DetailLine(
+                    label = if (track.uri.startsWith("astral://")) "Remote Source" else "Folder",
+                    value = track.folderPath,
+                )
             }
 
             val onEditTags = LocalAstralEditTags.current
-            if (onEditTags != null) {
+            if (onEditTags != null && !track.uri.startsWith("astral://")) {
                 AstralSecondaryButton(
                     text = "Edit Audio Tags",
                     icon = Icons.Rounded.Edit,

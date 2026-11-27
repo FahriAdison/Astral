@@ -17,6 +17,7 @@ import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqConstants
 import com.fahriadison.astral.core.model.EqPresets
+import com.fahriadison.astral.core.model.OnlineServerConfig
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.flow.Flow
@@ -68,6 +69,9 @@ class UserPreferencesRepository(context: Context) {
                 lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
                 eqConfig = decodeEqConfig(prefs),
                 totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
+                usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
+                onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
+                onlineServers = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON]),
             )
         }
 
@@ -77,6 +81,10 @@ class UserPreferencesRepository(context: Context) {
 
     val totalListenedMsFlow: Flow<Long> = preferences
         .map { it.totalListenedMs }
+        .distinctUntilChanged()
+
+    val onlineServersFlow: Flow<List<OnlineServerConfig>> = preferences
+        .map { it.onlineServers }
         .distinctUntilChanged()
 
     suspend fun setVisualStyle(style: AstralVisualStyle) {
@@ -220,6 +228,45 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
+    suspend fun setUsbDacBitPerfectEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.USB_DAC_BIT_PERFECT] = enabled }
+    }
+
+    suspend fun setOnlineLyricsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.ONLINE_LYRICS_ENABLED] = enabled }
+    }
+
+    suspend fun upsertOnlineServer(server: OnlineServerConfig) {
+        dataStore.edit { prefs ->
+            val current = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON])
+            val idx = current.indexOfFirst { it.id == server.id }
+            val updated = if (idx >= 0) {
+                current.toMutableList().apply { this[idx] = server }
+            } else {
+                current + server
+            }
+            prefs[Keys.ONLINE_SERVERS_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeOnlineServer(serverId: String) {
+        dataStore.edit { prefs ->
+            val current = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON])
+            val updated = current.filterNot { it.id == serverId }
+            prefs[Keys.ONLINE_SERVERS_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun setOnlineServerEnabled(serverId: String, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            val current = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON])
+            val updated = current.map { server ->
+                if (server.id == serverId) server.copy(enabled = enabled) else server
+            }
+            prefs[Keys.ONLINE_SERVERS_JSON] = json.encodeToString(updated)
+        }
+    }
+
     private fun clearSessionKeys(prefs: androidx.datastore.preferences.core.MutablePreferences) {
         prefs.remove(Keys.LAST_QUEUE_IDS_JSON)
         prefs.remove(Keys.LAST_ORIGINAL_QUEUE_IDS_JSON)
@@ -235,6 +282,11 @@ class UserPreferencesRepository(context: Context) {
     private fun decodeQueue(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun decodeOnlineServers(raw: String?): List<OnlineServerConfig> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<OnlineServerConfig>>(raw) }.getOrDefault(emptyList())
     }
 
     private fun decodeEqConfig(prefs: Preferences): EqConfig {
@@ -300,5 +352,8 @@ class UserPreferencesRepository(context: Context) {
         val EQ_BANDS_JSON = stringPreferencesKey("eq_bands_json")
         val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
         val TOTAL_LISTENED_MS = longPreferencesKey("total_listened_ms")
+        val USB_DAC_BIT_PERFECT = booleanPreferencesKey("usb_dac_bit_perfect")
+        val ONLINE_LYRICS_ENABLED = booleanPreferencesKey("online_lyrics_enabled")
+        val ONLINE_SERVERS_JSON = stringPreferencesKey("online_servers_json")
     }
 }

@@ -17,6 +17,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
+import com.fahriadison.astral.core.model.AudioSpec
 import com.fahriadison.astral.core.model.LyricsResult
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.QueueEntry
@@ -25,6 +26,7 @@ import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.source.LibraryRepository
+import com.fahriadison.astral.core.source.OnlineSourceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +37,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -53,6 +56,7 @@ import kotlin.coroutines.resumeWithException
 class PlaybackManager(
     private val context: Context,
     private val libraryRepository: LibraryRepository,
+    private val onlineSourceRepository: OnlineSourceRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val audioSpecExtractor: AudioSpecExtractor,
     private val waveformExtractor: WaveformExtractor,
@@ -92,6 +96,9 @@ class PlaybackManager(
 
     @Volatile
     private var rememberLastQueueEnabled: Boolean = true
+
+    @Volatile
+    private var onlineLyricsEnabled: Boolean = true
 
     private var restoredStartPositionMs: Long = 0L
     private var lastRecordedTrackId: String? = null
@@ -626,8 +633,8 @@ class PlaybackManager(
             if (snapshot.activeQueue.isEmpty()) {
                 val prefs = preferencesRepository.preferences.first()
                 if (prefs.rememberLastQueue && prefs.lastQueueTrackIds.isNotEmpty()) {
-                    val activeTracks = libraryRepository.getTracksByIds(prefs.lastQueueTrackIds)
-                    val originalTracks = libraryRepository.getTracksByIds(prefs.lastOriginalQueueTrackIds)
+                    val activeTracks = resolveTracksByIds(prefs.lastQueueTrackIds)
+                    val originalTracks = resolveTracksByIds(prefs.lastOriginalQueueTrackIds)
                     if (activeTracks.isNotEmpty()) {
                         val idx = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
                         snapshot = queueEngine.restore(
@@ -667,12 +674,21 @@ class PlaybackManager(
 
     private fun observeLibraryTrackUpdates() {
         mainScope.launch {
-            libraryRepository.allTracks.collect { allTracks ->
+            combine(
+                libraryRepository.allTracks,
+                onlineSourceRepository.onlineTracks,
+            ) { localTracks, remoteTracks ->
+                localTracks to remoteTracks
+            }.collect { (localTracks, remoteTracks) ->
                 playbackMutex.withLock {
                     if (queueEngine.currentSnapshot().activeQueue.isEmpty()) return@withLock
-                    if (allTracks.isEmpty() && !libraryRepository.hasAudioPermission()) return@withLock
+                    if (localTracks.isEmpty() && remoteTracks.isEmpty() && !libraryRepository.hasAudioPermission()) {
+                        return@withLock
+                    }
 
-                    val byId = allTracks.associateBy { it.id }
+                    val byId = LinkedHashMap<String, Track>(localTracks.size + remoteTracks.size)
+                    localTracks.forEach { byId[it.id] = it }
+                    remoteTracks.forEach { byId[it.id] = it }
                     val result = queueEngine.reconcileWithLibrary(byId)
                     val updated = result.snapshot
 
@@ -707,11 +723,11 @@ class PlaybackManager(
             playbackMutex.withLock {
                 if (queueEngine.currentSnapshot().activeQueue.isNotEmpty()) return@withLock
 
-                val activeTracks = libraryRepository.getTracksByIds(prefs.lastQueueTrackIds)
+                val activeTracks = resolveTracksByIds(prefs.lastQueueTrackIds)
                 if (activeTracks.isEmpty() || queueEngine.currentSnapshot().activeQueue.isNotEmpty()) {
                     return@withLock
                 }
-                val originalTracks = libraryRepository.getTracksByIds(prefs.lastOriginalQueueTrackIds)
+                val originalTracks = resolveTracksByIds(prefs.lastOriginalQueueTrackIds)
                 val restoredIndex = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
 
                 val snapshot = queueEngine.restore(
@@ -1062,6 +1078,12 @@ class PlaybackManager(
         triggerAccentOnly(track, gen)
         triggerLyricsOnly(track, gen)
 
+        val isRemote = track.uri.startsWith("astral://", ignoreCase = true)
+        if (isRemote) {
+            _playbackState.update { it.copy(waveformAmplitudes = FloatArray(0), isWaveformLoading = false) }
+            return
+        }
+
         waveformJob = mainScope.launch {
             _playbackState.update { it.copy(isWaveformLoading = true) }
             try {
@@ -1106,7 +1128,7 @@ class PlaybackManager(
     private fun triggerLyricsOnly(track: Track, gen: Long) {
         lyricsJob?.cancel()
         lyricsJob = mainScope.launch {
-            val result = localLyricsLoader.loadLyrics(track)
+            val result = localLyricsLoader.loadLyrics(track, allowOnlineLrcLib = onlineLyricsEnabled)
             if (extractionGeneration.get() == gen &&
                 _playbackState.value.currentTrack?.id == track.id
             ) {
@@ -1119,10 +1141,18 @@ class PlaybackManager(
     private fun observePreferenceFlags() {
         mainScope.launch {
             preferencesRepository.preferences
-                .map { it.dynamicArtworkAccent to it.rememberLastQueue }
+                .map { Triple(it.dynamicArtworkAccent, it.rememberLastQueue, it.onlineLyricsEnabled) }
                 .distinctUntilChanged()
-                .collect { (accentEnabled, rememberQueue) ->
+                .collect { (accentEnabled, rememberQueue, onlineLyrics) ->
                     rememberLastQueueEnabled = rememberQueue
+                    val onlineToggledOn = !onlineLyricsEnabled && onlineLyrics
+                    onlineLyricsEnabled = onlineLyrics
+                    if (onlineToggledOn) {
+                        val activeTrack = queueEngine.currentSnapshot().currentEntry?.track
+                        if (activeTrack != null && _lyricsResult.value.lines.isEmpty()) {
+                            triggerLyricsOnly(activeTrack, extractionGeneration.get())
+                        }
+                    }
                     if (dynamicAccentEnabled != accentEnabled) {
                         dynamicAccentEnabled = accentEnabled
                         if (!accentEnabled) {
@@ -1147,6 +1177,24 @@ class PlaybackManager(
     ) {
         val gen = generationOverride ?: extractionGeneration.get()
         specJob?.cancel()
+        if (track.uri.startsWith("astral://", ignoreCase = true)) {
+            if (playerFormat != null) {
+                val base = track.audioSpec ?: AudioSpec(codec = "STREAM")
+                val sampleRate = playerFormat.sampleRate.takeIf { it > 0 } ?: base.sampleRateHz
+                val channels = playerFormat.channelCount.takeIf { it > 0 } ?: base.channelCount
+                val rawRate = if (playerFormat.averageBitrate > 0) playerFormat.averageBitrate else playerFormat.bitrate
+                val bitrate = (rawRate / 1000).takeIf { it > 0 } ?: base.bitrateKbps
+                val merged = base.copy(
+                    sampleRateHz = sampleRate,
+                    channelCount = channels,
+                    bitrateKbps = bitrate,
+                )
+                if (_playbackState.value.currentTrack?.id == track.id) {
+                    _playbackState.update { it.copy(activeAudioSpec = merged) }
+                }
+            }
+            return
+        }
         specJob = mainScope.launch {
             val extracted = audioSpecExtractor.extract(track, playerFormat)
             if (extractionGeneration.get() == gen &&
@@ -1160,6 +1208,16 @@ class PlaybackManager(
                 }
             }
         }
+    }
+
+    private suspend fun resolveTracksByIds(ids: List<String>): List<Track> {
+        if (ids.isEmpty()) return emptyList()
+        val local = libraryRepository.getTracksByIds(ids)
+        val remote = onlineSourceRepository.getCachedTracksByIds(ids)
+        val byId = LinkedHashMap<String, Track>(local.size + remote.size)
+        local.forEach { byId[it.id] = it }
+        remote.forEach { byId[it.id] = it }
+        return ids.mapNotNull { byId[it] }
     }
 
     private fun recordActivePlayIfNeeded(track: Track?) {

@@ -8,6 +8,7 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.crossfade
+import com.fahriadison.astral.core.audio.AstralRemoteArtFetcher
 import com.fahriadison.astral.core.di.AppContainer
 
 /**
@@ -21,6 +22,9 @@ class AstralApp : Application(), SingletonImageLoader.Factory {
 
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(context)
+            .components {
+                add(AstralRemoteArtFetcher.Factory(container.onlineSourceRepository))
+            }
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(context, 0.15)

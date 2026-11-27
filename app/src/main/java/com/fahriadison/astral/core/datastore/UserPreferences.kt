@@ -3,6 +3,7 @@ package com.fahriadison.astral.core.datastore
 import androidx.compose.runtime.Immutable
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
+import com.fahriadison.astral.core.model.OnlineServerConfig
 import com.fahriadison.astral.core.model.RepeatMode
 
 @Immutable
@@ -28,4 +29,7 @@ data class UserPreferences(
     val lastScanEpochMs: Long = 0L,
     val eqConfig: EqConfig = EqConfig(),
     val totalListenedMs: Long = 0L,
+    val usbDacBitPerfectEnabled: Boolean = false,
+    val onlineLyricsEnabled: Boolean = true,
+    val onlineServers: List<OnlineServerConfig> = emptyList(),
 )

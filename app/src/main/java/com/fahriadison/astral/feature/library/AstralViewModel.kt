@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.fahriadison.astral.core.audio.AstralEqualizerController
 import com.fahriadison.astral.core.audio.AudioTagEditor
 import com.fahriadison.astral.core.audio.PlaybackManager
+import com.fahriadison.astral.core.audio.UsbAudioDeviceMonitor
 import com.fahriadison.astral.core.datastore.UserPreferences
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.di.AppContainer
@@ -20,8 +21,12 @@ import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqPreset
 import com.fahriadison.astral.core.model.EqualizerRuntimeStatus
 import com.fahriadison.astral.core.model.FolderNode
+import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.LyricsResult
+import com.fahriadison.astral.core.model.OnlineServerConfig
+import com.fahriadison.astral.core.model.OnlineServerType
+import com.fahriadison.astral.core.model.OnlineServerUiItem
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.ScanSummary
@@ -30,9 +35,11 @@ import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.TagWriteOutcome
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
+import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.source.FuzzyMatcher
 import com.fahriadison.astral.core.source.LibraryGrouping
 import com.fahriadison.astral.core.source.LibraryRepository
+import com.fahriadison.astral.core.source.OnlineSourceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -76,6 +83,11 @@ data class AstralUiState(
     val albumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
     val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
     val preferences: UserPreferences = UserPreferences(),
+    val librarySourceMode: LibrarySourceMode = LibrarySourceMode.LOCAL,
+    val allOnlineTracks: List<Track> = emptyList(),
+    val onlineTracks: List<Track> = emptyList(),
+    val onlineAlbums: List<AlbumSummary> = emptyList(),
+    val onlineArtists: List<ArtistSummary> = emptyList(),
 )
 
 private data class LocalUiControls(
@@ -87,6 +99,7 @@ private data class LocalUiControls(
     val lastScanSummary: ScanSummary? = null,
     val collapseSingleFolders: Boolean = false,
     val selectedLibraryTab: LibraryTab = LibraryTab.TRACKS,
+    val librarySourceMode: LibrarySourceMode = LibrarySourceMode.LOCAL,
     val searchQuery: String = "",
     val sortOrder: TrackSortOrder = TrackSortOrder.TITLE_ASC,
     val albumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
@@ -119,6 +132,9 @@ class AstralViewModel(
     private val playbackManager: PlaybackManager,
     private val equalizerController: AstralEqualizerController,
     private val audioTagEditor: AudioTagEditor,
+    private val onlineSourceRepository: OnlineSourceRepository,
+    private val usbAudioDeviceMonitor: UsbAudioDeviceMonitor,
+    usbDacStatusFlow: StateFlow<UsbDacRuntimeStatus>,
 ) : ViewModel() {
 
     val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
@@ -126,6 +142,15 @@ class AstralViewModel(
     val sleepTimerState: StateFlow<SleepTimerState> = playbackManager.sleepTimerState
     val eqConfig: StateFlow<EqConfig> = equalizerController.eqConfig
     val eqStatus: StateFlow<EqualizerRuntimeStatus> = equalizerController.status
+    val usbDacStatus: StateFlow<UsbDacRuntimeStatus> = usbDacStatusFlow
+    val onlineServers: StateFlow<List<OnlineServerUiItem>> = onlineSourceRepository.serverUiItems
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+    val isSyncingOnline: StateFlow<Boolean> = onlineSourceRepository.isSyncing
+    val onlineSyncError: StateFlow<String?> = onlineSourceRepository.syncError
 
     val totalListenedMinutes: StateFlow<Long> = libraryRepository.totalListenedMsFlow
         .map { it / 60_000L }
@@ -177,19 +202,23 @@ class AstralViewModel(
                 old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
                 old.gaplessPlayback == new.gaplessPlayback &&
                 old.rememberLastQueue == new.rememberLastQueue &&
-                old.lastScanEpochMs == new.lastScanEpochMs
+                old.lastScanEpochMs == new.lastScanEpochMs &&
+                old.usbDacBitPerfectEnabled == new.usbDacBitPerfectEnabled &&
+                old.onlineLyricsEnabled == new.onlineLyricsEnabled
         }
 
     private val fuzzySearchFlow: Flow<Pair<String, SearchResults>> = combine(
         instantSearchQueryFlow,
         libraryRepository.allTracks,
-    ) { query, allTracks ->
+        onlineSourceRepository.onlineTracks,
+    ) { query, allTracks, remoteTracks ->
         if (query.isBlank()) {
             query to SearchResults()
         } else {
-            val albums = LibraryGrouping.groupAlbums(allTracks, AlbumSortOrder.TITLE_ASC)
-            val artists = LibraryGrouping.groupArtists(allTracks, ArtistSortOrder.NAME_ASC)
-            query to FuzzyMatcher.search(query, allTracks, albums, artists)
+            val combined = allTracks + remoteTracks
+            val albums = LibraryGrouping.groupAlbums(combined, AlbumSortOrder.TITLE_ASC)
+            val artists = LibraryGrouping.groupArtists(combined, ArtistSortOrder.NAME_ASC)
+            query to FuzzyMatcher.search(query, combined, albums, artists)
         }
     }.flowOn(Dispatchers.Default)
 
@@ -198,7 +227,8 @@ class AstralViewModel(
         librarySnapshotFlow,
         uiPreferencesFlow,
         fuzzySearchFlow,
-    ) { ctrl, lib, prefs, (instantQuery, searchResults) ->
+        onlineSourceRepository.onlineTracks,
+    ) { ctrl, lib, prefs, (instantQuery, searchResults), remoteTracks ->
         val filteredTracks = filterAndSortTracks(
             tracks = lib.allTracks,
             query = ctrl.searchQuery,
@@ -206,6 +236,13 @@ class AstralViewModel(
         )
         val albums = LibraryGrouping.groupAlbums(lib.allTracks, ctrl.albumSortOrder)
         val artists = LibraryGrouping.groupArtists(lib.allTracks, ctrl.artistSortOrder)
+        val filteredOnlineTracks = filterAndSortTracks(
+            tracks = remoteTracks,
+            query = ctrl.searchQuery,
+            sortOrder = ctrl.sortOrder,
+        )
+        val onlineAlbums = LibraryGrouping.groupAlbums(remoteTracks, ctrl.albumSortOrder)
+        val onlineArtists = LibraryGrouping.groupArtists(remoteTracks, ctrl.artistSortOrder)
         val sortedByAdded = lib.allTracks.sortedByDescending { it.dateAddedEpochSec }
         val newestTracks = sortedByAdded.take(8)
         val recentAlbums = sortedByAdded
@@ -248,6 +285,11 @@ class AstralViewModel(
             albumSortOrder = ctrl.albumSortOrder,
             artistSortOrder = ctrl.artistSortOrder,
             preferences = prefs,
+            librarySourceMode = ctrl.librarySourceMode,
+            allOnlineTracks = remoteTracks,
+            onlineTracks = filteredOnlineTracks,
+            onlineAlbums = onlineAlbums,
+            onlineArtists = onlineArtists,
         )
     }
         .flowOn(Dispatchers.Default)
@@ -261,6 +303,7 @@ class AstralViewModel(
         )
 
     init {
+        usbAudioDeviceMonitor.start()
         if (libraryRepository.hasAudioPermission()) {
             initialScanTriggered = true
             rescanLibrary()
@@ -771,6 +814,88 @@ class AstralViewModel(
         }
     }
 
+    fun selectLibrarySourceMode(mode: LibrarySourceMode) {
+        controls.update { it.copy(librarySourceMode = mode) }
+    }
+
+    fun setUsbDacBitPerfectEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setUsbDacBitPerfectEnabled(enabled)
+        }
+    }
+
+    fun requestUsbDacPermission(): Boolean {
+        usbAudioDeviceMonitor.start()
+        return usbAudioDeviceMonitor.requestUsbPermission()
+    }
+
+    fun refreshUsbDacState() {
+        usbAudioDeviceMonitor.start()
+        usbAudioDeviceMonitor.refreshState()
+    }
+
+    fun setOnlineLyricsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setOnlineLyricsEnabled(enabled)
+        }
+    }
+
+    suspend fun testOnlineServerConnection(
+        type: OnlineServerType,
+        baseUrl: String,
+        username: String,
+        password: String,
+    ): Result<String> {
+        return onlineSourceRepository.testConnectionDraft(
+            type = type,
+            baseUrl = baseUrl,
+            username = username,
+            password = password,
+        )
+    }
+
+    suspend fun saveOnlineServer(
+        existingId: String?,
+        type: OnlineServerType,
+        name: String,
+        baseUrl: String,
+        username: String,
+        password: String,
+    ): Result<OnlineServerConfig> {
+        return onlineSourceRepository.saveServer(
+            existingId = existingId,
+            type = type,
+            name = name,
+            baseUrl = baseUrl,
+            username = username,
+            password = password,
+        )
+    }
+
+    fun testSavedOnlineServer(serverId: String) {
+        viewModelScope.launch {
+            onlineSourceRepository.testExistingServer(serverId)
+        }
+    }
+
+    fun setOnlineServerEnabled(serverId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            onlineSourceRepository.setServerEnabled(serverId, enabled)
+        }
+    }
+
+    fun removeOnlineServer(serverId: String) {
+        viewModelScope.launch {
+            onlineSourceRepository.removeServer(serverId)
+        }
+    }
+
+    fun syncOnlineServers() {
+        viewModelScope.launch {
+            onlineSourceRepository.syncAllEnabledServers()
+        }
+    }
+
     private fun filterAndSortTracks(
         tracks: List<Track>,
         query: String,
@@ -809,6 +934,9 @@ class AstralViewModelFactory(
                 playbackManager = container.playbackManager,
                 equalizerController = container.equalizerController,
                 audioTagEditor = container.audioTagEditor,
+                onlineSourceRepository = container.onlineSourceRepository,
+                usbAudioDeviceMonitor = container.usbAudioDeviceMonitor,
+                usbDacStatusFlow = container.usbDacStatus.asStateFlow(),
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

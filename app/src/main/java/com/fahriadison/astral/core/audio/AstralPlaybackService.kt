@@ -1,7 +1,9 @@
 package com.fahriadison.astral.core.audio
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -10,9 +12,17 @@ import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -66,11 +76,26 @@ class AstralPlaybackService : MediaSessionService() {
         }
     }
 
+    private var bitPerfectSink: BitPerfectRoutingSink? = null
+    @Volatile
+    private var usbBitPerfectPreferred: Boolean = false
+
     override fun onCreate() {
         super.onCreate()
         val container = (application as AstralApp).container
         playbackManager = container.playbackManager
         equalizerController = container.equalizerController
+        container.usbAudioDeviceMonitor.start()
+
+        serviceScope.launch {
+            container.preferencesRepository.preferences
+                .map { it.usbDacBitPerfectEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    usbBitPerfectPreferred = enabled
+                    bitPerfectSink?.usbBitPerfectEnabled = enabled
+                }
+        }
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(NOTIFICATION_CHANNEL_ID)
@@ -84,7 +109,59 @@ class AstralPlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val player = ExoPlayer.Builder(this)
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+        val resolvingDataSourceFactory = ResolvingDataSource.Factory(
+            DefaultDataSource.Factory(this, httpFactory),
+            object : ResolvingDataSource.Resolver {
+                override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+                    val uri = dataSpec.uri
+                    if (uri.scheme.equals("astral", ignoreCase = true) &&
+                        uri.host.equals("remote", ignoreCase = true)
+                    ) {
+                        val resolved = container.onlineSourceRepository.resolveStreamSpec(uri)
+                            ?: return dataSpec
+                        return dataSpec.buildUpon()
+                            .setUri(Uri.parse(resolved.url))
+                            .setHttpRequestHeaders(resolved.headers)
+                            .build()
+                    }
+                    return dataSpec
+                }
+            },
+        )
+        val mediaSourceFactory = DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(resolvingDataSourceFactory)
+
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink? {
+                val baseSink = super.buildAudioSink(
+                    context,
+                    enableFloatOutput,
+                    enableAudioTrackPlaybackParams,
+                )
+                val normalSink = baseSink as? DefaultAudioSink ?: return baseSink
+                return BitPerfectRoutingSink(
+                    context = context,
+                    normalSink = normalSink,
+                    deviceMonitor = container.usbAudioDeviceMonitor,
+                    onStatusChanged = { status -> container.usbDacStatus.value = status },
+                    onBitPerfectBypassChanged = { bypass ->
+                        equalizerController.setBitPerfectBypass(bypass)
+                    },
+                ).also { sink ->
+                    sink.usbBitPerfectEnabled = usbBitPerfectPreferred
+                    bitPerfectSink = sink
+                }
+            }
+        }.setEnableAudioFloatOutput(true)
+
+        val player = ExoPlayer.Builder(this, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -190,6 +267,10 @@ class AstralPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        val appContainer = (application as AstralApp).container
+        bitPerfectSink?.usbBitPerfectEnabled = false
+        bitPerfectSink = null
+        equalizerController.setBitPerfectBypass(false)
         playbackManager.flushSessionBlocking(exoPlayer?.currentPosition ?: 0L)
         serviceScope.cancel()
         sessionListeners.clear()
@@ -204,6 +285,7 @@ class AstralPlaybackService : MediaSessionService() {
             release()
             exoPlayer = null
         }
+        appContainer.usbAudioDeviceMonitor.stop()
         super.onDestroy()
     }
 

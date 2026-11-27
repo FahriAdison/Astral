@@ -9,6 +9,8 @@ enum class LyricsSource(val attribution: String) {
     LOCAL_LRC("Lyrics · .lrc"),
     EMBEDDED_SYNCED("Lyrics · Embedded"),
     EMBEDDED_PLAIN("Lyrics · Embedded (Unsynced)"),
+    LRCLIB_SYNCED("Lyrics via LrcLib"),
+    LRCLIB_PLAIN("Lyrics via LrcLib"),
 }
 
 @Immutable
@@ -61,6 +63,12 @@ object EqPresets {
         bandGainsDb = listOf(5.5f, 4.5f, 3.0f, 1.5f, 0f, 0f, 0f, 0f, 0f, 0f),
         preampDb = -1.5f,
     )
+    val BassBooster = EqPreset(
+        id = "bass_booster",
+        name = "Bass Booster",
+        bandGainsDb = listOf(6.5f, 5.5f, 3.5f, 1.5f, 0f, 0f, 0f, 0f, 0f, 0f),
+        preampDb = -2.0f,
+    )
     val TrebleBoost = EqPreset(
         id = "treble_boost",
         name = "Treble Boost",
@@ -85,14 +93,58 @@ object EqPresets {
         bandGainsDb = listOf(-2.5f, -1.5f, 0f, 2.5f, 4.0f, 4.0f, 2.5f, 1.0f, 0f, -1.0f),
         preampDb = -1.0f,
     )
+    val Dance = EqPreset(
+        id = "dance",
+        name = "Dance",
+        bandGainsDb = listOf(4.5f, 5.0f, 2.5f, 0f, 1.5f, 3.0f, 3.5f, 3.0f, 4.0f, 3.5f),
+        preampDb = -1.5f,
+    )
+    val Electronic = EqPreset(
+        id = "electronic",
+        name = "Electronic",
+        bandGainsDb = listOf(5.0f, 4.0f, 1.5f, -1.0f, 0f, 1.5f, 2.5f, 3.5f, 4.5f, 5.0f),
+        preampDb = -1.5f,
+    )
+    val HipHop = EqPreset(
+        id = "hip_hop",
+        name = "Hip-Hop",
+        bandGainsDb = listOf(5.5f, 5.0f, 3.0f, 0.5f, -1.0f, -0.5f, 1.0f, 2.0f, 2.5f, 3.0f),
+        preampDb = -1.5f,
+    )
     val Jazz = EqPreset(
         id = "jazz",
         name = "Jazz",
         bandGainsDb = listOf(3.0f, 2.0f, 1.0f, 1.5f, -1.0f, -1.0f, 0.5f, 2.0f, 3.0f, 3.5f),
         preampDb = -0.5f,
     )
+    val Classical = EqPreset(
+        id = "classical",
+        name = "Classical",
+        bandGainsDb = listOf(3.5f, 2.5f, 1.0f, 0f, -0.5f, 0f, 1.5f, 2.5f, 3.5f, 4.0f),
+        preampDb = -1.0f,
+    )
+    val Acoustic = EqPreset(
+        id = "acoustic",
+        name = "Acoustic",
+        bandGainsDb = listOf(3.0f, 2.0f, 1.0f, 0.5f, 1.5f, 2.0f, 3.0f, 2.5f, 1.5f, 1.0f),
+        preampDb = -1.0f,
+    )
 
-    val BUILT_INS = listOf(Flat, BassBoost, TrebleBoost, Rock, Pop, Vocal, Jazz)
+    val BUILT_INS = listOf(
+        Flat,
+        BassBoost,
+        BassBooster,
+        TrebleBoost,
+        Rock,
+        Pop,
+        Vocal,
+        Dance,
+        Electronic,
+        HipHop,
+        Jazz,
+        Classical,
+        Acoustic,
+    )
 
     fun matchingPresetId(bandGainsDb: List<Float>, preampDb: Float): String {
         if (bandGainsDb.size != EqConstants.BAND_COUNT) return "custom"

@@ -8,8 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -81,7 +81,7 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EqualizerSheet(
     eqConfig: EqConfig,
@@ -222,11 +222,14 @@ fun EqualizerSheet(
                     text = "Preset",
                     style = AstralTypography.SubtitleMeta,
                 )
-                FlowRow(
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
-                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
                 ) {
-                    EqPresets.BUILT_INS.forEach { preset ->
+                    items(
+                        items = EqPresets.BUILT_INS,
+                        key = { it.id },
+                    ) { preset ->
                         AstralFilterChip(
                             label = preset.name,
                             selected = eqConfig.presetId == preset.id,

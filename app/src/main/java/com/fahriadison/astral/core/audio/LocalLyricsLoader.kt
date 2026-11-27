@@ -17,39 +17,61 @@ import java.io.InputStream
 
 class LocalLyricsLoader(
     private val context: Context,
+    private val lrcLibClient: LrcLibClient? = null,
 ) {
 
-    suspend fun loadSidecarLrc(track: Track): List<LyricLine> = loadLyrics(track).lines
+    suspend fun loadSidecarLrc(track: Track): List<LyricLine> = loadLyrics(track, allowOnlineLrcLib = false).lines
 
-    suspend fun loadLyrics(track: Track): LyricsResult = withContext(Dispatchers.IO) {
-        val baseName = resolveBaseFileName(track)
-        if (!baseName.isNullOrBlank()) {
-            val lrcFileName = "$baseName.lrc"
-            val candidateDirs = linkedSetOf(track.folderPath)
-            val artworkDir = track.artworkUri
-                ?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                ?.takeIf { it.scheme.equals("file", ignoreCase = true) }
-                ?.path
-                ?.let { File(it).parent }
-            if (!artworkDir.isNullOrBlank()) {
-                candidateDirs.add(artworkDir)
-            }
+    suspend fun loadLyrics(
+        track: Track,
+        allowOnlineLrcLib: Boolean = false,
+    ): LyricsResult = withContext(Dispatchers.IO) {
+        val isRemoteTrack = track.uri.startsWith("astral://", ignoreCase = true)
 
-            for (dirPath in candidateDirs) {
-                val fileText = readSidecarFromDirectory(dirPath, lrcFileName)
-                if (!fileText.isNullOrBlank()) {
-                    return@withContext buildLocalLrcResult(fileText)
+        if (!isRemoteTrack) {
+            val baseName = resolveBaseFileName(track)
+            if (!baseName.isNullOrBlank()) {
+                val lrcFileName = "$baseName.lrc"
+                val candidateDirs = linkedSetOf(track.folderPath)
+                val artworkDir = track.artworkUri
+                    ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                    ?.takeIf { it.scheme.equals("file", ignoreCase = true) }
+                    ?.path
+                    ?.let { File(it).parent }
+                if (!artworkDir.isNullOrBlank()) {
+                    candidateDirs.add(artworkDir)
+                }
+
+                for (dirPath in candidateDirs) {
+                    val fileText = readSidecarFromDirectory(dirPath, lrcFileName)
+                    if (!fileText.isNullOrBlank()) {
+                        return@withContext buildLocalLrcResult(fileText)
+                    }
+                }
+
+                val mediaStoreContent = readViaMediaStore(lrcFileName, track.folderPath)
+                if (!mediaStoreContent.isNullOrBlank()) {
+                    return@withContext buildLocalLrcResult(mediaStoreContent)
                 }
             }
 
-            val mediaStoreContent = readViaMediaStore(lrcFileName, track.folderPath)
-            if (!mediaStoreContent.isNullOrBlank()) {
-                return@withContext buildLocalLrcResult(mediaStoreContent)
+            val trackUri = runCatching { Uri.parse(track.uri) }.getOrNull()
+            if (trackUri != null) {
+                val embedded = EmbeddedLyricsExtractor.extract(context, trackUri)
+                if (embedded.lines.isNotEmpty()) {
+                    return@withContext embedded
+                }
             }
         }
 
-        val trackUri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return@withContext LyricsResult()
-        EmbeddedLyricsExtractor.extract(context, trackUri)
+        if (allowOnlineLrcLib && lrcLibClient != null) {
+            val online = lrcLibClient.fetchLyrics(track)
+            if (online.lines.isNotEmpty()) {
+                return@withContext online
+            }
+        }
+
+        LyricsResult()
     }
 
     private fun buildLocalLrcResult(content: String): LyricsResult {

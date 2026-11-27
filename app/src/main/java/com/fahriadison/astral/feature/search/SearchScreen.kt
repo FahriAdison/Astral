@@ -99,7 +99,7 @@ fun SearchScreen(
             }
         }
 
-        if (!uiState.hasAudioPermission) {
+        if (!uiState.hasAudioPermission && uiState.allOnlineTracks.isEmpty()) {
             AstralPermissionState(
                 permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                 onGrantPermission = onRequestPermission,
@@ -283,14 +283,20 @@ fun SearchScreen(
         }
     }
 
-    val selectedTrack = remember(selectedTrackId, uiState.searchResults.tracks, uiState.allTracks) {
+    val selectedTrack = remember(
+        selectedTrackId,
+        uiState.searchResults.tracks,
+        uiState.allTracks,
+        uiState.allOnlineTracks,
+    ) {
         selectedTrackId?.let { id ->
             uiState.searchResults.tracks.find { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
+                ?: uiState.allOnlineTracks.find { it.id == id }
         }
     }
     if (selectedTrack != null) {
-        val list = uiState.searchResults.tracks.ifEmpty { uiState.allTracks }
+        val list = uiState.searchResults.tracks.ifEmpty { uiState.allTracks + uiState.allOnlineTracks }
         val idx = list.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
             track = selectedTrack,

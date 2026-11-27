@@ -126,6 +126,7 @@ import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -157,6 +158,7 @@ fun NowPlayingSheet(
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onEditTags: (Track) -> Unit,
+    usbDacStatus: UsbDacRuntimeStatus = UsbDacRuntimeStatus(),
 ) {
     val track = playbackState.currentTrack ?: return
     val density = LocalDensity.current
@@ -496,7 +498,12 @@ fun NowPlayingSheet(
 
                             AudioTelemetryPill(
                                 audioSpec = playbackState.activeAudioSpec ?: track.audioSpec,
-                                fallbackLabel = if (track.mimeType.isNotBlank()) track.mimeType.uppercase(Locale.US) else "LOCAL AUDIO",
+                                fallbackLabel = when {
+                                    track.mimeType.isNotBlank() -> track.mimeType.uppercase(Locale.US)
+                                    track.uri.startsWith("astral://") -> "REMOTE STREAM"
+                                    else -> "LOCAL AUDIO"
+                                },
+                                isBitPerfect = usbDacStatus.isBitPerfectActive,
                                 onClick = { showAudioInfo = true },
                             )
 
@@ -590,6 +597,7 @@ fun NowPlayingSheet(
                                         val sourceTag = when (lyricsResult.source) {
                                             LyricsSource.LOCAL_LRC -> ".LRC"
                                             LyricsSource.EMBEDDED_SYNCED, LyricsSource.EMBEDDED_PLAIN -> "EMBED"
+                                            LyricsSource.LRCLIB_SYNCED, LyricsSource.LRCLIB_PLAIN -> "LRCLIB"
                                             LyricsSource.NONE -> ""
                                         }
                                         if (sourceTag.isNotEmpty()) {
@@ -824,6 +832,7 @@ fun NowPlayingSheet(
             activeAudioSpec = playbackState.activeAudioSpec,
             onDismiss = { showAudioInfo = false },
             onEditTags = { onEditTags(track) },
+            usbDacStatus = usbDacStatus,
         )
     }
 }

@@ -8,3 +8,8 @@
 
 # AndroidX Media3
 -dontwarn androidx.media3.**
+
+# Native AAudio JNI bridge
+-keepclasseswithmembernames class com.fahriadison.astral.core.audio.NativeAAudioBridge {
+    native <methods>;
+}

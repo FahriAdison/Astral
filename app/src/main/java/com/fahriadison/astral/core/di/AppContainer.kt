@@ -6,15 +6,21 @@ import com.fahriadison.astral.core.audio.AstralEqualizerController
 import com.fahriadison.astral.core.audio.AudioSpecExtractor
 import com.fahriadison.astral.core.audio.AudioTagEditor
 import com.fahriadison.astral.core.audio.LocalLyricsLoader
+import com.fahriadison.astral.core.audio.LrcLibClient
 import com.fahriadison.astral.core.audio.PlaybackManager
+import com.fahriadison.astral.core.audio.UsbAudioDeviceMonitor
 import com.fahriadison.astral.core.audio.WaveformExtractor
 import com.fahriadison.astral.core.database.AstralDatabase
+import com.fahriadison.astral.core.database.OnlineCacheDatabase
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
+import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.source.FolderIndexer
 import com.fahriadison.astral.core.source.LibraryRepository
 import com.fahriadison.astral.core.source.LocalMediaScanner
 import com.fahriadison.astral.core.source.LocalMusicSource
 import com.fahriadison.astral.core.source.MusicSource
+import com.fahriadison.astral.core.source.OnlineSourceRepository
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class AppContainer(context: Context) {
 
@@ -24,8 +30,19 @@ class AppContainer(context: Context) {
         AstralDatabase.build(appContext)
     }
 
+    val onlineCacheDatabase: OnlineCacheDatabase by lazy {
+        OnlineCacheDatabase.build(appContext)
+    }
+
     val preferencesRepository: UserPreferencesRepository by lazy {
         UserPreferencesRepository(appContext)
+    }
+
+    val onlineSourceRepository: OnlineSourceRepository by lazy {
+        OnlineSourceRepository(
+            preferencesRepository = preferencesRepository,
+            onlineTrackDao = onlineCacheDatabase.onlineTrackDao(),
+        )
     }
 
     val folderIndexer: FolderIndexer by lazy {
@@ -68,13 +85,26 @@ class AppContainer(context: Context) {
         ArtworkAccentExtractor(appContext)
     }
 
+    val lrcLibClient: LrcLibClient by lazy {
+        LrcLibClient(appContext)
+    }
+
     val localLyricsLoader: LocalLyricsLoader by lazy {
-        LocalLyricsLoader(appContext)
+        LocalLyricsLoader(
+            context = appContext,
+            lrcLibClient = lrcLibClient,
+        )
     }
 
     val equalizerController: AstralEqualizerController by lazy {
         AstralEqualizerController(preferencesRepository)
     }
+
+    val usbAudioDeviceMonitor: UsbAudioDeviceMonitor by lazy {
+        UsbAudioDeviceMonitor(appContext)
+    }
+
+    val usbDacStatus = MutableStateFlow(UsbDacRuntimeStatus())
 
     val audioTagEditor: AudioTagEditor by lazy {
         AudioTagEditor(appContext)
@@ -84,6 +114,7 @@ class AppContainer(context: Context) {
         PlaybackManager(
             context = appContext,
             libraryRepository = libraryRepository,
+            onlineSourceRepository = onlineSourceRepository,
             preferencesRepository = preferencesRepository,
             audioSpecExtractor = audioSpecExtractor,
             waveformExtractor = waveformExtractor,

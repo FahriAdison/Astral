@@ -40,6 +40,8 @@ import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.AudioSpec
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
+import com.fahriadison.astral.core.model.UsbDacTransportMode
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,6 +51,7 @@ fun AudioInfoSheet(
     activeAudioSpec: AudioSpec?,
     onDismiss: () -> Unit,
     onEditTags: (() -> Unit)? = null,
+    usbDacStatus: UsbDacRuntimeStatus? = null,
 ) {
     val spec = activeAudioSpec ?: track.audioSpec
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -104,9 +107,26 @@ fun AudioInfoSheet(
                 headerContent()
             }
 
-            AudioTelemetryPill(audioSpec = spec)
+            AudioTelemetryPill(
+                audioSpec = spec,
+                isBitPerfect = usbDacStatus?.isBitPerfectActive == true,
+            )
 
             AstralSurfaceCard(emphasized = true) {
+                val outputPath = when {
+                    usbDacStatus?.isBitPerfectActive == true &&
+                        usbDacStatus.mode == UsbDacTransportMode.AAUDIO_EXCLUSIVE ->
+                        "Bit-Perfect · AAudio Exclusive (${usbDacStatus.activeDevice?.productName ?: "USB DAC"})"
+                    usbDacStatus?.isBitPerfectActive == true ->
+                        "Bit-Perfect · Android USB Mixer (${usbDacStatus.activeDevice?.productName ?: "USB DAC"})"
+                    usbDacStatus?.mode == UsbDacTransportMode.USB_LEGACY_FALLBACK ->
+                        "USB Direct Fallback (${usbDacStatus.activeDevice?.productName ?: "USB DAC"})"
+                    usbDacStatus?.activeDevice != null ->
+                        "USB Audio (${usbDacStatus.activeDevice.productName})"
+                    else -> "Android Audio Mixer"
+                }
+                SpecRow("Output Path", outputPath)
+                SpecDivider()
                 SpecRow("Codec", spec?.codec ?: "Unavailable")
                 SpecDivider()
                 SpecRow("Sample Rate", spec?.sampleRateHz?.let { "$it Hz" } ?: "Unavailable")
@@ -125,11 +145,14 @@ fun AudioInfoSheet(
                     SpecRow("MIME Type", track.mimeType)
                 }
                 SpecDivider()
-                SpecRow("Folder", track.folderPath)
+                SpecRow(
+                    if (track.uri.startsWith("astral://")) "Remote Source" else "Folder",
+                    track.folderPath,
+                )
                 SpecDivider()
                 SpecRow("Source URI", track.uri)
             }
-            if (onEditTags != null) {
+            if (onEditTags != null && !track.uri.startsWith("astral://")) {
                 AstralSecondaryButton(
                     text = "Edit Audio Tags",
                     icon = Icons.Rounded.Edit,

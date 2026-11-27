@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
@@ -59,6 +60,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralEmptyState
 import com.fahriadison.astral.core.designsystem.AstralErrorState
@@ -79,11 +81,19 @@ import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.ScanSummary
+import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.feature.playlists.PlaylistsScreen
 import kotlinx.coroutines.delay
+
+private val OnlineLibraryTabs = listOf(
+    LibraryTab.TRACKS,
+    LibraryTab.ALBUMS,
+    LibraryTab.ARTISTS,
+)
 
 @Composable
 fun LibraryScreen(
@@ -100,6 +110,11 @@ fun LibraryScreen(
     onFavoritesSignalConsumed: () -> Unit = {},
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    val onlineServers by viewModel.onlineServers.collectAsStateWithLifecycle()
+    val isSyncingOnline by viewModel.isSyncingOnline.collectAsStateWithLifecycle()
+    val onlineSyncError by viewModel.onlineSyncError.collectAsStateWithLifecycle()
+    val isOnlineMode = uiState.librarySourceMode == LibrarySourceMode.ONLINE
+    val enabledServerCount = remember(onlineServers) { onlineServers.count { it.config.enabled } }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -120,7 +135,19 @@ fun LibraryScreen(
                     style = AstralTypography.DisplayTitle,
                     maxLines = 1,
                 )
-                if (uiState.hasAudioPermission) {
+                if (isOnlineMode) {
+                    val subtitle = if (isSyncingOnline) {
+                        "MENYINKRONKAN KATALOG ONLINE"
+                    } else {
+                        "${uiState.allOnlineTracks.size} LAGU · ${uiState.onlineAlbums.size} ALBUM · $enabledServerCount SERVER"
+                    }
+                    Text(
+                        text = subtitle,
+                        style = AstralTypography.TechBadgeMono,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (uiState.hasAudioPermission) {
                     val subtitle = if (uiState.isScanning) {
                         "MEMINDAI PUSTAKA LOKAL"
                     } else {
@@ -134,7 +161,21 @@ fun LibraryScreen(
                     )
                 }
             }
-            if (uiState.hasAudioPermission) {
+            if (isOnlineMode) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AstralIconButton(
+                        icon = Icons.Rounded.Dns,
+                        contentDescription = "Kelola server online",
+                        onClick = onOpenSettingsTab,
+                    )
+                    AstralIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Sinkronkan server online",
+                        enabled = !isSyncingOnline && enabledServerCount > 0,
+                        onClick = { viewModel.syncOnlineServers() },
+                    )
+                }
+            } else if (uiState.hasAudioPermission) {
                 AstralIconButton(
                     icon = Icons.Rounded.Refresh,
                     contentDescription = "Pindai ulang pustaka",
@@ -144,106 +185,218 @@ fun LibraryScreen(
             }
         }
 
-        if (uiState.isScanning && uiState.allTracks.isNotEmpty()) {
-            LinearProgressIndicator(
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = AstralColors.ScrubberInactive,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-            )
-        }
+        LibrarySourceModeBar(
+            selectedMode = uiState.librarySourceMode,
+            onSelectMode = { viewModel.selectLibrarySourceMode(it) },
+        )
 
-        when {
-            !uiState.hasAudioPermission -> {
-                AstralPermissionState(
-                    permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
-                    onGrantPermission = onRequestPermission,
-                    onOpenSettings = onOpenAppSettings,
-                )
-            }
-            uiState.isScanning && uiState.allTracks.isEmpty() -> {
-                AstralLoadingState(
-                    title = "Memindai pustaka lokal",
-                    detail = "Memfilter format audio dan durasi >= ${uiState.preferences.minDurationSeconds} detik.",
-                )
-            }
-            uiState.scanError != null && uiState.allTracks.isEmpty() -> {
-                AstralErrorState(
-                    title = "Pemindaian gagal",
-                    message = uiState.scanError,
-                    retryLabel = "Coba Lagi",
-                    onRetry = { viewModel.rescanLibrary() },
-                )
-            }
-            else -> {
+        if (isOnlineMode) {
+            OnlineLibraryPane(
+                onlineTracks = uiState.allOnlineTracks,
+                servers = onlineServers,
+                isSyncing = isSyncingOnline,
+                syncError = onlineSyncError,
+                onSyncServers = { viewModel.syncOnlineServers() },
+                onOpenServerSettings = onOpenSettingsTab,
+            ) {
+                val onlineTab = if (uiState.selectedLibraryTab == LibraryTab.PLAYLISTS) {
+                    LibraryTab.TRACKS
+                } else {
+                    uiState.selectedLibraryTab
+                }
                 LibrarySegmentedTabs(
-                    selectedTab = uiState.selectedLibraryTab,
+                    tabs = OnlineLibraryTabs,
+                    selectedTab = onlineTab,
                     onSelectTab = { viewModel.selectLibraryTab(it) },
                 )
-
-                uiState.lastScanSummary?.let { summary ->
-                    ScanSummaryBanner(
-                        summary = summary,
-                        onDismiss = { viewModel.dismissScanBanner() },
-                    )
-                }
-
-                when (uiState.selectedLibraryTab) {
+                when (onlineTab) {
                     LibraryTab.TRACKS -> {
                         TracksTabContent(
-                            uiState = uiState,
+                            tracks = uiState.onlineTracks,
+                            searchQuery = uiState.searchQuery,
+                            sortOrder = uiState.sortOrder,
                             activeTrackId = activeTrackId,
-                            viewModel = viewModel,
+                            sourceLabel = "ONLINE",
+                            emptyTitle = "Belum ada lagu online",
+                            emptyReason = "Sinkronkan server online untuk mengisi katalog lagu.",
+                            retryLabel = "Sinkronkan",
+                            onSearchQueryChange = viewModel::updateSearchQuery,
+                            onSortOrderChange = viewModel::updateSortOrder,
+                            onPlayTracks = { list, idx -> viewModel.playTracks(list, idx, "ONLINE") },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onRetry = viewModel::syncOnlineServers,
                             onOpenSettingsTab = onOpenSettingsTab,
                             onInspectTrack = { selectedTrackId = it },
                         )
                     }
                     LibraryTab.ALBUMS -> {
                         AlbumsTabContent(
-                            uiState = uiState,
-                            viewModel = viewModel,
+                            albums = uiState.onlineAlbums,
+                            sortOrder = uiState.albumSortOrder,
+                            emptyReason = "Sinkronkan server atau ubah pengaturan sumber online.",
+                            retryLabel = "Sinkronkan",
+                            onSortOrderChange = viewModel::updateAlbumSortOrder,
                             onOpenAlbum = onOpenAlbum,
+                            onRetry = viewModel::syncOnlineServers,
                             onOpenSettingsTab = onOpenSettingsTab,
                         )
                     }
                     LibraryTab.ARTISTS -> {
                         ArtistsTabContent(
-                            uiState = uiState,
-                            viewModel = viewModel,
+                            artists = uiState.onlineArtists,
+                            sortOrder = uiState.artistSortOrder,
+                            emptyReason = "Sinkronkan server online untuk memuat daftar artis.",
+                            retryLabel = "Sinkronkan",
+                            onSortOrderChange = viewModel::updateArtistSortOrder,
                             onOpenArtist = onOpenArtist,
+                            onRetry = viewModel::syncOnlineServers,
                             onOpenSettingsTab = onOpenSettingsTab,
                         )
                     }
-                    LibraryTab.PLAYLISTS -> {
-                        PlaylistsScreen(
-                            uiState = uiState,
-                            viewModel = viewModel,
-                            onOpenTracksTab = { viewModel.selectLibraryTab(LibraryTab.TRACKS) },
-                            activeTrackId = activeTrackId,
-                            embeddedInLibrary = true,
-                            openFavoritesSignal = openFavoritesSignal,
-                            onFavoritesSignalConsumed = onFavoritesSignalConsumed,
+                    LibraryTab.PLAYLISTS -> Unit
+                }
+            }
+        } else {
+            if (uiState.isScanning && uiState.allTracks.isNotEmpty()) {
+                LinearProgressIndicator(
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = AstralColors.ScrubberInactive,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                )
+            }
+
+            when {
+                !uiState.hasAudioPermission -> {
+                    AstralPermissionState(
+                        permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
+                        onGrantPermission = onRequestPermission,
+                        onOpenSettings = onOpenAppSettings,
+                    )
+                }
+                uiState.isScanning && uiState.allTracks.isEmpty() -> {
+                    AstralLoadingState(
+                        title = "Memindai pustaka lokal",
+                        detail = "Memfilter format audio dan durasi >= ${uiState.preferences.minDurationSeconds} detik.",
+                    )
+                }
+                uiState.scanError != null && uiState.allTracks.isEmpty() -> {
+                    AstralErrorState(
+                        title = "Pemindaian gagal",
+                        message = uiState.scanError,
+                        retryLabel = "Coba Lagi",
+                        onRetry = { viewModel.rescanLibrary() },
+                    )
+                }
+                else -> {
+                    LibrarySegmentedTabs(
+                        tabs = LibraryTab.entries,
+                        selectedTab = uiState.selectedLibraryTab,
+                        onSelectTab = { viewModel.selectLibraryTab(it) },
+                    )
+
+                    uiState.lastScanSummary?.let { summary ->
+                        ScanSummaryBanner(
+                            summary = summary,
+                            onDismiss = { viewModel.dismissScanBanner() },
                         )
+                    }
+
+                    when (uiState.selectedLibraryTab) {
+                        LibraryTab.TRACKS -> {
+                            TracksTabContent(
+                                tracks = uiState.tracks,
+                                searchQuery = uiState.searchQuery,
+                                sortOrder = uiState.sortOrder,
+                                activeTrackId = activeTrackId,
+                                sourceLabel = "LIBRARY",
+                                emptyTitle = "Belum ada lagu ditemukan",
+                                emptyReason = "Pastikan file audio (FLAC, MP3, WAV, OPUS, M4A) berdurasi >= ${uiState.preferences.minDurationSeconds} detik.",
+                                retryLabel = "Pindai Ulang",
+                                onSearchQueryChange = viewModel::updateSearchQuery,
+                                onSortOrderChange = viewModel::updateSortOrder,
+                                onPlayTracks = { list, idx -> viewModel.playTracks(list, idx, "LIBRARY") },
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onRetry = viewModel::rescanLibrary,
+                                onOpenSettingsTab = onOpenSettingsTab,
+                                onInspectTrack = { selectedTrackId = it },
+                            )
+                        }
+                        LibraryTab.ALBUMS -> {
+                            AlbumsTabContent(
+                                albums = uiState.albums,
+                                sortOrder = uiState.albumSortOrder,
+                                emptyReason = "Pindai ulang atau sesuaikan filter folder di Pengaturan.",
+                                retryLabel = "Pindai Ulang",
+                                onSortOrderChange = viewModel::updateAlbumSortOrder,
+                                onOpenAlbum = onOpenAlbum,
+                                onRetry = viewModel::rescanLibrary,
+                                onOpenSettingsTab = onOpenSettingsTab,
+                            )
+                        }
+                        LibraryTab.ARTISTS -> {
+                            ArtistsTabContent(
+                                artists = uiState.artists,
+                                sortOrder = uiState.artistSortOrder,
+                                emptyReason = "Pindai pustaka lokal untuk melihat daftar artis.",
+                                retryLabel = "Pindai Ulang",
+                                onSortOrderChange = viewModel::updateArtistSortOrder,
+                                onOpenArtist = onOpenArtist,
+                                onRetry = viewModel::rescanLibrary,
+                                onOpenSettingsTab = onOpenSettingsTab,
+                            )
+                        }
+                        LibraryTab.PLAYLISTS -> {
+                            PlaylistsScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                onOpenTracksTab = { viewModel.selectLibraryTab(LibraryTab.TRACKS) },
+                                activeTrackId = activeTrackId,
+                                embeddedInLibrary = true,
+                                openFavoritesSignal = openFavoritesSignal,
+                                onFavoritesSignalConsumed = onFavoritesSignalConsumed,
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    val selectedTrack = remember(selectedTrackId, uiState.tracks, uiState.allTracks) {
+    val selectedTrack = remember(
+        selectedTrackId,
+        uiState.tracks,
+        uiState.allTracks,
+        uiState.onlineTracks,
+        uiState.allOnlineTracks,
+    ) {
         selectedTrackId?.let { id ->
-            uiState.tracks.find { it.id == id } ?: uiState.allTracks.find { it.id == id }
+            uiState.tracks.find { it.id == id }
+                ?: uiState.onlineTracks.find { it.id == id }
+                ?: uiState.allTracks.find { it.id == id }
+                ?: uiState.allOnlineTracks.find { it.id == id }
         }
     }
     if (selectedTrack != null) {
-        val list = uiState.tracks.ifEmpty { uiState.allTracks }
+        val isOnlineTrack = selectedTrack.uri.startsWith("astral://")
+        val list = if (isOnlineTrack) {
+            uiState.onlineTracks.ifEmpty { uiState.allOnlineTracks }
+        } else {
+            uiState.tracks.ifEmpty { uiState.allTracks }
+        }
         val selectedIndex = list.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
             track = selectedTrack,
             playlists = uiState.playlists,
             onDismiss = { selectedTrackId = null },
-            onPlayNow = { viewModel.playTracks(list, selectedIndex, "LIBRARY") },
+            onPlayNow = {
+                viewModel.playTracks(
+                    list,
+                    selectedIndex,
+                    if (isOnlineTrack) "ONLINE" else "LIBRARY",
+                )
+            },
             onPlayNext = { viewModel.playNext(listOf(selectedTrack)) },
             onAddToQueue = { viewModel.addToQueue(listOf(selectedTrack)) },
             onToggleFavorite = { viewModel.toggleFavorite(selectedTrack) },
@@ -258,7 +411,35 @@ fun LibraryScreen(
 }
 
 @Composable
+private fun LibrarySourceModeBar(
+    selectedMode: LibrarySourceMode,
+    onSelectMode: (LibrarySourceMode) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .padding(
+                start = AstralSpacing.ScreenHorizontal,
+                end = AstralSpacing.ScreenHorizontal,
+                top = AstralSpacing.Xs,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+    ) {
+        LibrarySourceMode.entries.forEach { mode ->
+            val selected = mode == selectedMode
+            AstralFilterChip(
+                label = mode.label,
+                selected = selected,
+                onClick = { onSelectMode(mode) },
+            )
+        }
+    }
+}
+
+@Composable
 private fun LibrarySegmentedTabs(
+    tabs: List<LibraryTab>,
     selectedTab: LibraryTab,
     onSelectTab: (LibraryTab) -> Unit,
 ) {
@@ -289,7 +470,7 @@ private fun LibrarySegmentedTabs(
                 .padding(AstralSpacing.Xs),
             horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
         ) {
-            LibraryTab.entries.forEach { tab ->
+            tabs.forEach { tab ->
                 val selected = tab == selectedTab
                 val tabShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
 
@@ -339,9 +520,19 @@ private fun LibrarySegmentedTabs(
 
 @Composable
 private fun TracksTabContent(
-    uiState: AstralUiState,
+    tracks: List<Track>,
+    searchQuery: String,
+    sortOrder: TrackSortOrder,
     activeTrackId: String?,
-    viewModel: AstralViewModel,
+    sourceLabel: String,
+    emptyTitle: String,
+    emptyReason: String,
+    retryLabel: String,
+    onSearchQueryChange: (String) -> Unit,
+    onSortOrderChange: (TrackSortOrder) -> Unit,
+    onPlayTracks: (List<Track>, Int) -> Unit,
+    onToggleFavorite: (Track) -> Unit,
+    onRetry: () -> Unit,
     onOpenSettingsTab: () -> Unit,
     onInspectTrack: (String) -> Unit,
 ) {
@@ -351,8 +542,8 @@ private fun TracksTabContent(
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         OutlinedTextField(
-            value = uiState.searchQuery,
-            onValueChange = { viewModel.updateSearchQuery(it) },
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
             placeholder = {
                 Text(
                     text = "Filter daftar lagu",
@@ -366,13 +557,13 @@ private fun TracksTabContent(
                     tint = AstralColors.TextSecondary,
                 )
             },
-            trailingIcon = if (uiState.searchQuery.isNotEmpty()) {
+            trailingIcon = if (searchQuery.isNotEmpty()) {
                 {
                     AstralIconButton(
                         icon = Icons.Rounded.Close,
                         contentDescription = "Bersihkan filter",
                         tint = AstralColors.TextSecondary,
-                        onClick = { viewModel.updateSearchQuery("") },
+                        onClick = { onSearchQueryChange("") },
                     )
                 }
             } else {
@@ -407,29 +598,29 @@ private fun TracksTabContent(
             ) { order ->
                 AstralFilterChip(
                     label = order.label,
-                    selected = uiState.sortOrder == order,
-                    onClick = { viewModel.updateSortOrder(order) },
+                    selected = sortOrder == order,
+                    onClick = { onSortOrderChange(order) },
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(AstralSpacing.Xs))
 
-        if (uiState.tracks.isEmpty()) {
-            if (uiState.searchQuery.isNotBlank()) {
+        if (tracks.isEmpty()) {
+            if (searchQuery.isNotBlank()) {
                 AstralEmptyState(
                     title = "Tidak ada hasil",
-                    reason = "Tidak ditemukan lagu yang cocok dengan \"${uiState.searchQuery}\".",
+                    reason = "Tidak ditemukan lagu yang cocok dengan \"$searchQuery\".",
                     actionLabel = "Reset Filter",
-                    onAction = { viewModel.updateSearchQuery("") },
+                    onAction = { onSearchQueryChange("") },
                     icon = Icons.Rounded.Search,
                 )
             } else {
                 AstralEmptyState(
-                    title = "Belum ada lagu ditemukan",
-                    reason = "Pastikan file audio (FLAC, MP3, WAV, OPUS, M4A) berdurasi >= ${uiState.preferences.minDurationSeconds} detik.",
-                    actionLabel = "Pindai Ulang",
-                    onAction = { viewModel.rescanLibrary() },
+                    title = emptyTitle,
+                    reason = emptyReason,
+                    actionLabel = retryLabel,
+                    onAction = onRetry,
                     secondaryActionLabel = "Atur Filter",
                     onSecondaryAction = onOpenSettingsTab,
                     icon = Icons.Rounded.LibraryMusic,
@@ -442,15 +633,15 @@ private fun TracksTabContent(
                 verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
             ) {
                 itemsIndexed(
-                    items = uiState.tracks,
-                    key = { _, track -> track.id },
+                    items = tracks,
+                    key = { _, track -> "${sourceLabel}_${track.id}" },
                     contentType = { _, _ -> "track_row" },
                 ) { index, track ->
                     TrackRow(
                         track = track,
                         isActiveTrack = track.id == activeTrackId,
-                        onClick = { viewModel.playTracks(uiState.tracks, index, "LIBRARY") },
-                        onToggleFavorite = { viewModel.toggleFavorite(track) },
+                        onClick = { onPlayTracks(tracks, index) },
+                        onToggleFavorite = { onToggleFavorite(track) },
                         onMoreClick = { onInspectTrack(track.id) },
                     )
                 }
@@ -461,9 +652,13 @@ private fun TracksTabContent(
 
 @Composable
 private fun AlbumsTabContent(
-    uiState: AstralUiState,
-    viewModel: AstralViewModel,
+    albums: List<AlbumSummary>,
+    sortOrder: AlbumSortOrder,
+    emptyReason: String,
+    retryLabel: String,
+    onSortOrderChange: (AlbumSortOrder) -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onRetry: () -> Unit,
     onOpenSettingsTab: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -478,19 +673,19 @@ private fun AlbumsTabContent(
             ) { order ->
                 AstralFilterChip(
                     label = order.label,
-                    selected = uiState.albumSortOrder == order,
-                    onClick = { viewModel.updateAlbumSortOrder(order) },
+                    selected = sortOrder == order,
+                    onClick = { onSortOrderChange(order) },
                 )
             }
         }
 
-        if (uiState.albums.isEmpty()) {
+        if (albums.isEmpty()) {
             AstralEmptyState(
                 title = "Belum ada album",
-                reason = "Pindai ulang atau sesuaikan filter folder di Pengaturan.",
-                actionLabel = "Pindai Ulang",
-                onAction = { viewModel.rescanLibrary() },
-                secondaryActionLabel = "Atur Filter",
+                reason = emptyReason,
+                actionLabel = retryLabel,
+                onAction = onRetry,
+                secondaryActionLabel = "Pengaturan",
                 onSecondaryAction = onOpenSettingsTab,
                 icon = Icons.Rounded.Album,
             )
@@ -508,7 +703,7 @@ private fun AlbumsTabContent(
                 verticalArrangement = Arrangement.spacedBy(AstralSpacing.Lg),
             ) {
                 gridItems(
-                    items = uiState.albums,
+                    items = albums,
                     key = { it.albumId },
                 ) { album ->
                     AlbumGridCard(
@@ -561,9 +756,13 @@ private fun AlbumGridCard(
 
 @Composable
 private fun ArtistsTabContent(
-    uiState: AstralUiState,
-    viewModel: AstralViewModel,
+    artists: List<ArtistSummary>,
+    sortOrder: ArtistSortOrder,
+    emptyReason: String,
+    retryLabel: String,
+    onSortOrderChange: (ArtistSortOrder) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onRetry: () -> Unit,
     onOpenSettingsTab: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -578,19 +777,19 @@ private fun ArtistsTabContent(
             ) { order ->
                 AstralFilterChip(
                     label = order.label,
-                    selected = uiState.artistSortOrder == order,
-                    onClick = { viewModel.updateArtistSortOrder(order) },
+                    selected = sortOrder == order,
+                    onClick = { onSortOrderChange(order) },
                 )
             }
         }
 
-        if (uiState.artists.isEmpty()) {
+        if (artists.isEmpty()) {
             AstralEmptyState(
                 title = "Belum ada artis",
-                reason = "Pindai pustaka lokal untuk melihat daftar artis.",
-                actionLabel = "Pindai Ulang",
-                onAction = { viewModel.rescanLibrary() },
-                secondaryActionLabel = "Atur Filter",
+                reason = emptyReason,
+                actionLabel = retryLabel,
+                onAction = onRetry,
+                secondaryActionLabel = "Pengaturan",
                 onSecondaryAction = onOpenSettingsTab,
                 icon = Icons.Rounded.Person,
             )
@@ -601,7 +800,7 @@ private fun ArtistsTabContent(
                 verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
             ) {
                 items(
-                    items = uiState.artists,
+                    items = artists,
                     key = { it.name },
                 ) { artist ->
                     ArtistRow(

@@ -43,6 +43,8 @@ class AstralEqualizerController(
 
     @Volatile
     private var latestRequestedSessionId: Int = 0
+    @Volatile
+    private var bitPerfectBypass: Boolean = false
     private var activeSessionId: Int = 0
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var legacyEqualizer: Equalizer? = null
@@ -87,6 +89,17 @@ class AstralEqualizerController(
                 _status.update {
                     it.copy(isAttached = false, sessionId = 0)
                 }
+            }
+        }
+    }
+
+    fun setBitPerfectBypass(bypass: Boolean) {
+        if (bitPerfectBypass == bypass) return
+        bitPerfectBypass = bypass
+        val current = _eqConfig.value
+        scope.launch {
+            effectMutex.withLock {
+                applyConfigToActiveEffect(current)
             }
         }
     }
@@ -223,13 +236,14 @@ class AstralEqualizerController(
     }
 
     private fun applyConfigToActiveEffect(config: EqConfig) {
+        val effectiveConfig = if (bitPerfectBypass) config.copy(enabled = false) else config
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             dynamicsProcessing?.let { dp ->
-                runCatching { applyToDynamicsProcessing(dp, config) }
+                runCatching { applyToDynamicsProcessing(dp, effectiveConfig) }
             }
         } else {
             legacyEqualizer?.let { eq ->
-                runCatching { applyToLegacyEqualizer(eq, config) }
+                runCatching { applyToLegacyEqualizer(eq, effectiveConfig) }
             }
         }
     }

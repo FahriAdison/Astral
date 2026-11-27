@@ -20,22 +20,32 @@ fun AudioTelemetryPill(
     audioSpec: AudioSpec?,
     modifier: Modifier = Modifier,
     fallbackLabel: String? = null,
+    isBitPerfect: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    val label = audioSpec?.formatTelemetryLabel()?.ifBlank { null }
+    val baseLabel = audioSpec?.formatTelemetryLabel()?.ifBlank { null }
         ?: fallbackLabel?.takeIf { it.isNotBlank() }
         ?: return
+    val label = if (isBitPerfect) "Bit-Perfect · $baseLabel" else baseLabel
 
+    val accentTint = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val shape = RoundedCornerShape(AstralShapeTokens.BadgeCorner)
     val content: @Composable () -> Unit = {
         Surface(
-            color = AstralColors.Surface2,
+            color = if (isBitPerfect) accentTint.copy(alpha = 0.14f) else AstralColors.Surface2,
             shape = shape,
-            border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+            border = BorderStroke(
+                AstralShapeTokens.HairlineStroke,
+                if (isBitPerfect) accentTint.copy(alpha = 0.55f) else AstralColors.BorderSubtle,
+            ),
         ) {
             Text(
                 text = label,
-                style = AstralTypography.TechBadgeMono,
+                style = if (isBitPerfect) {
+                    AstralTypography.TechBadgeMono.copy(color = accentTint)
+                } else {
+                    AstralTypography.TechBadgeMono
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(
