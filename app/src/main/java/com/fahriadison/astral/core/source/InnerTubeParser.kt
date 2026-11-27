@@ -708,7 +708,10 @@ object InnerTubeParser {
     }
 
     private fun extractContinuationToken(root: JsonElement): String? {
-        val contItem = collectRenderers(root, "continuationItemRenderer").firstOrNull()
+        // The load-more token for the content list is the last one in document order;
+        // earlier tokens belong to header/shelf carousels (e.g. album radio shelves).
+        val contItem = collectRenderers(root, "continuationItemRenderer")
+            .lastOrNull()
             .obj("continuationEndpoint")
         val nested = contItem.obj("continuationCommand")
             ?: contItem.obj("commandExecutorCommand")
