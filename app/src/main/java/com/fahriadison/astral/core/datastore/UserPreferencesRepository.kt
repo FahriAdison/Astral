@@ -19,6 +19,7 @@ import com.fahriadison.astral.core.model.EqConstants
 import com.fahriadison.astral.core.model.EqPresets
 import com.fahriadison.astral.core.model.OnlineServerConfig
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -71,6 +72,15 @@ class UserPreferencesRepository(context: Context) {
                 totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
                 usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
                 onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
+                ytMusicEnabled = prefs[Keys.YT_MUSIC_ENABLED] ?: true,
+                ytAudioQualityWifi = decodeStreamQuality(
+                    prefs[Keys.YT_AUDIO_QUALITY_WIFI],
+                    StreamAudioQuality.HIGH,
+                ),
+                ytAudioQualityCellular = decodeStreamQuality(
+                    prefs[Keys.YT_AUDIO_QUALITY_CELLULAR],
+                    StreamAudioQuality.MEDIUM,
+                ),
                 onlineServers = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON]),
             )
         }
@@ -236,6 +246,18 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.ONLINE_LYRICS_ENABLED] = enabled }
     }
 
+    suspend fun setYtMusicEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.YT_MUSIC_ENABLED] = enabled }
+    }
+
+    suspend fun setYtAudioQualityWifi(quality: StreamAudioQuality) {
+        dataStore.edit { it[Keys.YT_AUDIO_QUALITY_WIFI] = quality.name }
+    }
+
+    suspend fun setYtAudioQualityCellular(quality: StreamAudioQuality) {
+        dataStore.edit { it[Keys.YT_AUDIO_QUALITY_CELLULAR] = quality.name }
+    }
+
     suspend fun upsertOnlineServer(server: OnlineServerConfig) {
         dataStore.edit { prefs ->
             val current = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON])
@@ -322,6 +344,14 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { AstralVisualStyle.valueOf(raw) }.getOrDefault(AstralVisualStyle.LIQUID_GLASS)
     }
 
+    private fun decodeStreamQuality(
+        raw: String?,
+        fallback: StreamAudioQuality,
+    ): StreamAudioQuality {
+        if (raw.isNullOrBlank()) return fallback
+        return runCatching { StreamAudioQuality.valueOf(raw) }.getOrDefault(fallback)
+    }
+
     private fun normalizeFolderPath(raw: String): String? {
         val normalized = AudioFileFilter.normalizePath(raw)
         return normalized.takeIf { it.isNotEmpty() }
@@ -354,6 +384,9 @@ class UserPreferencesRepository(context: Context) {
         val TOTAL_LISTENED_MS = longPreferencesKey("total_listened_ms")
         val USB_DAC_BIT_PERFECT = booleanPreferencesKey("usb_dac_bit_perfect")
         val ONLINE_LYRICS_ENABLED = booleanPreferencesKey("online_lyrics_enabled")
+        val YT_MUSIC_ENABLED = booleanPreferencesKey("yt_music_enabled")
+        val YT_AUDIO_QUALITY_WIFI = stringPreferencesKey("yt_audio_quality_wifi")
+        val YT_AUDIO_QUALITY_CELLULAR = stringPreferencesKey("yt_audio_quality_cellular")
         val ONLINE_SERVERS_JSON = stringPreferencesKey("online_servers_json")
     }
 }

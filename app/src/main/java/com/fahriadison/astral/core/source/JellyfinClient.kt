@@ -279,7 +279,7 @@ class JellyfinClient(
             append(deviceName)
             append("\", DeviceId=\"")
             append(deviceId)
-            append("\", Version=\"0.4.0\"")
+            append("\", Version=\"0.5.0\"")
             if (!token.isNullOrBlank()) {
                 append(", Token=\"")
                 append(token)

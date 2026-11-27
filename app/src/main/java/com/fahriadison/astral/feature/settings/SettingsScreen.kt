@@ -59,6 +59,7 @@ import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqPresets
 import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
+import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
@@ -243,6 +244,61 @@ fun SettingsScreen(
             SectionTitle(title = "Sumber Online")
             Spacer(modifier = Modifier.height(AstralSpacing.Sm))
             AstralSurfaceCard {
+                SettingToggleRow(
+                    title = "YouTube Music Terintegrasi",
+                    description = "Jelajahi, cari, dan streaming audio dari music.youtube.com tanpa login atau API key.",
+                    checked = uiState.preferences.ytMusicEnabled,
+                    onCheckedChange = { viewModel.setYtMusicEnabled(it) },
+                )
+                if (uiState.preferences.ytMusicEnabled) {
+                    val qualityControls = listOf(
+                        Triple(
+                            "Kualitas audio Wi-Fi",
+                            uiState.preferences.ytAudioQualityWifi,
+                            viewModel::setYtAudioQualityWifi,
+                        ),
+                        Triple(
+                            "Kualitas audio Data Seluler",
+                            uiState.preferences.ytAudioQualityCellular,
+                            viewModel::setYtAudioQualityCellular,
+                        ),
+                    )
+                    qualityControls.forEach { (label, selectedQuality, onSelectQuality) ->
+                        Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                        Text(
+                            text = label,
+                            style = AstralTypography.TrackTitleList,
+                        )
+                        Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                            verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                        ) {
+                            StreamAudioQuality.entries.forEach { quality ->
+                                AstralFilterChip(
+                                    label = quality.label,
+                                    selected = selectedQuality == quality,
+                                    onClick = { onSelectQuality(quality) },
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = selectedQuality.detail,
+                            style = AstralTypography.SubtitleMeta,
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    color = AstralColors.BorderSubtle,
+                    modifier = Modifier.padding(vertical = AstralSpacing.Md),
+                )
+                Text(
+                    text = "Server Musik Pribadi",
+                    style = AstralTypography.TrackTitleList,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                 OnlineSourcesSection(
                     servers = onlineServers,
                     isSyncing = isSyncingOnline,
@@ -346,7 +402,7 @@ fun SettingsScreen(
                 if (!uiState.hasNotificationPermission) {
                     Spacer(modifier = Modifier.height(AstralSpacing.Md))
                     Text(
-                        text = "Izin notifikasi belum aktif — kontrol pemutar di lockscreen tidak muncul.",
+                        text = "Izin notifikasi belum aktif, kontrol pemutar di lockscreen tidak muncul.",
                         style = AstralTypography.SubtitleMeta,
                     )
                     Spacer(modifier = Modifier.height(AstralSpacing.Xs))
@@ -428,7 +484,22 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                 Text(
-                    text = "Pemutar audio lokal & streaming server Android Native berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
+                    text = "Pemutar audio lokal, USB DAC Bit-Perfect, serta streaming YouTube Music & server pribadi Android Native berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                HorizontalDivider(
+                    color = AstralColors.BorderSubtle,
+                    modifier = Modifier.padding(vertical = AstralSpacing.Md),
+                )
+                Text(
+                    text = "PEMBERITAHUAN LEGAL & PENGGUNAAN ETIS",
+                    style = AstralTypography.TechBadgeMono,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                Text(
+                    text = "Astral adalah unofficial client dan bukan produk, layanan, atau afiliasi resmi Google LLC maupun YouTube. " +
+                        "Seluruh konten audio, sampul album, dan metadata tetap menjadi hak milik masing-masing artis, label, atau pemegang hak cipta. " +
+                        "Integrasi daring ini hanya untuk streaming langsung tanpa fitur unduh atau rip media, dan tidak membuat klaim pemblokiran iklan.",
                     style = AstralTypography.SubtitleMeta,
                 )
             }
@@ -717,12 +788,16 @@ private fun FolderPathDialog(
             TextButton(
                 onClick = { onConfirm(path) },
                 enabled = path.isNotBlank(),
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
             ) {
                 Text("Simpan")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+            ) {
                 Text("Batal")
             }
         },

@@ -1,24 +1,29 @@
 # Astral
 
-An offline-first music player for Android built with Kotlin, Jetpack Compose, and AndroidX Media3, with optional remote server streaming and USB DAC bit-perfect output.
+An offline-first and integrated-online music player for Android built with Kotlin, Jetpack Compose, and AndroidX Media3, with zero-setup YouTube Music streaming, optional private server streaming, and USB DAC bit-perfect output.
 
 Astral targets Android 8.0+ (`minSdk 26`, `targetSdk 35`) with a low-memory footprint and hardware-aware UI rendering.
 
 ## Features
 
 - **Local library indexing**: Scans `MediaStore` audio files (`FLAC`, `MP3`, `WAV`, `OPUS`, `M4A`, `OGG`, `ALAC`), persists tracks in Room SQLite with differential updates, filters short clips below a configurable duration threshold (default 15s), and supports folder whitelist/blacklist rules.
-- **Home, Library, Folders, and Search**:
-  - Home screen with Continue Listening resume card, quick actions, listening minutes stat strip, recently played tracks, most played tracks, and recent albums.
+- **Home, Library, Folders, and Unified Search**:
+  - Home screen with Continue Listening resume card, quick actions, listening minutes stat strip, recently played tracks, most played tracks, recent albums, and direct YouTube Music access when local library permission is not yet granted.
   - Library views for Tracks, Albums, Artists, Favorites, and custom Playlists with sorting options, plus an in-screen `Local | Online` source switch preserving the 4-tab navigation layout.
   - Hierarchical Folder browser supporting recursive playback and collapsible single-child directories.
-  - Instant fuzzy search matching both local tracks and cached online tracks, albums, and artists.
+  - Unified Search (`SearchScreen`) presenting local fuzzy matches (`Artis Lokal`, `Album Lokal`, `Lagu Lokal & Server`) alongside live YouTube Music results (`Artis`, `Album & Playlist`, `Lagu`) with YouTube Music category filter chips (`Semua`, `Lagu`, `Album`, `Artis`, `Playlist`).
+  - Functional source badges (`LOCAL`, `YT`, `SRV`) rendered inline across track lists, track detail sheets, and the reorderable playback queue.
+- **Integrated YouTube Music (Public InnerTube `WEB_REMIX`, zero setup)**:
+  - Default source in **Library > Online** (`YouTube Music` first, `Server Pribadi` second), powered by a pure-Kotlin InnerTube client against public `music.youtube.com/youtubei/v1/` endpoints (`/browse`, `/search`, `/next`, `/player`) without any official API key or user login.
+  - Browse Home quick picks, Charts, New Releases, and drill-down Album, Artist, and Playlist pages (`YtBrowseDetailScreen`) with pagination continuation, direct `/next` Radio queue launching, unified `LOCAL` + `ONLINE` queue mixing, `MediaSession` artwork notifications, and online favorites saved in `astral_online_cache.db`.
+  - Configurable streaming audio quality independently for Wi-Fi (default `High`) and Cellular Data (default `Medium`) in **Settings > Sumber Online** (`High`, `Medium`, `Low`, preferring Opus with M4A fallback), resolved lazily with matched progressive stream headers.
 - **Media3 playback engine and USB DAC Bit-Perfect output**:
   - Foreground `MediaSessionService` (`AstralPlaybackService`) for notification controls, lockscreen metadata, and Bluetooth/headset media keys.
-  - Default gapless playback, audio focus handling, automatic pause on headset disconnect (`ACTION_AUDIO_BECOMING_NOISY`), independent Shuffle, Repeat (`Off`, `All`, `One`), persistent session restore, and drag-to-reorder queue management.
+  - Configurable gapless playback, audio focus handling, automatic pause on headset disconnect (`ACTION_AUDIO_BECOMING_NOISY`), independent Shuffle, Repeat (`Off`, `All`, `One`), persistent session restore, and drag-to-reorder queue management.
   - Sleep Timer supporting preset durations with fade-out pause and End of Track mode.
   - Optional **USB DAC Bit-Perfect** output (`BitPerfectRoutingSink` + `UsbAudioDeviceMonitor`) using Android 14+ `AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT`, a JNI C++ AAudio exclusive-mode bridge (`libastral_aaudio.so`, API 26+), shared/legacy USB fallback, safe hotplug disconnect recovery back to the Media3 audio sink, USB host permission prompting, and automatic EQ bypass when bit-perfect output is active.
 - **Pluggable Online Sources (`Navidrome / Subsonic` and `Jellyfin`)**:
-  - Configure, test, toggle, edit, and sync remote servers from **Settings > Sumber Online** (cleartext HTTP LAN and HTTPS supported).
+  - Configure, test, toggle, edit, and sync remote servers from **Settings > Sumber Online** (HTTPS for internet/raw IP hosts, and cleartext HTTP for loopback or `.local` / `.lan` / `.home.arpa` / `.internal` hostnames per `network_security_config.xml`).
   - Server secrets are encrypted with `AndroidKeyStore` `AES/GCM/NoPadding` (`CredentialCipher`) and stored in DataStore, while remote catalog metadata is cached in a separate Room database (`astral_online_cache.db`) for offline browsing.
   - ExoPlayer resolves virtual `astral://remote/...` streams lazily with server auth headers via `ResolvingDataSource`, and Coil 3 loads remote artwork through `AstralRemoteArtFetcher`.
 - **Audio telemetry, lyrics, and waveform scrubber**:
@@ -74,6 +79,10 @@ Astral is an independent clean-room implementation. High-level architectural pat
 - [Namida (`namidaco/namida`)](https://github.com/namidaco/namida): folder-tree indexing, incremental scan diffing concepts, binary float waveform disk caching, and queue state persistence.
 - [BitChord (`kushagrasinghx/BitChord`)](https://github.com/kushagrasinghx/BitChord): Media3 `ForwardingPlayer` service conventions, lossless telemetry guards, `.lrc` parsing/preview layout, and contrast-clamped artwork palette extraction.
 - [Haze (`chrisbanes/haze`)](https://github.com/chrisbanes/haze): single-pass Compose backdrop blur used in Liquid Glass mode.
+
+## Online Streaming Legal & Ethics Notice
+
+Astral is an unofficial open-source client and is not affiliated with, endorsed by, or a product of Google LLC or YouTube. Public browse, search, radio, and progressive stream metadata are accessed without API keys or account login solely for personal audio streaming playback. All streamed audio, artwork, and track metadata remain the property of their respective artists, labels, and copyright holders. Astral enforces streaming-only playback with no download or media-ripping features and makes no ad-blocking claims.
 
 ## License
 

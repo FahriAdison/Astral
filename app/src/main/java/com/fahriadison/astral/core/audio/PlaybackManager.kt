@@ -11,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -25,8 +26,10 @@ import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.source.AudioFileFilter
 import com.fahriadison.astral.core.source.LibraryRepository
 import com.fahriadison.astral.core.source.OnlineSourceRepository
+import com.fahriadison.astral.core.source.YtMusicRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +60,7 @@ class PlaybackManager(
     private val context: Context,
     private val libraryRepository: LibraryRepository,
     private val onlineSourceRepository: OnlineSourceRepository,
+    private val ytMusicRepository: YtMusicRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val audioSpecExtractor: AudioSpecExtractor,
     private val waveformExtractor: WaveformExtractor,
@@ -115,6 +119,19 @@ class PlaybackManager(
 
     fun isShuffled(): Boolean = queueEngine.currentSnapshot().isShuffled
 
+    fun clearPlaybackError() {
+        _playbackState.update { it.copy(playbackError = null) }
+    }
+
+    private fun cacheYouTubeTracksSerialized(tracks: List<Track>) {
+        if (tracks.none { it.isYouTubeMusic }) return
+        ioScope.launch {
+            sessionPersistMutex.withLock {
+                onlineSourceRepository.cacheYouTubeTracks(tracks)
+            }
+        }
+    }
+
     fun playTracks(
         tracks: List<Track>,
         startIndex: Int,
@@ -137,6 +154,7 @@ class PlaybackManager(
     ) {
         restoredStartPositionMs = 0L
         lastRecordedTrackId = null
+        cacheYouTubeTracksSerialized(tracks)
         val snapshot = queueEngine.setQueue(tracks, startIndex, sourceLabel, shuffle = shuffle)
         val activeTrack = snapshot.currentEntry?.track
         publishQueueSnapshot(snapshot, positionMs = 0L)
@@ -160,6 +178,7 @@ class PlaybackManager(
                     playTracksLocked(tracks, 0, snapshotBefore.sourceLabel, shuffle = null)
                     return@withLock
                 }
+                cacheYouTubeTracksSerialized(tracks)
                 val snapshot = queueEngine.playNext(tracks)
                 publishQueueSnapshot(snapshot)
 
@@ -185,6 +204,7 @@ class PlaybackManager(
         if (tracks.isEmpty()) return
         mainScope.launch {
             playbackMutex.withLock {
+                cacheYouTubeTracksSerialized(tracks)
                 val snapshotBefore = queueEngine.currentSnapshot()
                 val wasEmpty = snapshotBefore.activeQueue.isEmpty()
                 val snapshot = queueEngine.addToQueue(tracks)
@@ -378,7 +398,10 @@ class PlaybackManager(
                 if (mc.isPlaying) {
                     mc.pause()
                 } else {
-                    if (mc.playbackState == Player.STATE_ENDED) {
+                    _playbackState.update { it.copy(playbackError = null) }
+                    if (mc.playbackState == Player.STATE_IDLE) {
+                        mc.prepare()
+                    } else if (mc.playbackState == Player.STATE_ENDED) {
                         lastRecordedTrackId = null
                         mc.seekTo(latest.currentIndex.coerceIn(0, latest.activeQueue.lastIndex), 0L)
                     }
@@ -677,18 +700,24 @@ class PlaybackManager(
             combine(
                 libraryRepository.allTracks,
                 onlineSourceRepository.onlineTracks,
-            ) { localTracks, remoteTracks ->
-                localTracks to remoteTracks
-            }.collect { (localTracks, remoteTracks) ->
+                onlineSourceRepository.youtubeCachedTracks,
+                onlineSourceRepository.favoriteOnlineTracks,
+            ) { localTracks, remoteTracks, ytTracks, favOnline ->
+                val all = ArrayList<Track>(localTracks.size + remoteTracks.size + ytTracks.size + favOnline.size)
+                all.addAll(localTracks)
+                all.addAll(remoteTracks)
+                all.addAll(ytTracks)
+                all.addAll(favOnline)
+                all
+            }.collect { combinedTracks ->
                 playbackMutex.withLock {
                     if (queueEngine.currentSnapshot().activeQueue.isEmpty()) return@withLock
-                    if (localTracks.isEmpty() && remoteTracks.isEmpty() && !libraryRepository.hasAudioPermission()) {
+                    if (combinedTracks.isEmpty() && !libraryRepository.hasAudioPermission()) {
                         return@withLock
                     }
 
-                    val byId = LinkedHashMap<String, Track>(localTracks.size + remoteTracks.size)
-                    localTracks.forEach { byId[it.id] = it }
-                    remoteTracks.forEach { byId[it.id] = it }
+                    val byId = LinkedHashMap<String, Track>(combinedTracks.size)
+                    combinedTracks.forEach { byId[it.id] = it }
                     val result = queueEngine.reconcileWithLibrary(byId)
                     val updated = result.snapshot
 
@@ -838,6 +867,7 @@ class PlaybackManager(
                             isPlaying = isPlaying,
                             positionMs = mc.currentPosition.coerceAtLeast(0L),
                             durationMs = resolveDuration(mc, state.currentTrack),
+                            playbackError = if (isPlaying) null else state.playbackError,
                         )
                     }
                     if (isPlaying) {
@@ -854,6 +884,11 @@ class PlaybackManager(
                         state.copy(
                             isBuffering = playbackState == Player.STATE_BUFFERING,
                             durationMs = resolveDuration(mc, state.currentTrack),
+                            playbackError = if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
+                                null
+                            } else {
+                                state.playbackError
+                            },
                         )
                     }
                     if (playbackState == Player.STATE_ENDED) {
@@ -864,6 +899,26 @@ class PlaybackManager(
                         }
                         flushListenTimeAsync(clearAnchor = true)
                         persistSessionNow(positionMs = 0L)
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val activeTrack = queueEngine.currentSnapshot().currentEntry?.track
+                    if (activeTrack?.isYouTubeMusic == true) {
+                        val videoId = activeTrack.uri
+                            .substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
+                            .ifBlank { activeTrack.id.removePrefix("ytm:") }
+                        if (videoId.isNotBlank()) {
+                            ytMusicRepository.evictStreamCache(videoId)
+                        }
+                    }
+                    stopTickers()
+                    _playbackState.update { state ->
+                        state.copy(
+                            isPlaying = false,
+                            isBuffering = false,
+                            playbackError = formatPlaybackError(error, activeTrack),
+                        )
                     }
                 }
 
@@ -1062,6 +1117,7 @@ class PlaybackManager(
                 isWaveformLoading = if (sameTrack) previous.isWaveformLoading else currentTrack != null,
                 lyricsLines = if (sameTrack) previous.lyricsLines else emptyList(),
                 dynamicAccentArgb = if (sameTrack) previous.dynamicAccentArgb else null,
+                playbackError = if (sameTrack) previous.playbackError else null,
             )
         }
     }
@@ -1180,11 +1236,16 @@ class PlaybackManager(
         if (track.uri.startsWith("astral://", ignoreCase = true)) {
             if (playerFormat != null) {
                 val base = track.audioSpec ?: AudioSpec(codec = "STREAM")
+                val resolvedCodec = AudioFileFilter.inferCodecLabel(
+                    fileNameOrPath = "",
+                    mimeType = playerFormat.sampleMimeType ?: track.mimeType,
+                ).takeIf { it != "AUDIO" && it.isNotBlank() } ?: base.codec
                 val sampleRate = playerFormat.sampleRate.takeIf { it > 0 } ?: base.sampleRateHz
                 val channels = playerFormat.channelCount.takeIf { it > 0 } ?: base.channelCount
                 val rawRate = if (playerFormat.averageBitrate > 0) playerFormat.averageBitrate else playerFormat.bitrate
                 val bitrate = (rawRate / 1000).takeIf { it > 0 } ?: base.bitrateKbps
                 val merged = base.copy(
+                    codec = resolvedCodec,
                     sampleRateHz = sampleRate,
                     channelCount = channels,
                     bitrateKbps = bitrate,
@@ -1257,6 +1318,20 @@ class PlaybackManager(
             playerDur
         } else {
             currentTrack?.durationMs ?: 0L
+        }
+    }
+
+    private fun formatPlaybackError(error: PlaybackException, track: Track?): String {
+        val causeMessage = error.cause?.message?.takeIf { it.isNotBlank() }
+        if (causeMessage != null && causeMessage.contains("YouTube Music", ignoreCase = true)) {
+            return causeMessage
+        }
+        return when {
+            track?.isYouTubeMusic == true ->
+                causeMessage ?: "Gagal memutar stream YouTube Music (${error.errorCodeName}). Ketuk Putar untuk mencoba lagi."
+            track?.isOnline == true ->
+                causeMessage ?: "Gagal memutar stream server pribadi (${error.errorCodeName})."
+            else -> "Gagal memutar file audio (${error.errorCodeName})."
         }
     }
 

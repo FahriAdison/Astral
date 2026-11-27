@@ -53,7 +53,9 @@ import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
+import com.fahriadison.astral.core.model.OnlineBrowseSource
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.folders.FoldersScreen
 import com.fahriadison.astral.feature.home.HomeScreen
@@ -61,8 +63,11 @@ import com.fahriadison.astral.feature.library.AlbumDetailScreen
 import com.fahriadison.astral.feature.library.ArtistDetailScreen
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
+import com.fahriadison.astral.feature.library.AstralYtActions
 import com.fahriadison.astral.feature.library.LibraryScreen
 import com.fahriadison.astral.feature.library.LocalAstralEditTags
+import com.fahriadison.astral.feature.library.LocalAstralYtActions
+import com.fahriadison.astral.feature.library.YtBrowseDetailScreen
 import com.fahriadison.astral.feature.player.EqualizerSheet
 import com.fahriadison.astral.feature.player.MiniPlayerBar
 import com.fahriadison.astral.feature.player.NowPlayingSheet
@@ -80,9 +85,11 @@ object AstralRoutes {
     const val SETTINGS = "settings"
     const val ALBUM_DETAIL = "album_detail/{albumId}"
     const val ARTIST_DETAIL = "artist_detail/{artistName}"
+    const val YT_BROWSE = "yt_browse/{browseId}"
 
     fun albumDetail(albumId: String): String = "album_detail/${encodeArg(albumId)}"
     fun artistDetail(artistName: String): String = "artist_detail/${encodeArg(artistName)}"
+    fun ytBrowse(browseId: String): String = "yt_browse/${encodeArg(browseId)}"
 
     private fun encodeArg(raw: String): String {
         return Base64.encodeToString(
@@ -192,11 +199,18 @@ fun AstralAppShell(
     val hazeState = remember { HazeState() }
     val layoutDirection = LocalLayoutDirection.current
 
+    fun openYtBrowse(browseId: String) {
+        if (browseId.isNotBlank()) {
+            navController.navigate(AstralRoutes.ytBrowse(browseId))
+        }
+    }
+
     val activeTrackId = playbackState.currentTrack?.id
     val isSettingsRoute = currentRoute == AstralRoutes.SETTINGS
     val selectedNavRoute = when {
         currentRoute?.startsWith("album_detail/") == true -> AstralRoutes.LIBRARY
         currentRoute?.startsWith("artist_detail/") == true -> AstralRoutes.LIBRARY
+        currentRoute?.startsWith("yt_browse/") == true -> AstralRoutes.LIBRARY
         else -> currentRoute
     }
 
@@ -274,6 +288,20 @@ fun AstralAppShell(
         CompositionLocalProvider(
             LocalAstralBottomBarPadding provides bottomOverlayPadding,
             LocalAstralEditTags provides { track -> viewModel.openTagEditor(track) },
+            LocalAstralYtActions provides AstralYtActions(
+                onOpenBrowse = ::openYtBrowse,
+                onStartRadio = { track ->
+                    val videoId = track.uri.substringAfter(
+                        "astral://ytmusic/track/",
+                        missingDelimiterValue = "",
+                    ).takeIf { it.isNotBlank() }
+                    viewModel.startYtRadio(
+                        videoId = videoId,
+                        sourceLabel = "RADIO ${track.title.uppercase()}",
+                        fallbackTrack = track,
+                    )
+                },
+            ),
         ) {
             Box(
                 modifier = Modifier
@@ -308,6 +336,11 @@ fun AstralAppShell(
                     },
                     onOpenAlbum = ::openAlbumDetail,
                     totalListenedMinutes = totalListenedMinutes,
+                    onOpenYouTubeMusic = {
+                        viewModel.selectLibrarySourceMode(LibrarySourceMode.ONLINE)
+                        viewModel.selectOnlineBrowseSource(OnlineBrowseSource.YOUTUBE_MUSIC)
+                        navigateToTab(AstralRoutes.LIBRARY)
+                    },
                 )
             }
             composable(AstralRoutes.LIBRARY) {
@@ -322,6 +355,7 @@ fun AstralAppShell(
                     activeTrackId = activeTrackId,
                     openFavoritesSignal = openFavoritesSignal,
                     onFavoritesSignalConsumed = { openFavoritesSignal = 0 },
+                    onOpenYtBrowse = ::openYtBrowse,
                 )
             }
             composable(AstralRoutes.FOLDERS) {
@@ -343,6 +377,7 @@ fun AstralAppShell(
                     onOpenAppSettings = onOpenAppSettings,
                     onOpenAlbum = ::openAlbumDetail,
                     onOpenArtist = ::openArtistDetail,
+                    onOpenYtBrowse = ::openYtBrowse,
                 )
             }
             composable(AstralRoutes.SETTINGS) {
@@ -390,6 +425,21 @@ fun AstralAppShell(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onOpenAlbum = ::openAlbumDetail,
+                )
+            }
+            composable(
+                route = AstralRoutes.YT_BROWSE,
+                arguments = listOf(navArgument("browseId") { type = NavType.StringType }),
+            ) { entry ->
+                val rawId = entry.arguments?.getString("browseId").orEmpty()
+                val browseId = AstralRoutes.decodeArg(rawId)
+                YtBrowseDetailScreen(
+                    browseId = browseId,
+                    uiState = uiState,
+                    playbackState = playbackState,
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    onOpenBrowse = ::openYtBrowse,
                 )
             }
         }

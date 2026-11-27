@@ -94,6 +94,7 @@ class LibraryRepository(
     }
 
     suspend fun toggleFavorite(track: Track) {
+        if (track.isOnline) return
         trackDao.setFavorite(track.id, !track.isFavorite)
     }
 
@@ -119,6 +120,7 @@ class LibraryRepository(
     }
 
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: String) {
+        if (trackDao.getTrackById(trackId) == null) return
         database.withTransaction {
             val nextPosition = playlistDao.getMaxPosition(playlistId) + 1
             playlistDao.addTrackToPlaylist(
@@ -198,6 +200,7 @@ class LibraryRepository(
     }
 
     suspend fun recordPlay(trackId: String) {
+        if (trackDao.getTrackById(trackId) == null) return
         database.withTransaction {
             val now = System.currentTimeMillis()
             val existing = historyDao.getHistoryEntry(trackId)

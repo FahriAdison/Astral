@@ -612,6 +612,18 @@ fun NowPlayingSheet(
                                 }
                             }
 
+                            if (!playbackState.playbackError.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                                Text(
+                                    text = playbackState.playbackError,
+                                    style = AstralTypography.SubtitleMeta.copy(color = AstralColors.Error),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
                             Spacer(modifier = Modifier.height(AstralSpacing.Md))
 
                             HairlineWaveform(
@@ -730,6 +742,7 @@ fun NowPlayingSheet(
                                         contentDescription = if (playbackState.isShuffled) "Matikan shuffle" else "Aktifkan shuffle",
                                         active = playbackState.isShuffled,
                                         onClick = onToggleShuffle,
+                                        modifier = Modifier.weight(1f),
                                     )
                                     UtilityToggleButton(
                                         icon = if (playbackState.repeatMode == RepeatMode.ONE) {
@@ -740,30 +753,35 @@ fun NowPlayingSheet(
                                         contentDescription = playbackState.repeatMode.label,
                                         active = playbackState.repeatMode != RepeatMode.OFF,
                                         onClick = onCycleRepeat,
+                                        modifier = Modifier.weight(1f),
                                     )
                                     UtilityToggleButton(
                                         icon = Icons.Rounded.Lyrics,
                                         contentDescription = "Buka lirik layar penuh",
                                         active = lyricsResult.lines.isNotEmpty(),
                                         onClick = { showFullLyrics = true },
+                                        modifier = Modifier.weight(1f),
                                     )
                                     UtilityToggleButton(
                                         icon = Icons.Rounded.GraphicEq,
                                         contentDescription = "Equalizer 10-band",
                                         active = eqEnabled,
                                         onClick = onOpenEqualizer,
+                                        modifier = Modifier.weight(1f),
                                     )
                                     UtilityToggleButton(
                                         icon = Icons.Rounded.Bedtime,
                                         contentDescription = "Sleep Timer",
                                         active = sleepTimerState.isActive,
                                         onClick = onOpenSleepTimer,
+                                        modifier = Modifier.weight(1f),
                                     )
                                     UtilityToggleButton(
                                         icon = Icons.Rounded.Info,
                                         contentDescription = "Detail teknis audio dan Edit Tags",
                                         active = false,
                                         onClick = { showAudioInfo = true },
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                             }
@@ -773,7 +791,7 @@ fun NowPlayingSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
                                     tier = AstralGlassTier.SheetHeader,
-                                    contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = AstralSpacing.Xs),
+                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = AstralSpacing.Xs),
                                 ) {
                                     utilityContent()
                                 }
@@ -790,6 +808,7 @@ fun NowPlayingSheet(
                                 }
                                 Surface(
                                     modifier = Modifier
+                                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
                                         .clip(RoundedCornerShape(AstralShapeTokens.ChipPillCorner))
                                         .clickable(role = Role.Button, onClick = onOpenSleepTimer),
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
@@ -800,7 +819,7 @@ fun NowPlayingSheet(
                                     ),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
@@ -977,7 +996,11 @@ private fun FullScreenLyricsPane(
                         style = AstralTypography.TrackTitleLarge,
                     )
                     Text(
-                        text = "Letakkan file .lrc dengan nama sama di folder ${track.folderPath} atau sisipkan lirik pada tag file audio.",
+                        text = if (track.isOnline) {
+                            "Lirik untuk lagu streaming ini belum ditemukan di database daring."
+                        } else {
+                            "Letakkan file .lrc dengan nama sama di folder ${track.folderPath} atau sisipkan lirik pada tag file audio."
+                        },
                         style = AstralTypography.SubtitleMeta,
                         textAlign = TextAlign.Center,
                     )
@@ -1064,6 +1087,7 @@ private fun FullScreenLyricsPane(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = AstralSpacing.Sm)
+                            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
                             .clip(RoundedCornerShape(AstralShapeTokens.ChipPillCorner))
                             .clickable(role = Role.Button) { isUserScrolling = false },
                         color = AstralColors.Surface1,
@@ -1071,7 +1095,7 @@ private fun FullScreenLyricsPane(
                         border = BorderStroke(AstralShapeTokens.HairlineStroke, accent.copy(alpha = 0.5f)),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -1167,6 +1191,7 @@ private fun UtilityToggleButton(
     contentDescription: String,
     active: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
@@ -1189,9 +1214,9 @@ private fun UtilityToggleButton(
         else -> null
     }
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .defaultMinSize(
-                minWidth = AstralSpacing.MinTouchTarget,
+                minWidth = 44.dp,
                 minHeight = AstralSpacing.MinTouchTarget,
             )
             .graphicsLayer {

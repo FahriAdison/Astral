@@ -497,12 +497,16 @@ private fun PlaylistNameDialog(
             TextButton(
                 onClick = { onConfirm(name) },
                 enabled = name.isNotBlank(),
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
             ) {
                 Text(confirmLabel)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+            ) {
                 Text("Batal")
             }
         },

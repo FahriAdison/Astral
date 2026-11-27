@@ -15,11 +15,13 @@ import com.fahriadison.astral.core.database.OnlineCacheDatabase
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.source.FolderIndexer
+import com.fahriadison.astral.core.source.InnerTubeClient
 import com.fahriadison.astral.core.source.LibraryRepository
 import com.fahriadison.astral.core.source.LocalMediaScanner
 import com.fahriadison.astral.core.source.LocalMusicSource
 import com.fahriadison.astral.core.source.MusicSource
 import com.fahriadison.astral.core.source.OnlineSourceRepository
+import com.fahriadison.astral.core.source.YtMusicRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class AppContainer(context: Context) {
@@ -42,6 +44,19 @@ class AppContainer(context: Context) {
         OnlineSourceRepository(
             preferencesRepository = preferencesRepository,
             onlineTrackDao = onlineCacheDatabase.onlineTrackDao(),
+        )
+    }
+
+    val innerTubeClient: InnerTubeClient by lazy {
+        InnerTubeClient()
+    }
+
+    val ytMusicRepository: YtMusicRepository by lazy {
+        YtMusicRepository(
+            context = appContext,
+            preferencesRepository = preferencesRepository,
+            onlineTrackDao = onlineCacheDatabase.onlineTrackDao(),
+            innerTube = innerTubeClient,
         )
     }
 
@@ -82,7 +97,10 @@ class AppContainer(context: Context) {
     }
 
     val artworkAccentExtractor: ArtworkAccentExtractor by lazy {
-        ArtworkAccentExtractor(appContext)
+        ArtworkAccentExtractor(
+            context = appContext,
+            onlineSourceRepository = onlineSourceRepository,
+        )
     }
 
     val lrcLibClient: LrcLibClient by lazy {
@@ -115,6 +133,7 @@ class AppContainer(context: Context) {
             context = appContext,
             libraryRepository = libraryRepository,
             onlineSourceRepository = onlineSourceRepository,
+            ytMusicRepository = ytMusicRepository,
             preferencesRepository = preferencesRepository,
             audioSpecExtractor = audioSpecExtractor,
             waveformExtractor = waveformExtractor,

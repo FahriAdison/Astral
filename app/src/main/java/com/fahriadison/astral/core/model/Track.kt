@@ -3,6 +3,11 @@ package com.fahriadison.astral.core.model
 import androidx.compose.runtime.Immutable
 import java.util.Locale
 
+enum class TrackSource {
+    LOCAL,
+    ONLINE,
+}
+
 @Immutable
 data class AudioSpec(
     val codec: String,
@@ -54,7 +59,16 @@ data class Track(
     val artworkUri: String? = null,
     val isFavorite: Boolean = false,
     val audioSpec: AudioSpec? = null,
+    val source: TrackSource = TrackSource.LOCAL,
+    val artistBrowseId: String? = null,
+    val albumBrowseId: String? = null,
 ) {
+    val isOnline: Boolean
+        get() = source == TrackSource.ONLINE || uri.startsWith("astral://", ignoreCase = true)
+
+    val isYouTubeMusic: Boolean
+        get() = sourceId == "online:ytmusic" || uri.startsWith("astral://ytmusic/", ignoreCase = true)
+
     fun formattedDuration(): String {
         val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
         val hours = totalSeconds / 3600L

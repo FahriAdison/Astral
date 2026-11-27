@@ -174,6 +174,8 @@ fun AstralPermissionState(
     onGrantPermission: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
 ) {
     AstralEmptyState(
         title = "Akses audio diperlukan",
@@ -186,5 +188,7 @@ fun AstralPermissionState(
         onAction = if (permanentlyDenied) onOpenSettings else onGrantPermission,
         icon = Icons.Rounded.FolderOpen,
         modifier = modifier,
+        secondaryActionLabel = secondaryActionLabel,
+        onSecondaryAction = onSecondaryAction,
     )
 }

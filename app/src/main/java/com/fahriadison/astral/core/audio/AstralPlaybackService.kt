@@ -10,6 +10,7 @@ import androidx.media3.common.C
 import androidx.media3.common.FlagSet
 import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
@@ -38,6 +39,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
@@ -55,11 +59,44 @@ class AstralPlaybackService : MediaSessionService() {
     private lateinit var equalizerController: AstralEqualizerController
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
+    private var prewarmedVideoId: String? = null
+
     private val audioSessionListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                 equalizerController.attachToAudioSession(audioSessionId)
             }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            prewarmNextYtTrack()
+        }
+
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            prewarmNextYtTrack()
+        }
+    }
+
+    private fun prewarmNextYtTrack() {
+        val player = exoPlayer ?: return
+        val nextIdx = player.nextMediaItemIndex
+        if (nextIdx == C.INDEX_UNSET || nextIdx == player.currentMediaItemIndex) return
+        val nextUri = player.getMediaItemAt(nextIdx).localConfiguration?.uri ?: return
+        if (!nextUri.scheme.equals("astral", ignoreCase = true) ||
+            !nextUri.host.equals("ytmusic", ignoreCase = true)
+        ) {
+            return
+        }
+        val nextVideoId = nextUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: return
+        if (nextVideoId == prewarmedVideoId) return
+        val repo = (application as? AstralApp)?.container?.ytMusicRepository ?: return
+        if (repo.peekCachedStream(nextVideoId) != null) {
+            prewarmedVideoId = nextVideoId
+            return
+        }
+        prewarmedVideoId = nextVideoId
+        serviceScope.launch(Dispatchers.IO) {
+            repo.resolvePlayableStream(nextVideoId)
         }
     }
 
@@ -79,6 +116,8 @@ class AstralPlaybackService : MediaSessionService() {
     private var bitPerfectSink: BitPerfectRoutingSink? = null
     @Volatile
     private var usbBitPerfectPreferred: Boolean = false
+    @Volatile
+    private var ytMusicEnabledPreferred: Boolean = true
 
     override fun onCreate() {
         super.onCreate()
@@ -94,6 +133,32 @@ class AstralPlaybackService : MediaSessionService() {
                 .collect { enabled ->
                     usbBitPerfectPreferred = enabled
                     bitPerfectSink?.usbBitPerfectEnabled = enabled
+                }
+        }
+
+        serviceScope.launch {
+            container.preferencesRepository.preferences
+                .map { it.gaplessPlayback }
+                .distinctUntilChanged()
+                .collect { gapless ->
+                    exoPlayer?.setPauseAtEndOfMediaItems(!gapless)
+                }
+        }
+
+        var firstQualityEmission = true
+        serviceScope.launch {
+            container.preferencesRepository.preferences
+                .map { Triple(it.ytMusicEnabled, it.ytAudioQualityWifi, it.ytAudioQualityCellular) }
+                .distinctUntilChanged()
+                .collect { (ytEnabled, wifi, cellular) ->
+                    ytMusicEnabledPreferred = ytEnabled
+                    container.ytMusicRepository.updateEnabled(ytEnabled)
+                    container.ytMusicRepository.updateQualitySettings(wifi, cellular)
+                    if (firstQualityEmission) {
+                        firstQualityEmission = false
+                    } else {
+                        container.ytMusicRepository.clearStreamCache()
+                    }
                 }
         }
 
@@ -117,10 +182,30 @@ class AstralPlaybackService : MediaSessionService() {
                 override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
                     val uri = dataSpec.uri
                     if (uri.scheme.equals("astral", ignoreCase = true) &&
+                        uri.host.equals("ytmusic", ignoreCase = true)
+                    ) {
+                        if (!ytMusicEnabledPreferred) {
+                            throw IOException("YouTube Music sedang dinonaktifkan")
+                        }
+                        val videoId = uri.lastPathSegment?.takeIf { it.isNotBlank() }
+                            ?: throw IOException("ID audio YouTube Music tidak valid")
+                        val resolved = container.ytMusicRepository.peekCachedStream(videoId)
+                            ?: runBlocking(Dispatchers.IO) {
+                                withTimeoutOrNull(YT_RESOLVE_TIMEOUT_MS) {
+                                    container.ytMusicRepository.resolvePlayableStream(videoId)
+                                }
+                            }
+                            ?: throw IOException("Stream audio YouTube Music tidak tersedia atau waktu habis")
+                        return dataSpec.buildUpon()
+                            .setUri(Uri.parse(resolved.url))
+                            .setHttpRequestHeaders(resolved.headers)
+                            .build()
+                    }
+                    if (uri.scheme.equals("astral", ignoreCase = true) &&
                         uri.host.equals("remote", ignoreCase = true)
                     ) {
                         val resolved = container.onlineSourceRepository.resolveStreamSpec(uri)
-                            ?: return dataSpec
+                            ?: throw IOException("Stream server pribadi tidak tersedia")
                         return dataSpec.buildUpon()
                             .setUri(Uri.parse(resolved.url))
                             .setHttpRequestHeaders(resolved.headers)
@@ -252,6 +337,12 @@ class AstralPlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
             .setCallback(callback)
+            .setBitmapLoader(
+                AstralMediaSessionBitmapLoader(
+                    context = applicationContext,
+                    onlineSourceRepository = container.onlineSourceRepository,
+                ),
+            )
             .build()
     }
 
@@ -292,5 +383,6 @@ class AstralPlaybackService : MediaSessionService() {
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "astral_playback"
         private const val BACK_RESTART_THRESHOLD_MS = 10_000L
+        private const val YT_RESOLVE_TIMEOUT_MS = 2_500L
     }
 }

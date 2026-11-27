@@ -264,14 +264,18 @@ fun EqualizerSheet(
                         ),
                     )
                 }
+                var pendingPreampDb by remember(eqConfig.preampDb) {
+                    mutableFloatStateOf(eqConfig.preampDb)
+                }
                 Slider(
-                    value = eqConfig.preampDb,
+                    value = pendingPreampDb,
                     onValueChange = { raw ->
                         val snapped = snapDb(raw, step = 0.5f)
+                        pendingPreampDb = snapped
                         onPreviewPreamp(snapped)
                     },
                     onValueChangeFinished = {
-                        onCommitPreamp(eqConfig.preampDb)
+                        onCommitPreamp(pendingPreampDb)
                     },
                     valueRange = EqConstants.MIN_PREAMP_DB..EqConstants.MAX_PREAMP_DB,
                     enabled = eqConfig.enabled,

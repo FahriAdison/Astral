@@ -5,6 +5,7 @@ import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.OnlineServerConfig
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.model.StreamAudioQuality
 
 @Immutable
 data class UserPreferences(
@@ -31,5 +32,8 @@ data class UserPreferences(
     val totalListenedMs: Long = 0L,
     val usbDacBitPerfectEnabled: Boolean = false,
     val onlineLyricsEnabled: Boolean = true,
+    val ytMusicEnabled: Boolean = true,
+    val ytAudioQualityWifi: StreamAudioQuality = StreamAudioQuality.HIGH,
+    val ytAudioQualityCellular: StreamAudioQuality = StreamAudioQuality.MEDIUM,
     val onlineServers: List<OnlineServerConfig> = emptyList(),
 )

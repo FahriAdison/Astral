@@ -276,7 +276,11 @@ class QueueOrderEngine(
         for (entry in state.activeQueue) {
             val fresh = tracksById[entry.track.id]
             if (fresh == null) {
-                mutated = true
+                if (entry.track.isYouTubeMusic) {
+                    updatedActive.add(entry)
+                } else {
+                    mutated = true
+                }
             } else if (fresh != entry.track) {
                 mutated = true
                 updatedActive.add(entry.copy(track = fresh))
@@ -289,7 +293,11 @@ class QueueOrderEngine(
         for (entry in state.originalOrder) {
             val fresh = tracksById[entry.track.id]
             if (fresh == null) {
-                mutated = true
+                if (entry.track.isYouTubeMusic) {
+                    updatedOriginal.add(entry)
+                } else {
+                    mutated = true
+                }
             } else if (fresh != entry.track) {
                 mutated = true
                 updatedOriginal.add(entry.copy(track = fresh))

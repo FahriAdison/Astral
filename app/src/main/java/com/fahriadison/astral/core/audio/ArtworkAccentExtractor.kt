@@ -1,11 +1,9 @@
 package com.fahriadison.astral.core.audio
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.LruCache
 import androidx.palette.graphics.Palette
+import com.fahriadison.astral.core.source.OnlineSourceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -16,6 +14,7 @@ import kotlin.math.abs
  */
 class ArtworkAccentExtractor(
     private val context: Context,
+    private val onlineSourceRepository: OnlineSourceRepository? = null,
 ) {
     private val cache = LruCache<String, Int>(64)
 
@@ -26,7 +25,14 @@ class ArtworkAccentExtractor(
             return@withContext cached.takeUnless { it == NO_ACCENT_SENTINEL }
         }
 
-        val bitmap = decodeDownsampledBitmap(artworkUri) ?: return@withContext null
+        val bitmap = AstralRemoteArtFetcher.decodeSampledBitmap(
+            context = context,
+            onlineSourceRepository = onlineSourceRepository,
+            artworkUri = artworkUri,
+            targetPx = TARGET_SAMPLE_PX,
+            maxRemoteBytes = MAX_REMOTE_ACCENT_BYTES,
+        ) ?: return@withContext null
+
         return@withContext try {
             val palette = Palette.from(bitmap).maximumColorCount(16).generate()
             val candidateRgb = palette.vibrantSwatch?.rgb
@@ -45,35 +51,9 @@ class ArtworkAccentExtractor(
         }
     }
 
-    private fun decodeDownsampledBitmap(artworkUri: String): Bitmap? {
-        val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
-        return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-            }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-            var sampleSize = 1
-            while (
-                (bounds.outWidth / sampleSize) > TARGET_SAMPLE_PX * 2 &&
-                (bounds.outHeight / sampleSize) > TARGET_SAMPLE_PX * 2
-            ) {
-                sampleSize *= 2
-            }
-
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, opts)
-            }
-        }.getOrNull()
-    }
-
     companion object {
         private const val TARGET_SAMPLE_PX = 128
+        private const val MAX_REMOTE_ACCENT_BYTES = 2 * 1024 * 1024
         private const val NO_ACCENT_SENTINEL = 0
         private const val MIN_CHROMATIC_SATURATION = 0.12f
 

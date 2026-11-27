@@ -2,8 +2,6 @@ package com.fahriadison.astral.core.designsystem
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.LruCache
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -21,6 +19,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
+import com.fahriadison.astral.AstralApp
+import com.fahriadison.astral.core.audio.AstralRemoteArtFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -59,7 +59,7 @@ fun ArtworkMeshBackdrop(
             value = artworkUri to cached
             return@produceState
         }
-        val built = withContext(Dispatchers.Default) {
+        val built = withContext(Dispatchers.IO) {
             buildDarkObsidianMeshBitmap(context.applicationContext, artworkUri)
         }
         if (built != null) {
@@ -96,26 +96,14 @@ fun ArtworkMeshBackdrop(
 }
 
 private fun buildDarkObsidianMeshBitmap(context: Context, artworkUri: String): ImageBitmap? {
-    val uri = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
-    val source = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-
-        var sampleSize = 1
-        while ((bounds.outWidth / sampleSize) > 96 && (bounds.outHeight / sampleSize) > 96) {
-            sampleSize *= 2
-        }
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, opts)
-        }
-    }.getOrNull() ?: return null
+    val onlineRepo = (context.applicationContext as? AstralApp)?.container?.onlineSourceRepository
+    val source = AstralRemoteArtFetcher.decodeSampledBitmap(
+        context = context,
+        onlineSourceRepository = onlineRepo,
+        artworkUri = artworkUri,
+        targetPx = 96,
+        maxRemoteBytes = 2 * 1024 * 1024,
+    ) ?: return null
 
     return try {
         val w = source.width

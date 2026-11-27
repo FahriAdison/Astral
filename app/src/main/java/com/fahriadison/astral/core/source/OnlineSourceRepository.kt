@@ -2,6 +2,7 @@ package com.fahriadison.astral.core.source
 
 import android.net.Uri
 import com.fahriadison.astral.core.database.OnlineTrackDao
+import com.fahriadison.astral.core.database.OnlineTrackEntity
 import com.fahriadison.astral.core.datastore.CredentialCipher
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.model.ConnectionHealth
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -53,6 +55,7 @@ class OnlineSourceRepository(
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    private val ytCacheMutex = Mutex()
     private val registryInitLock = Any()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -82,7 +85,112 @@ class OnlineSourceRepository(
         preferencesRepository.onlineServersFlow,
     ) { entities, servers ->
         val enabledIds = servers.filter { it.enabled }.map { it.id }.toSet()
-        entities.filter { it.serverId in enabledIds }.map { it.toDomain() }
+        entities
+            .filter { it.serverId != OnlineTrackEntity.YT_MUSIC_SERVER_ID && it.serverId in enabledIds }
+            .map { it.toDomain() }
+    }
+
+    val youtubeCachedTracks: Flow<List<Track>> = onlineTrackDao.observeAll()
+        .map { entities ->
+            entities
+                .filter { it.serverId == OnlineTrackEntity.YT_MUSIC_SERVER_ID }
+                .map { it.toDomain() }
+        }
+
+    val favoriteOnlineTracks: Flow<List<Track>> = combine(
+        onlineTrackDao.observeFavorites(),
+        preferencesRepository.preferences,
+    ) { entities, prefs ->
+        val enabledServerIds = prefs.onlineServers.filter { it.enabled }.map { it.id }.toSet()
+        entities
+            .filter { entity ->
+                if (entity.serverId == OnlineTrackEntity.YT_MUSIC_SERVER_ID) {
+                    prefs.ytMusicEnabled
+                } else {
+                    entity.serverId in enabledServerIds
+                }
+            }
+            .map { it.toDomain() }
+    }
+
+    suspend fun toggleOnlineFavorite(track: Track) = withContext(Dispatchers.IO) {
+        ytCacheMutex.withLock {
+            val videoId = if (track.isYouTubeMusic) {
+                extractYtVideoId(track)
+            } else {
+                ""
+            }
+            val entityFactory: ((Boolean) -> OnlineTrackEntity)? = if (track.isYouTubeMusic && videoId.isNotBlank()) {
+                { nextFav ->
+                    track.toYtCacheEntity(
+                        videoId = videoId,
+                        nowMs = System.currentTimeMillis(),
+                        isFavorite = nextFav,
+                    )
+                }
+            } else {
+                null
+            }
+            onlineTrackDao.toggleFavoriteAtomic(
+                trackId = track.id,
+                fallbackIsFavorite = track.isFavorite,
+                ytEntityBuilder = entityFactory,
+            )
+        }
+    }
+
+    suspend fun cacheYouTubeTracks(tracks: List<Track>) = withContext(Dispatchers.IO) {
+        val ytTracks = tracks.filter { it.isYouTubeMusic }
+        if (ytTracks.isEmpty()) return@withContext
+        ytCacheMutex.withLock {
+            val nowMs = System.currentTimeMillis()
+            val entities = ytTracks.mapNotNull { track ->
+                val videoId = extractYtVideoId(track)
+                if (videoId.isBlank()) return@mapNotNull null
+                track.toYtCacheEntity(
+                    videoId = videoId,
+                    nowMs = nowMs,
+                    isFavorite = track.isFavorite,
+                )
+            }
+            onlineTrackDao.cacheTracksPreservingFavorites(entities)
+        }
+    }
+
+    private fun extractYtVideoId(track: Track): String {
+        return track.uri.substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
+            .ifBlank { track.id.removePrefix("ytm:") }
+    }
+
+    private fun Track.toYtCacheEntity(
+        videoId: String,
+        nowMs: Long,
+        isFavorite: Boolean,
+    ): OnlineTrackEntity {
+        return OnlineTrackEntity(
+            id = id,
+            serverId = OnlineTrackEntity.YT_MUSIC_SERVER_ID,
+            serverName = "YouTube Music",
+            remoteTrackId = videoId,
+            title = title,
+            artist = artist,
+            album = album,
+            albumId = albumId,
+            durationMs = durationMs,
+            trackNumber = trackNumber,
+            sizeBytes = sizeBytes,
+            mimeType = mimeType,
+            artworkUri = artworkUri,
+            codec = audioSpec?.codec ?: "YT STREAM",
+            bitDepth = audioSpec?.bitDepth,
+            sampleRateHz = audioSpec?.sampleRateHz,
+            bitrateKbps = audioSpec?.bitrateKbps,
+            channelCount = audioSpec?.channelCount,
+            cachedAtEpochMs = nowMs,
+            isFavorite = isFavorite,
+            artistBrowseId = artistBrowseId,
+            albumBrowseId = albumBrowseId,
+        )
     }
 
     val serverUiItems: Flow<List<OnlineServerUiItem>> = combine(
@@ -139,9 +247,18 @@ class OnlineSourceRepository(
 
     suspend fun getCachedTracksByIds(ids: List<String>): List<Track> = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext emptyList()
-        val idSet = ids.toSet()
-        val map = onlineTrackDao.observeAll().first()
-            .filter { it.id in idSet }
+        val prefs = preferencesRepository.preferences.first()
+        val enabledIds = prefs.onlineServers.filter { it.enabled }.map { it.id }.toSet()
+        val map = ids.distinct()
+            .chunked(250)
+            .flatMap { chunk -> onlineTrackDao.getByIdsChunk(chunk) }
+            .filter { entity ->
+                if (entity.serverId == OnlineTrackEntity.YT_MUSIC_SERVER_ID) {
+                    prefs.ytMusicEnabled
+                } else {
+                    entity.serverId in enabledIds
+                }
+            }
             .associate { it.id to it.toDomain() }
         ids.mapNotNull { map[it] }
     }

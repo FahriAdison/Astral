@@ -65,6 +65,7 @@ import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
+import com.fahriadison.astral.feature.library.TrackSourceBadge
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,14 +120,22 @@ fun QueueSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = AstralSpacing.Sm),
+                    ) {
                         Text(
                             text = "Antrean Putar",
                             style = AstralTypography.TrackTitleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "${workingQueue.size} LAGU · ${playbackState.sourceLabel}",
                             style = AstralTypography.TechBadgeMono,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     TextButton(
@@ -357,12 +366,19 @@ fun QueueSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = "${entry.track.artist} · ${entry.track.formattedDuration()}",
-                                        style = AstralTypography.SubtitleMeta,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                                    ) {
+                                        TrackSourceBadge(track = entry.track)
+                                        Text(
+                                            text = "${entry.track.artist} · ${entry.track.formattedDuration()}",
+                                            style = AstralTypography.SubtitleMeta,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                 }
 
                                 if (isCurrent) {

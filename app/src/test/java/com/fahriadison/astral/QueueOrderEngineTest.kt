@@ -3,6 +3,7 @@ package com.fahriadison.astral
 import com.fahriadison.astral.core.audio.QueueOrderEngine
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.model.TrackSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -84,6 +85,47 @@ class QueueOrderEngineTest {
         assertEquals(RepeatMode.ALL, engine.cycleRepeatMode().repeatMode)
         assertEquals(RepeatMode.ONE, engine.cycleRepeatMode().repeatMode)
         assertEquals(RepeatMode.OFF, engine.cycleRepeatMode().repeatMode)
+    }
+
+    @Test
+    fun reconcileWithLibrary_preservesYouTubeTracksAndSyncsFavoriteState() {
+        val engine = QueueOrderEngine(random = Random(3))
+        val localKept = track("local1")
+        val localRemoved = track("local2")
+        val ytCached = Track(
+            id = "ytm:abc123",
+            sourceId = "online:ytmusic",
+            uri = "astral://ytmusic/track/abc123",
+            title = "YT Track",
+            artist = "YT Artist",
+            album = "YouTube Music",
+            albumId = "ytm:album:1",
+            durationMs = 210_000L,
+            folderPath = "YouTube Music",
+            source = TrackSource.ONLINE,
+            isFavorite = true,
+        )
+        val ytUncached = ytCached.copy(
+            id = "ytm:ephemeral",
+            uri = "astral://ytmusic/track/ephemeral",
+            isFavorite = false,
+        )
+
+        engine.setQueue(listOf(localKept, localRemoved, ytCached, ytUncached), startIndex = 0, sourceLabel = "MIX")
+
+        val reconciled = engine.reconcileWithLibrary(
+            tracksById = mapOf(
+                localKept.id to localKept,
+                ytCached.id to ytCached.copy(isFavorite = false),
+            ),
+        )
+
+        assertFalse(reconciled.removedActiveTrack)
+        assertEquals(
+            listOf("local1", "ytm:abc123", "ytm:ephemeral"),
+            reconciled.snapshot.activeQueue.map { it.track.id },
+        )
+        assertFalse(reconciled.snapshot.activeQueue[1].track.isFavorite)
     }
 
     private fun track(id: String): Track {

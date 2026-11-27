@@ -83,6 +83,7 @@ fun HomeScreen(
     onOpenAlbum: (String) -> Unit,
     modifier: Modifier = Modifier,
     totalListenedMinutes: Long = 0L,
+    onOpenYouTubeMusic: (() -> Unit)? = null,
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -144,6 +145,12 @@ fun HomeScreen(
                     permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                     onGrantPermission = onRequestPermission,
                     onOpenSettings = onOpenAppSettings,
+                    secondaryActionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                        "Jelajahi YouTube Music"
+                    } else {
+                        null
+                    },
+                    onSecondaryAction = onOpenYouTubeMusic,
                 )
             }
             uiState.isScanning && uiState.allTracks.isEmpty() -> {
@@ -162,12 +169,32 @@ fun HomeScreen(
             }
             uiState.allTracks.isEmpty() -> {
                 AstralEmptyState(
-                    title = "Pustaka masih kosong",
+                    title = "Pustaka lokal masih kosong",
                     reason = "Belum ditemukan file audio berdurasi >= ${uiState.preferences.minDurationSeconds} detik.",
-                    actionLabel = "Pindai Ulang",
-                    onAction = { viewModel.rescanLibrary() },
-                    secondaryActionLabel = "Buka Pengaturan",
-                    onSecondaryAction = onOpenSettingsScreen,
+                    actionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                        "Jelajahi YouTube Music"
+                    } else {
+                        "Pindai Ulang"
+                    },
+                    onAction = {
+                        if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                            onOpenYouTubeMusic()
+                        } else {
+                            viewModel.rescanLibrary()
+                        }
+                    },
+                    secondaryActionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                        "Pindai Ulang Lokal"
+                    } else {
+                        "Buka Pengaturan"
+                    },
+                    onSecondaryAction = {
+                        if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                            viewModel.rescanLibrary()
+                        } else {
+                            onOpenSettingsScreen()
+                        }
+                    },
                     icon = Icons.Rounded.LibraryMusic,
                 )
             }
@@ -330,17 +357,40 @@ fun HomeScreen(
         }
     }
 
-    val selectedTrack = remember(selectedTrackId, uiState.allTracks) {
-        selectedTrackId?.let { id -> uiState.allTracks.find { it.id == id } }
+    val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
+    val selectedTrack = remember(
+        selectedTrackId,
+        uiState.allTracks,
+        uiState.favoriteTracks,
+        uiState.recentlyPlayed,
+        uiState.allOnlineTracks,
+        favoriteIds,
+    ) {
+        selectedTrackId?.let { id ->
+            val found = uiState.allTracks.find { it.id == id }
+                ?: uiState.favoriteTracks.find { it.id == id }
+                ?: uiState.recentlyPlayed.find { it.id == id }
+                ?: uiState.allOnlineTracks.find { it.id == id }
+            found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
+        }
     }
     if (selectedTrack != null) {
-        val selectedIndex = uiState.allTracks.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
+        val list = if (selectedTrack.isYouTubeMusic || selectedTrack.isOnline) {
+            uiState.favoriteTracks.filter { it.isOnline }.ifEmpty { listOf(selectedTrack) }
+        } else {
+            uiState.allTracks.ifEmpty { listOf(selectedTrack) }
+        }
+        val selectedIndex = list.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
             track = selectedTrack,
-            playlists = uiState.playlists,
+            playlists = if (selectedTrack.isOnline) emptyList() else uiState.playlists,
             onDismiss = { selectedTrackId = null },
             onPlayNow = {
-                viewModel.playTracks(uiState.allTracks, selectedIndex, "LIBRARY")
+                viewModel.playTracks(
+                    list,
+                    selectedIndex,
+                    if (selectedTrack.isOnline) "ONLINE" else "LIBRARY",
+                )
             },
             onPlayNext = { viewModel.playNext(listOf(selectedTrack)) },
             onAddToQueue = { viewModel.addToQueue(listOf(selectedTrack)) },

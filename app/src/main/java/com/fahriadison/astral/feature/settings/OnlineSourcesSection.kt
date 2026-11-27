@@ -319,11 +319,13 @@ fun OnlineServerEditorDialog(
                     label = { Text("URL Server") },
                     placeholder = {
                         Text(
-                            if (selectedType == OnlineServerType.SUBSONIC) {
+                            text = if (selectedType == OnlineServerType.SUBSONIC) {
                                 "https://navidrome.example.com"
                             } else {
-                                "http://192.168.1.20:8096"
+                                "https://jellyfin.example.com atau http://nas.local:8096"
                             },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                     singleLine = true,
@@ -444,6 +446,7 @@ fun OnlineServerEditorDialog(
                             }
                     }
                 },
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
             ) {
                 Text("Simpan")
             }
@@ -452,6 +455,7 @@ fun OnlineServerEditorDialog(
             TextButton(
                 enabled = !isBusy,
                 onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
             ) {
                 Text("Batal")
             }

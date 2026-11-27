@@ -38,6 +38,7 @@ data class PlaybackState(
     val isWaveformLoading: Boolean = false,
     val lyricsLines: List<LyricLine> = emptyList(),
     val dynamicAccentArgb: Int? = null,
+    val playbackError: String? = null,
 ) {
     val currentEntry: QueueEntry?
         get() = queue.getOrNull(currentIndex)
@@ -61,7 +62,8 @@ data class PlaybackState(
             waveformAmplitudes.contentEquals(other.waveformAmplitudes) &&
             isWaveformLoading == other.isWaveformLoading &&
             lyricsLines == other.lyricsLines &&
-            dynamicAccentArgb == other.dynamicAccentArgb
+            dynamicAccentArgb == other.dynamicAccentArgb &&
+            playbackError == other.playbackError
     }
 
     override fun hashCode(): Int {
@@ -79,6 +81,7 @@ data class PlaybackState(
         result = 31 * result + isWaveformLoading.hashCode()
         result = 31 * result + lyricsLines.hashCode()
         result = 31 * result + (dynamicAccentArgb ?: 0)
+        result = 31 * result + (playbackError?.hashCode() ?: 0)
         return result
     }
 }

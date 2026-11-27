@@ -24,13 +24,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,7 +70,58 @@ import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.Track
 import java.util.Locale
 
+@Immutable
+data class AstralYtActions(
+    val onOpenBrowse: (String) -> Unit,
+    val onStartRadio: (Track) -> Unit,
+)
+
 val LocalAstralEditTags = staticCompositionLocalOf<((Track) -> Unit)?> { null }
+val LocalAstralYtActions = staticCompositionLocalOf<AstralYtActions?> { null }
+
+@Composable
+fun TrackSourceBadge(
+    track: Track,
+    modifier: Modifier = Modifier,
+) {
+    val label: String
+    val containerColor: Color
+    val borderColor: Color
+    val contentColor: Color
+    when {
+        track.isYouTubeMusic -> {
+            label = "YT"
+            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            contentColor = MaterialTheme.colorScheme.primary
+        }
+        track.isOnline -> {
+            label = "SRV"
+            containerColor = AstralColors.Surface2
+            borderColor = AstralColors.BorderSubtle
+            contentColor = AstralColors.TextSecondary
+        }
+        else -> {
+            label = "LOCAL"
+            containerColor = AstralColors.Surface2.copy(alpha = 0.7f)
+            borderColor = AstralColors.BorderSubtle
+            contentColor = AstralColors.TextSecondary
+        }
+    }
+    Surface(
+        modifier = modifier,
+        color = containerColor,
+        shape = RoundedCornerShape(AstralShapeTokens.BadgeCorner),
+        border = BorderStroke(AstralShapeTokens.HairlineStroke, borderColor),
+    ) {
+        Text(
+            text = label,
+            style = AstralTypography.TechBadgeMono.copy(color = contentColor),
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+        )
+    }
+}
 
 @Composable
 fun TrackRow(
@@ -111,12 +166,19 @@ fun TrackRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "${track.artist} · ${track.album}",
-                    style = AstralTypography.SubtitleMeta,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                ) {
+                    TrackSourceBadge(track = track)
+                    Text(
+                        text = "${track.artist} · ${track.album}",
+                        style = AstralTypography.SubtitleMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 if (showTelemetryPill) {
                     Spacer(modifier = Modifier.height(2.dp))
                     AudioTelemetryPill(audioSpec = track.audioSpec)
@@ -250,12 +312,20 @@ fun TrackDetailSheet(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "${track.artist} · ${track.album}",
-                        style = AstralTypography.SubtitleMeta,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                    ) {
+                        TrackSourceBadge(track = track)
+                        Text(
+                            text = "${track.artist} · ${track.album}",
+                            style = AstralTypography.SubtitleMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
@@ -334,78 +404,118 @@ fun TrackDetailSheet(
                 )
             }
 
-            AstralSecondaryButton(
-                text = "Playlist Baru",
-                icon = Icons.Rounded.Add,
-                onClick = { showCreatePlaylist = !showCreatePlaylist },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            if (showCreatePlaylist) {
-                Row(
+            val ytActions = LocalAstralYtActions.current
+            if (track.isYouTubeMusic && ytActions != null) {
+                AstralSecondaryButton(
+                    text = "Putar Radio Serupa",
+                    icon = Icons.Rounded.Radio,
+                    onClick = {
+                        onDismiss()
+                        ytActions.onStartRadio(track)
+                    },
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
-                ) {
-                    OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        label = { Text("Nama playlist") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    AstralPrimaryButton(
-                        text = "Simpan",
-                        enabled = newPlaylistName.isNotBlank(),
+                )
+                track.artistBrowseId?.takeIf { it.isNotBlank() }?.let { artistId ->
+                    AstralSecondaryButton(
+                        text = "Halaman Artis",
+                        icon = Icons.Rounded.Person,
                         onClick = {
-                            onCreatePlaylistAndAdd(newPlaylistName)
-                            newPlaylistName = ""
-                            showCreatePlaylist = false
                             onDismiss()
+                            ytActions.onOpenBrowse(artistId)
                         },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                track.albumBrowseId?.takeIf { it.isNotBlank() }?.let { albumId ->
+                    AstralSecondaryButton(
+                        text = "Buka Album",
+                        icon = Icons.Rounded.Album,
+                        onClick = {
+                            onDismiss()
+                            ytActions.onOpenBrowse(albumId)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
 
-            if (playlists.isNotEmpty()) {
-                Text(
-                    text = "Tambahkan ke playlist",
-                    style = AstralTypography.SubtitleMeta,
+            if (!track.isOnline) {
+                AstralSecondaryButton(
+                    text = "Playlist Baru",
+                    icon = Icons.Rounded.Add,
+                    onClick = { showCreatePlaylist = !showCreatePlaylist },
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs)) {
-                    playlists.forEach { playlist ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                                .clip(RoundedCornerShape(AstralShapeTokens.ButtonCorner))
-                                .clickable {
-                                    onAddToPlaylist(playlist.id)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = AstralSpacing.Md),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+
+                if (showCreatePlaylist) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                    ) {
+                        OutlinedTextField(
+                            value = newPlaylistName,
+                            onValueChange = { newPlaylistName = it },
+                            label = { Text("Nama playlist") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AstralPrimaryButton(
+                            text = "Simpan",
+                            enabled = newPlaylistName.isNotBlank(),
+                            onClick = {
+                                onCreatePlaylistAndAdd(newPlaylistName)
+                                newPlaylistName = ""
+                                showCreatePlaylist = false
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+
+                if (playlists.isNotEmpty()) {
+                    Text(
+                        text = "Tambahkan ke playlist",
+                        style = AstralTypography.SubtitleMeta,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs)) {
+                        playlists.forEach { playlist ->
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+                                    .clip(RoundedCornerShape(AstralShapeTokens.ButtonCorner))
+                                    .clickable {
+                                        onAddToPlaylist(playlist.id)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = AstralSpacing.Md),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                    contentDescription = null,
-                                    tint = AstralColors.TextSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        contentDescription = null,
+                                        tint = AstralColors.TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = playlist.name,
+                                        style = AstralTypography.TrackTitleList,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Text(
-                                    text = playlist.name,
-                                    style = AstralTypography.TrackTitleList,
+                                    text = "${playlist.trackCount} lagu",
+                                    style = AstralTypography.TechBadgeMono,
                                 )
                             }
-                            Text(
-                                text = "${playlist.trackCount} lagu",
-                                style = AstralTypography.TechBadgeMono,
-                            )
                         }
                     }
                 }

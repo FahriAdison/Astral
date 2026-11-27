@@ -24,6 +24,7 @@ import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.LyricsResult
+import com.fahriadison.astral.core.model.OnlineBrowseSource
 import com.fahriadison.astral.core.model.OnlineServerConfig
 import com.fahriadison.astral.core.model.OnlineServerType
 import com.fahriadison.astral.core.model.OnlineServerUiItem
@@ -32,23 +33,36 @@ import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.SearchResults
 import com.fahriadison.astral.core.model.SleepTimerState
+import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.model.TagWriteOutcome
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
+import com.fahriadison.astral.core.model.YtBrowseDetail
+import com.fahriadison.astral.core.model.YtSearchFilter
+import com.fahriadison.astral.core.model.YtSearchPage
 import com.fahriadison.astral.core.source.FuzzyMatcher
 import com.fahriadison.astral.core.source.LibraryGrouping
 import com.fahriadison.astral.core.source.LibraryRepository
 import com.fahriadison.astral.core.source.OnlineSourceRepository
+import com.fahriadison.astral.core.source.YtHomeFeedState
+import com.fahriadison.astral.core.source.YtMusicRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -126,6 +140,25 @@ data class TagEditorUiState(
     val savedSuccessfully: Boolean = false,
 )
 
+@Immutable
+data class YtSearchUiState(
+    val query: String = "",
+    val filter: YtSearchFilter = YtSearchFilter.ALL,
+    val isLoading: Boolean = false,
+    val page: YtSearchPage = YtSearchPage(),
+    val errorMessage: String? = null,
+    val hasSearched: Boolean = false,
+)
+
+@Immutable
+data class YtBrowseDetailUiState(
+    val browseId: String = "",
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val detail: YtBrowseDetail? = null,
+    val errorMessage: String? = null,
+)
+
 class AstralViewModel(
     private val libraryRepository: LibraryRepository,
     private val preferencesRepository: UserPreferencesRepository,
@@ -133,6 +166,7 @@ class AstralViewModel(
     private val equalizerController: AstralEqualizerController,
     private val audioTagEditor: AudioTagEditor,
     private val onlineSourceRepository: OnlineSourceRepository,
+    private val ytMusicRepository: YtMusicRepository,
     private val usbAudioDeviceMonitor: UsbAudioDeviceMonitor,
     usbDacStatusFlow: StateFlow<UsbDacRuntimeStatus>,
 ) : ViewModel() {
@@ -151,6 +185,7 @@ class AstralViewModel(
         )
     val isSyncingOnline: StateFlow<Boolean> = onlineSourceRepository.isSyncing
     val onlineSyncError: StateFlow<String?> = onlineSourceRepository.syncError
+    val ytHomeFeed: StateFlow<YtHomeFeedState> = ytMusicRepository.homeFeed
 
     val totalListenedMinutes: StateFlow<Long> = libraryRepository.totalListenedMsFlow
         .map { it / 60_000L }
@@ -164,6 +199,25 @@ class AstralViewModel(
     private val _tagEditorState = MutableStateFlow(TagEditorUiState())
     val tagEditorState: StateFlow<TagEditorUiState> = _tagEditorState.asStateFlow()
 
+    private val _onlineBrowseSource = MutableStateFlow(OnlineBrowseSource.YOUTUBE_MUSIC)
+    val onlineBrowseSource: StateFlow<OnlineBrowseSource> = _onlineBrowseSource.asStateFlow()
+
+    private val _ytSearchFilter = MutableStateFlow(YtSearchFilter.ALL)
+    val ytSearchFilter: StateFlow<YtSearchFilter> = _ytSearchFilter.asStateFlow()
+
+    private val ytSearchRetryTrigger = MutableStateFlow(0)
+
+    private val _ytBrowseDetails = MutableStateFlow<Map<String, YtBrowseDetailUiState>>(emptyMap())
+    val ytBrowseDetails: StateFlow<Map<String, YtBrowseDetailUiState>> = _ytBrowseDetails.asStateFlow()
+
+    private val _isStartingRadio = MutableStateFlow(false)
+    val isStartingRadio: StateFlow<Boolean> = _isStartingRadio.asStateFlow()
+
+    private val _ytActionError = MutableStateFlow<String?>(null)
+    val ytActionError: StateFlow<String?> = _ytActionError.asStateFlow()
+
+    private var ytRadioJob: Job? = null
+
     private val controls = MutableStateFlow(
         LocalUiControls(
             hasAudioPermission = libraryRepository.hasAudioPermission(),
@@ -173,9 +227,16 @@ class AstralViewModel(
     private val instantSearchQueryFlow = MutableStateFlow("")
     private var initialScanTriggered = false
 
+    private val combinedFavoriteTracksFlow: Flow<List<Track>> = combine(
+        libraryRepository.favoriteTracks,
+        onlineSourceRepository.favoriteOnlineTracks,
+    ) { localFavorites, onlineFavorites ->
+        (localFavorites + onlineFavorites).distinctBy { it.id }
+    }
+
     private val librarySnapshotFlow: Flow<LibrarySnapshot> = combine(
         libraryRepository.allTracks,
-        libraryRepository.favoriteTracks,
+        combinedFavoriteTracksFlow,
         libraryRepository.playlists,
         libraryRepository.recentlyPlayed,
         libraryRepository.mostPlayed,
@@ -204,8 +265,79 @@ class AstralViewModel(
                 old.rememberLastQueue == new.rememberLastQueue &&
                 old.lastScanEpochMs == new.lastScanEpochMs &&
                 old.usbDacBitPerfectEnabled == new.usbDacBitPerfectEnabled &&
-                old.onlineLyricsEnabled == new.onlineLyricsEnabled
+                old.onlineLyricsEnabled == new.onlineLyricsEnabled &&
+                old.ytMusicEnabled == new.ytMusicEnabled &&
+                old.ytAudioQualityWifi == new.ytAudioQualityWifi &&
+                old.ytAudioQualityCellular == new.ytAudioQualityCellular &&
+                old.onlineServers == new.onlineServers
         }
+
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    val ytSearchState: StateFlow<YtSearchUiState> = combine(
+        instantSearchQueryFlow.map { it.trim() }.debounce(380L).distinctUntilChanged(),
+        _ytSearchFilter,
+        uiPreferencesFlow.map { it.ytMusicEnabled }.distinctUntilChanged(),
+        ytSearchRetryTrigger,
+    ) { query, filter, ytEnabled, _ ->
+        Triple(query, filter, ytEnabled)
+    }
+        .flatMapLatest { (query, filter, ytEnabled) ->
+            if (!ytEnabled || query.length < 2) {
+                flowOf(
+                    YtSearchUiState(
+                        query = query,
+                        filter = filter,
+                        isLoading = false,
+                        page = YtSearchPage(),
+                        errorMessage = null,
+                        hasSearched = false,
+                    ),
+                )
+            } else {
+                flow {
+                    emit(
+                        YtSearchUiState(
+                            query = query,
+                            filter = filter,
+                            isLoading = true,
+                            page = YtSearchPage(),
+                            errorMessage = null,
+                            hasSearched = false,
+                        ),
+                    )
+                    val result = ytMusicRepository.searchUnified(query, filter)
+                    emit(
+                        result.fold(
+                            onSuccess = { page ->
+                                YtSearchUiState(
+                                    query = query,
+                                    filter = filter,
+                                    isLoading = false,
+                                    page = page,
+                                    errorMessage = null,
+                                    hasSearched = true,
+                                )
+                            },
+                            onFailure = { error ->
+                                YtSearchUiState(
+                                    query = query,
+                                    filter = filter,
+                                    isLoading = false,
+                                    page = YtSearchPage(),
+                                    errorMessage = error.message ?: "Gagal mencari di YouTube Music",
+                                    hasSearched = true,
+                                )
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = YtSearchUiState(),
+        )
 
     private val fuzzySearchFlow: Flow<Pair<String, SearchResults>> = combine(
         instantSearchQueryFlow,
@@ -307,6 +439,23 @@ class AstralViewModel(
         if (libraryRepository.hasAudioPermission()) {
             initialScanTriggered = true
             rescanLibrary()
+        }
+        viewModelScope.launch {
+            combine(
+                controls.map { it.librarySourceMode }.distinctUntilChanged(),
+                _onlineBrowseSource,
+                uiPreferencesFlow.map { it.ytMusicEnabled }.distinctUntilChanged(),
+            ) { mode, browseSource, ytEnabled ->
+                mode == LibrarySourceMode.ONLINE &&
+                    browseSource == OnlineBrowseSource.YOUTUBE_MUSIC &&
+                    ytEnabled
+            }
+                .distinctUntilChanged()
+                .collect { shouldAutoLoadYt ->
+                    if (shouldAutoLoadYt) {
+                        ytMusicRepository.loadHomeAndCharts(forceRefresh = false)
+                    }
+                }
         }
     }
 
@@ -437,7 +586,11 @@ class AstralViewModel(
 
     fun toggleFavorite(track: Track) {
         viewModelScope.launch {
-            libraryRepository.toggleFavorite(track)
+            if (track.isOnline) {
+                onlineSourceRepository.toggleOnlineFavorite(track)
+            } else {
+                libraryRepository.toggleFavorite(track)
+            }
         }
     }
 
@@ -818,6 +971,197 @@ class AstralViewModel(
         controls.update { it.copy(librarySourceMode = mode) }
     }
 
+    fun selectOnlineBrowseSource(source: OnlineBrowseSource) {
+        _onlineBrowseSource.value = source
+    }
+
+    fun refreshYtMusicHome() {
+        if (!uiState.value.preferences.ytMusicEnabled) return
+        viewModelScope.launch {
+            ytMusicRepository.loadHomeAndCharts(forceRefresh = true)
+        }
+    }
+
+    fun selectYtSearchFilter(filter: YtSearchFilter) {
+        _ytSearchFilter.value = filter
+    }
+
+    fun retryYtSearch() {
+        ytSearchRetryTrigger.update { it + 1 }
+    }
+
+    fun clearYtActionError() {
+        _ytActionError.value = null
+    }
+
+    fun playYtTracks(
+        tracks: List<Track>,
+        startIndex: Int,
+        sourceLabel: String = "YOUTUBE MUSIC",
+    ) {
+        if (tracks.isEmpty()) return
+        playbackManager.playTracks(tracks, startIndex.coerceIn(0, tracks.lastIndex), sourceLabel)
+    }
+
+    fun startYtRadio(
+        videoId: String?,
+        playlistId: String? = null,
+        sourceLabel: String = "RADIO YOUTUBE MUSIC",
+        fallbackTrack: Track? = null,
+    ) {
+        val cleanVideoId = videoId?.takeIf { it.isNotBlank() }
+        val cleanPlaylistId = playlistId?.takeIf { it.isNotBlank() }
+        if (cleanVideoId == null && cleanPlaylistId == null) {
+            if (fallbackTrack != null) {
+                playbackManager.playTracks(listOf(fallbackTrack), 0, sourceLabel)
+            }
+            return
+        }
+        ytRadioJob?.cancel()
+        ytRadioJob = viewModelScope.launch {
+            _isStartingRadio.value = true
+            _ytActionError.value = null
+            try {
+                val result = ytMusicRepository.fetchRadioQueue(cleanVideoId, cleanPlaylistId)
+                result.fold(
+                    onSuccess = { radioTracks ->
+                        val merged = if (fallbackTrack != null && radioTracks.none { it.id == fallbackTrack.id }) {
+                            listOf(fallbackTrack) + radioTracks
+                        } else {
+                            radioTracks
+                        }
+                        if (merged.isNotEmpty()) {
+                            playbackManager.playTracks(merged, 0, sourceLabel)
+                        } else {
+                            _ytActionError.value = "Antrean radio tidak tersedia"
+                        }
+                    },
+                    onFailure = { error ->
+                        if (fallbackTrack != null) {
+                            playbackManager.playTracks(listOf(fallbackTrack), 0, sourceLabel)
+                        } else {
+                            _ytActionError.value = error.message ?: "Gagal memulai radio YouTube Music"
+                        }
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isStartingRadio.value = false
+            }
+        }
+    }
+
+    fun ensureYtBrowseLoaded(browseId: String, forceRefresh: Boolean = false) {
+        val cleanId = browseId.trim()
+        if (cleanId.isEmpty()) return
+        val existing = _ytBrowseDetails.value[cleanId]
+        if (!forceRefresh && (existing?.detail != null || existing?.isLoading == true)) return
+
+        viewModelScope.launch {
+            _ytBrowseDetails.update { map ->
+                val prev = map[cleanId]
+                val updated = map + (cleanId to YtBrowseDetailUiState(
+                    browseId = cleanId,
+                    isLoading = true,
+                    isLoadingMore = false,
+                    detail = prev?.detail,
+                    errorMessage = null,
+                ))
+                if (updated.size > 10) updated.toList().takeLast(10).toMap() else updated
+            }
+            val result = ytMusicRepository.fetchBrowseDetail(cleanId)
+            result.fold(
+                onSuccess = { detail ->
+                    _ytBrowseDetails.update { map ->
+                        map + (cleanId to YtBrowseDetailUiState(
+                            browseId = cleanId,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            detail = detail,
+                            errorMessage = null,
+                        ))
+                    }
+                },
+                onFailure = { error ->
+                    _ytBrowseDetails.update { map ->
+                        val prev = map[cleanId]
+                        map + (cleanId to YtBrowseDetailUiState(
+                            browseId = cleanId,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            detail = prev?.detail,
+                            errorMessage = error.message ?: "Gagal memuat halaman YouTube Music",
+                        ))
+                    }
+                },
+            )
+        }
+    }
+
+    fun loadMoreYtBrowseTracks(browseId: String) {
+        val cleanId = browseId.trim()
+        val current = _ytBrowseDetails.value[cleanId] ?: return
+        val detail = current.detail ?: return
+        if (current.isLoading || current.isLoadingMore || detail.continuationToken.isNullOrBlank()) return
+
+        viewModelScope.launch {
+            _ytBrowseDetails.update { map ->
+                val latest = map[cleanId] ?: return@update map
+                map + (cleanId to latest.copy(isLoadingMore = true, errorMessage = null))
+            }
+            val result = ytMusicRepository.fetchBrowseContinuation(detail)
+            result.fold(
+                onSuccess = { (moreTracks, nextToken) ->
+                    _ytBrowseDetails.update { map ->
+                        val latest = map[cleanId] ?: return@update map
+                        val latestDetail = latest.detail ?: return@update map
+                        val combined = (latestDetail.tracks + moreTracks).distinctBy { it.id }
+                        map + (cleanId to latest.copy(
+                            isLoadingMore = false,
+                            detail = latestDetail.copy(
+                                tracks = combined,
+                                continuationToken = nextToken,
+                            ),
+                        ))
+                    }
+                },
+                onFailure = { error ->
+                    _ytBrowseDetails.update { map ->
+                        val latest = map[cleanId] ?: return@update map
+                        map + (cleanId to latest.copy(
+                            isLoadingMore = false,
+                            errorMessage = error.message ?: "Gagal memuat lagu tambahan",
+                        ))
+                    }
+                },
+            )
+        }
+    }
+
+    fun setYtMusicEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setYtMusicEnabled(enabled)
+            if (!enabled) {
+                ytMusicRepository.clearStreamCache()
+            }
+        }
+    }
+
+    fun setYtAudioQualityWifi(quality: StreamAudioQuality) {
+        viewModelScope.launch {
+            preferencesRepository.setYtAudioQualityWifi(quality)
+            ytMusicRepository.clearStreamCache()
+        }
+    }
+
+    fun setYtAudioQualityCellular(quality: StreamAudioQuality) {
+        viewModelScope.launch {
+            preferencesRepository.setYtAudioQualityCellular(quality)
+            ytMusicRepository.clearStreamCache()
+        }
+    }
+
     fun setUsbDacBitPerfectEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setUsbDacBitPerfectEnabled(enabled)
@@ -935,6 +1279,7 @@ class AstralViewModelFactory(
                 equalizerController = container.equalizerController,
                 audioTagEditor = container.audioTagEditor,
                 onlineSourceRepository = container.onlineSourceRepository,
+                ytMusicRepository = container.ytMusicRepository,
                 usbAudioDeviceMonitor = container.usbAudioDeviceMonitor,
                 usbDacStatusFlow = container.usbDacStatus.asStateFlow(),
             ) as T

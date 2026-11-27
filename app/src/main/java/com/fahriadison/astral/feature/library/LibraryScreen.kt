@@ -83,6 +83,7 @@ import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
+import com.fahriadison.astral.core.model.OnlineBrowseSource
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
@@ -108,12 +109,20 @@ fun LibraryScreen(
     activeTrackId: String? = null,
     openFavoritesSignal: Int = 0,
     onFavoritesSignalConsumed: () -> Unit = {},
+    onOpenYtBrowse: (String) -> Unit = {},
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    var inspectedYtTrack by remember { mutableStateOf<Track?>(null) }
     val onlineServers by viewModel.onlineServers.collectAsStateWithLifecycle()
     val isSyncingOnline by viewModel.isSyncingOnline.collectAsStateWithLifecycle()
     val onlineSyncError by viewModel.onlineSyncError.collectAsStateWithLifecycle()
+    val onlineBrowseSource by viewModel.onlineBrowseSource.collectAsStateWithLifecycle()
+    val ytHomeFeed by viewModel.ytHomeFeed.collectAsStateWithLifecycle()
+    val isStartingYtRadio by viewModel.isStartingRadio.collectAsStateWithLifecycle()
+    val ytActionError by viewModel.ytActionError.collectAsStateWithLifecycle()
+    val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
     val isOnlineMode = uiState.librarySourceMode == LibrarySourceMode.ONLINE
+    val isYtBrowse = isOnlineMode && onlineBrowseSource == OnlineBrowseSource.YOUTUBE_MUSIC
     val enabledServerCount = remember(onlineServers) { onlineServers.count { it.config.enabled } }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -135,7 +144,19 @@ fun LibraryScreen(
                     style = AstralTypography.DisplayTitle,
                     maxLines = 1,
                 )
-                if (isOnlineMode) {
+                if (isYtBrowse) {
+                    val subtitle = when {
+                        !uiState.preferences.ytMusicEnabled -> "YOUTUBE MUSIC NONAKTIF"
+                        ytHomeFeed.isLoading -> "MEMUAT BERANDA YOUTUBE MUSIC"
+                        else -> "YOUTUBE MUSIC TERINTEGRASI"
+                    }
+                    Text(
+                        text = subtitle,
+                        style = AstralTypography.TechBadgeMono,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (isOnlineMode) {
                     val subtitle = if (isSyncingOnline) {
                         "MENYINKRONKAN KATALOG ONLINE"
                     } else {
@@ -165,15 +186,24 @@ fun LibraryScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AstralIconButton(
                         icon = Icons.Rounded.Dns,
-                        contentDescription = "Kelola server online",
+                        contentDescription = "Kelola sumber online",
                         onClick = onOpenSettingsTab,
                     )
-                    AstralIconButton(
-                        icon = Icons.Rounded.Refresh,
-                        contentDescription = "Sinkronkan server online",
-                        enabled = !isSyncingOnline && enabledServerCount > 0,
-                        onClick = { viewModel.syncOnlineServers() },
-                    )
+                    if (isYtBrowse) {
+                        AstralIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Muat ulang YouTube Music",
+                            enabled = uiState.preferences.ytMusicEnabled && !ytHomeFeed.isLoading,
+                            onClick = { viewModel.refreshYtMusicHome() },
+                        )
+                    } else {
+                        AstralIconButton(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Sinkronkan server online",
+                            enabled = !isSyncingOnline && enabledServerCount > 0,
+                            onClick = { viewModel.syncOnlineServers() },
+                        )
+                    }
                 }
             } else if (uiState.hasAudioPermission) {
                 AstralIconButton(
@@ -198,6 +228,21 @@ fun LibraryScreen(
                 syncError = onlineSyncError,
                 onSyncServers = { viewModel.syncOnlineServers() },
                 onOpenServerSettings = onOpenSettingsTab,
+                selectedBrowseSource = onlineBrowseSource,
+                onSelectBrowseSource = viewModel::selectOnlineBrowseSource,
+                ytMusicEnabled = uiState.preferences.ytMusicEnabled,
+                ytHomeFeed = ytHomeFeed,
+                activeTrackId = activeTrackId,
+                favoriteTrackIds = favoriteIds,
+                isStartingRadio = isStartingYtRadio,
+                ytActionError = ytActionError,
+                onRefreshYtHome = viewModel::refreshYtMusicHome,
+                onClearYtActionError = viewModel::clearYtActionError,
+                onPlayYtTracks = viewModel::playYtTracks,
+                onStartYtRadio = viewModel::startYtRadio,
+                onOpenYtBrowse = onOpenYtBrowse,
+                onToggleFavorite = viewModel::toggleFavorite,
+                onInspectTrack = { inspectedYtTrack = it },
             ) {
                 val onlineTab = if (uiState.selectedLibraryTab == LibraryTab.PLAYLISTS) {
                     LibraryTab.TRACKS
@@ -370,20 +415,24 @@ fun LibraryScreen(
         uiState.allTracks,
         uiState.onlineTracks,
         uiState.allOnlineTracks,
+        favoriteIds,
     ) {
         selectedTrackId?.let { id ->
-            uiState.tracks.find { it.id == id }
+            val found = uiState.tracks.find { it.id == id }
                 ?: uiState.onlineTracks.find { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
                 ?: uiState.allOnlineTracks.find { it.id == id }
+            found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
         }
     }
     if (selectedTrack != null) {
         val isOnlineTrack = selectedTrack.uri.startsWith("astral://")
         val list = if (isOnlineTrack) {
-            uiState.onlineTracks.ifEmpty { uiState.allOnlineTracks }
+            uiState.onlineTracks.takeIf { tracks -> tracks.any { it.id == selectedTrack.id } }
+                ?: uiState.allOnlineTracks
         } else {
-            uiState.tracks.ifEmpty { uiState.allTracks }
+            uiState.tracks.takeIf { tracks -> tracks.any { it.id == selectedTrack.id } }
+                ?: uiState.allTracks
         }
         val selectedIndex = list.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
@@ -406,6 +455,25 @@ fun LibraryScreen(
             onCreatePlaylistAndAdd = { name ->
                 viewModel.createPlaylistAndAddTrack(name, selectedTrack.id)
             },
+        )
+    }
+
+    val activeInspectedYt = remember(inspectedYtTrack, favoriteIds) {
+        inspectedYtTrack?.let { t -> t.copy(isFavorite = t.id in favoriteIds) }
+    }
+    if (activeInspectedYt != null) {
+        TrackDetailSheet(
+            track = activeInspectedYt,
+            playlists = emptyList(),
+            onDismiss = { inspectedYtTrack = null },
+            onPlayNow = {
+                viewModel.playYtTracks(listOf(activeInspectedYt), 0, "YOUTUBE MUSIC")
+            },
+            onPlayNext = { viewModel.playNext(listOf(activeInspectedYt)) },
+            onAddToQueue = { viewModel.addToQueue(listOf(activeInspectedYt)) },
+            onToggleFavorite = { viewModel.toggleFavorite(activeInspectedYt) },
+            onAddToPlaylist = {},
+            onCreatePlaylistAndAdd = {},
         )
     }
 }
@@ -882,6 +950,7 @@ private fun ScanSummaryBanner(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
             .clickable(onClick = onDismiss)
             .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
         verticalAlignment = Alignment.CenterVertically,

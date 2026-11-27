@@ -241,7 +241,10 @@ fun AstralFilterChip(
     // Keep 48dp touch height and 20dp pill ripple bounds without heavy bordered chip boxes.
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .defaultMinSize(
+                minWidth = AstralSpacing.MinTouchTarget,
+                minHeight = AstralSpacing.MinTouchTarget,
+            )
             .clip(pillShape)
             .clickable(
                 role = Role.Tab,
