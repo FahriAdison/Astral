@@ -708,7 +708,7 @@ class BitPerfectRoutingSink(
             } ?: return@runCatching false
 
             val res = audioManager.setPreferredMixerAttributes(platformMusicAudioAttrs, device, chosen)
-            if (res == AudioManager.SUCCESS) {
+            if (res) {
                 synchronized(stateLock) {
                     activeMixerDevice = device
                     activeMixerPlatformAttrs = platformMusicAudioAttrs

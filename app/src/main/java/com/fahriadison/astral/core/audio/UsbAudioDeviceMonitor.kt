@@ -122,8 +122,9 @@ class UsbAudioDeviceMonitor(
         activeAudioDeviceInfo = audioDev
 
         val rawUsb = findUsbAudioDevice()
-        val hasPerm = if (rawUsb != null && usbManager != null) {
-            runCatching { usbManager.hasPermission(rawUsb) }.getOrDefault(false)
+        val mgr = usbManager
+        val hasPerm = if (rawUsb != null && mgr != null) {
+            runCatching { mgr.hasPermission(rawUsb) }.getOrDefault(false)
         } else {
             audioDev != null
         }
