@@ -21,6 +21,7 @@ import com.fahriadison.astral.core.source.ResolvedRemoteStream
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okio.Buffer
 import java.io.ByteArrayOutputStream
@@ -95,7 +96,9 @@ class AstralRemoteArtFetcher(
                     youtubeThumbnailFallback(primaryUrl)?.let { add(ResolvedRemoteStream(it)) }
                 }
             }
-            return onlineSourceRepository?.resolveCoverArtCandidates(uri).orEmpty()
+            return onlineSourceRepository?.let { repo ->
+                runBlocking(Dispatchers.IO) { repo.resolveCoverArtCandidates(uri) }
+            }.orEmpty()
         }
 
         fun fetchRemoteArtBytes(

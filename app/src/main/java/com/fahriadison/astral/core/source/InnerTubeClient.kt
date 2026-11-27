@@ -177,10 +177,11 @@ class InnerTubeClient {
             var lastFailureReason: String? = null
 
             for (profile in PLAYER_PROFILES) {
-                val playerJson = runCatching {
+                val playerJson = try {
                     callPlayer(videoId, profile, session)
-                }.getOrElse { err ->
-                    if (err is CancellationException) throw err
+                } catch (err: kotlinx.coroutines.CancellationException) {
+                    throw err
+                } catch (err: Exception) {
                     lastFailureReason = err.message
                     continue
                 }
