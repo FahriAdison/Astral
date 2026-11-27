@@ -9,12 +9,15 @@ import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqConstants
 import com.fahriadison.astral.core.model.EqPresets
 import com.fahriadison.astral.core.model.EqualizerRuntimeStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -26,7 +29,9 @@ import kotlin.math.roundToInt
 class AstralEqualizerController(
     private val preferencesRepository: UserPreferencesRepository,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+    )
     private val effectMutex = Mutex()
 
     private val _eqConfig = MutableStateFlow(EqConfig())
@@ -51,12 +56,16 @@ class AstralEqualizerController(
 
     init {
         scope.launch {
-            preferencesRepository.eqConfigFlow.collect { stored ->
-                _eqConfig.value = stored
-                effectMutex.withLock {
-                    applyConfigToActiveEffect(stored)
+            preferencesRepository.eqConfigFlow
+                .catch { e ->
+                    if (e is CancellationException) throw e
                 }
-            }
+                .collect { stored ->
+                    _eqConfig.value = stored
+                    effectMutex.withLock {
+                        runCatching { applyConfigToActiveEffect(stored) }
+                    }
+                }
         }
     }
 

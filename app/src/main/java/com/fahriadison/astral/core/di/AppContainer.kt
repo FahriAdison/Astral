@@ -56,7 +56,7 @@ class AppContainer(context: Context) {
             context = appContext,
             preferencesRepository = preferencesRepository,
             onlineTrackDao = onlineCacheDatabase.onlineTrackDao(),
-            innerTube = innerTubeClient,
+            innerTubeProvider = { innerTubeClient },
         )
     }
 

@@ -38,13 +38,27 @@ class YtMusicRepository(
     context: Context,
     private val preferencesRepository: UserPreferencesRepository,
     private val onlineTrackDao: OnlineTrackDao,
-    private val innerTube: InnerTubeClient = InnerTubeClient(),
+    innerTubeProvider: () -> InnerTubeClient = { InnerTubeClient() },
 ) : MusicSource {
+
+    constructor(
+        context: Context,
+        preferencesRepository: UserPreferencesRepository,
+        onlineTrackDao: OnlineTrackDao,
+        innerTube: InnerTubeClient,
+    ) : this(
+        context = context,
+        preferencesRepository = preferencesRepository,
+        onlineTrackDao = onlineTrackDao,
+        innerTubeProvider = { innerTube },
+    )
 
     override val sourceId: String = OnlineTrackEntity.YT_MUSIC_SERVER_ID
 
     private val appContext = context.applicationContext
     private val homeMutex = Mutex()
+    private val innerTubeDelegate = lazy(innerTubeProvider)
+    private val innerTube: InnerTubeClient by innerTubeDelegate
 
     private val _homeFeed = MutableStateFlow(YtHomeFeedState())
     val homeFeed: StateFlow<YtHomeFeedState> = _homeFeed.asStateFlow()
@@ -244,7 +258,7 @@ class YtMusicRepository(
 
     fun updateEnabled(enabled: Boolean) {
         ytEnabled = enabled
-        if (!enabled) {
+        if (!enabled && innerTubeDelegate.isInitialized()) {
             innerTube.clearStreamCache()
         }
     }
@@ -287,11 +301,15 @@ class YtMusicRepository(
     }
 
     fun evictStreamCache(videoId: String) {
-        innerTube.evictVideoStream(videoId)
+        if (innerTubeDelegate.isInitialized()) {
+            innerTube.evictVideoStream(videoId)
+        }
     }
 
     fun clearStreamCache() {
-        innerTube.clearStreamCache()
+        if (innerTubeDelegate.isInitialized()) {
+            innerTube.clearStreamCache()
+        }
     }
 
     private fun isActiveNetworkMetered(): Boolean {

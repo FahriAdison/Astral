@@ -32,10 +32,13 @@ import com.fahriadison.astral.MainActivity
 import com.fahriadison.astral.R
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -51,7 +54,9 @@ import java.util.concurrent.CopyOnWriteArraySet
 @OptIn(UnstableApi::class)
 class AstralPlaybackService : MediaSessionService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ -> },
+    )
 
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
@@ -96,7 +101,12 @@ class AstralPlaybackService : MediaSessionService() {
         }
         prewarmedVideoId = nextVideoId
         serviceScope.launch(Dispatchers.IO) {
-            repo.resolvePlayableStream(nextVideoId)
+            try {
+                repo.resolvePlayableStream(nextVideoId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -124,12 +134,15 @@ class AstralPlaybackService : MediaSessionService() {
         val container = (application as AstralApp).container
         playbackManager = container.playbackManager
         equalizerController = container.equalizerController
-        container.usbAudioDeviceMonitor.start()
+        runCatching { container.usbAudioDeviceMonitor.start() }
 
         serviceScope.launch {
             container.preferencesRepository.preferences
                 .map { it.usbDacBitPerfectEnabled }
                 .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                }
                 .collect { enabled ->
                     usbBitPerfectPreferred = enabled
                     bitPerfectSink?.usbBitPerfectEnabled = enabled
@@ -140,6 +153,9 @@ class AstralPlaybackService : MediaSessionService() {
             container.preferencesRepository.preferences
                 .map { it.gaplessPlayback }
                 .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                }
                 .collect { gapless ->
                     exoPlayer?.setPauseAtEndOfMediaItems(!gapless)
                 }
@@ -150,6 +166,9 @@ class AstralPlaybackService : MediaSessionService() {
             container.preferencesRepository.preferences
                 .map { Triple(it.ytMusicEnabled, it.ytAudioQualityWifi, it.ytAudioQualityCellular) }
                 .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                }
                 .collect { (ytEnabled, wifi, cellular) ->
                     ytMusicEnabledPreferred = ytEnabled
                     container.ytMusicRepository.updateEnabled(ytEnabled)

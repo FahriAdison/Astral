@@ -1,13 +1,61 @@
 # Astral release ProGuard / R8 rules
 
--keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
+-keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, RuntimeVisibleTypeAnnotations, AnnotationDefault
 
-# kotlinx.serialization
--keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+# Enum valueOf/values safety under R8 full mode
+-keepclassmembers enum com.fahriadison.astral.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# kotlinx.serialization (R8 full mode + @Serializable / $$serializer / Companion / Json)
 -dontwarn kotlinx.serialization.**
+-dontnote kotlinx.serialization.SerializationKt
+-dontnote kotlinx.serialization.internal.PlatformKt
+-keep,includedescriptorclasses class com.fahriadison.astral.**$$serializer { *; }
+-keepclassmembers class com.fahriadison.astral.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.fahriadison.astral.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep class kotlinx.serialization.json.** { *; }
+-keep class kotlinx.serialization.SerializationException { *; }
 
-# AndroidX Media3
+# Room databases, entities, DAOs, migrations, and query POJOs
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class * extends androidx.room.RoomDatabase$Callback { *; }
+-keep class * extends androidx.room.migration.Migration { *; }
+-keep class com.fahriadison.astral.core.database.** { *; }
+
+# Entry points, DI, ViewModel, domain models, and DataStore repositories
+-keep class com.fahriadison.astral.AstralApp { *; }
+-keep class com.fahriadison.astral.MainActivity { *; }
+-keep class com.fahriadison.astral.core.di.AppContainer { *; }
+-keep class com.fahriadison.astral.core.model.** { *; }
+-keep class com.fahriadison.astral.core.datastore.** { *; }
+-keep class com.fahriadison.astral.feature.library.AstralViewModel { *; }
+-keep class com.fahriadison.astral.feature.library.AstralViewModelFactory { *; }
+
+# Online music / InnerTube / repository classes
+-keep class com.fahriadison.astral.core.source.InnerTubeClient { *; }
+-keep class com.fahriadison.astral.core.source.InnerTubeClient$** { *; }
+-keep class com.fahriadison.astral.core.source.InnerTubeParser { *; }
+-keep class com.fahriadison.astral.core.source.YtMusicRepository { *; }
+-keep class com.fahriadison.astral.core.source.YtHomeFeedState { *; }
+-keep class com.fahriadison.astral.core.source.OnlineSourceRepository { *; }
+-keep class com.fahriadison.astral.core.source.OnlineSourceRepository$** { *; }
+
+# AndroidX Media3 & playback service
 -dontwarn androidx.media3.**
+-keep class com.fahriadison.astral.core.audio.AstralPlaybackService { *; }
 
 # Native AAudio JNI bridge
 -keepclasseswithmembernames class com.fahriadison.astral.core.audio.NativeAAudioBridge {

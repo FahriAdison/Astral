@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -178,6 +179,10 @@ class AstralViewModel(
     val eqStatus: StateFlow<EqualizerRuntimeStatus> = equalizerController.status
     val usbDacStatus: StateFlow<UsbDacRuntimeStatus> = usbDacStatusFlow
     val onlineServers: StateFlow<List<OnlineServerUiItem>> = onlineSourceRepository.serverUiItems
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
@@ -190,6 +195,10 @@ class AstralViewModel(
     val totalListenedMinutes: StateFlow<Long> = libraryRepository.totalListenedMsFlow
         .map { it / 60_000L }
         .distinctUntilChanged()
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(0L)
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -232,6 +241,9 @@ class AstralViewModel(
         onlineSourceRepository.favoriteOnlineTracks,
     ) { localFavorites, onlineFavorites ->
         (localFavorites + onlineFavorites).distinctBy { it.id }
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(emptyList())
     }
 
     private val librarySnapshotFlow: Flow<LibrarySnapshot> = combine(
@@ -333,6 +345,10 @@ class AstralViewModel(
                 }
             }
         }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(YtSearchUiState(errorMessage = e.message))
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
@@ -425,6 +441,15 @@ class AstralViewModel(
         )
     }
         .flowOn(Dispatchers.Default)
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(
+                AstralUiState(
+                    hasAudioPermission = libraryRepository.hasAudioPermission(),
+                    hasNotificationPermission = libraryRepository.hasNotificationPermission(),
+                ),
+            )
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
@@ -435,7 +460,7 @@ class AstralViewModel(
         )
 
     init {
-        usbAudioDeviceMonitor.start()
+        runCatching { usbAudioDeviceMonitor.start() }
         if (libraryRepository.hasAudioPermission()) {
             initialScanTriggered = true
             rescanLibrary()
@@ -451,6 +476,10 @@ class AstralViewModel(
                     ytEnabled
             }
                 .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    emit(false)
+                }
                 .collect { shouldAutoLoadYt ->
                     if (shouldAutoLoadYt) {
                         ytMusicRepository.loadHomeAndCharts(forceRefresh = false)

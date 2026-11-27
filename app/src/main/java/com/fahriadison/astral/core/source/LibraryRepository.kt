@@ -17,7 +17,9 @@ import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -40,9 +42,17 @@ class LibraryRepository(
 
     val allTracks: Flow<List<Track>> = trackDao.observeAllTracks()
         .map { rows -> rows.map { it.toDomain() } }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
 
     val favoriteTracks: Flow<List<Track>> = trackDao.observeFavoriteTracks()
         .map { rows -> rows.map { it.toDomain() } }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
 
     val playlists: Flow<List<Playlist>> = playlistDao.observePlaylists()
         .map { rows ->
@@ -55,12 +65,24 @@ class LibraryRepository(
                 )
             }
         }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
 
     val recentlyPlayed: Flow<List<Track>> = historyDao.observeRecentlyPlayed()
         .map { rows -> rows.map { it.toDomain() } }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
 
     val mostPlayed: Flow<List<Track>> = historyDao.observeMostPlayed()
         .map { rows -> rows.map { it.toDomain() } }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
 
     fun observeTracksInFolder(folderPath: String): Flow<List<Track>> {
         return trackDao.observeTracksInFolder(folderPath)

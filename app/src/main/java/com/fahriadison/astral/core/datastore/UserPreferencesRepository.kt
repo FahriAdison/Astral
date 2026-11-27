@@ -21,13 +21,13 @@ import com.fahriadison.astral.core.model.OnlineServerConfig
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.source.AudioFileFilter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.io.IOException
 
 private val Context.astralDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "astral_preferences",
@@ -37,52 +37,55 @@ private val Context.astralDataStore: DataStore<Preferences> by preferencesDataSt
 class UserPreferencesRepository(context: Context) {
 
     private val dataStore = context.applicationContext.astralDataStore
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json by lazy { Json { ignoreUnknownKeys = true } }
 
     val preferences: Flow<UserPreferences> = dataStore.data
         .catch { exception ->
-            if (exception is IOException) {
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
+            if (exception is CancellationException) throw exception
+            emit(emptyPreferences())
         }
         .map { prefs ->
-            UserPreferences(
-                visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
-                usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
-                dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
-                hasRequestedAudioPermission = prefs[Keys.HAS_REQUESTED_AUDIO_PERMISSION] ?: false,
-                minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
-                includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
-                excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
-                pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
-                gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
-                rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
-                lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
-                lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
-                lastQueueIndex = prefs[Keys.LAST_QUEUE_INDEX] ?: 0,
-                lastTrackId = prefs[Keys.LAST_TRACK_ID],
-                lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
-                lastShuffleEnabled = prefs[Keys.LAST_SHUFFLE_ENABLED] ?: false,
-                lastRepeatMode = decodeRepeatMode(prefs[Keys.LAST_REPEAT_MODE]),
-                lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
-                lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
-                eqConfig = decodeEqConfig(prefs),
-                totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
-                usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
-                onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
-                ytMusicEnabled = prefs[Keys.YT_MUSIC_ENABLED] ?: true,
-                ytAudioQualityWifi = decodeStreamQuality(
-                    prefs[Keys.YT_AUDIO_QUALITY_WIFI],
-                    StreamAudioQuality.HIGH,
-                ),
-                ytAudioQualityCellular = decodeStreamQuality(
-                    prefs[Keys.YT_AUDIO_QUALITY_CELLULAR],
-                    StreamAudioQuality.MEDIUM,
-                ),
-                onlineServers = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON]),
-            )
+            try {
+                UserPreferences(
+                    visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
+                    usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
+                    dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
+                    hasRequestedAudioPermission = prefs[Keys.HAS_REQUESTED_AUDIO_PERMISSION] ?: false,
+                    minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
+                    includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
+                    excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
+                    pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
+                    gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
+                    rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
+                    lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
+                    lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
+                    lastQueueIndex = prefs[Keys.LAST_QUEUE_INDEX] ?: 0,
+                    lastTrackId = prefs[Keys.LAST_TRACK_ID],
+                    lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
+                    lastShuffleEnabled = prefs[Keys.LAST_SHUFFLE_ENABLED] ?: false,
+                    lastRepeatMode = decodeRepeatMode(prefs[Keys.LAST_REPEAT_MODE]),
+                    lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
+                    lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
+                    eqConfig = decodeEqConfig(prefs),
+                    totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
+                    usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
+                    onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
+                    ytMusicEnabled = prefs[Keys.YT_MUSIC_ENABLED] ?: true,
+                    ytAudioQualityWifi = decodeStreamQuality(
+                        prefs[Keys.YT_AUDIO_QUALITY_WIFI],
+                        StreamAudioQuality.HIGH,
+                    ),
+                    ytAudioQualityCellular = decodeStreamQuality(
+                        prefs[Keys.YT_AUDIO_QUALITY_CELLULAR],
+                        StreamAudioQuality.MEDIUM,
+                    ),
+                    onlineServers = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON]),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                UserPreferences()
+            }
         }
 
     val eqConfigFlow: Flow<EqConfig> = preferences

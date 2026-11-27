@@ -208,40 +208,50 @@ interface OnlineTrackDao {
 
 @Database(
     entities = [OnlineTrackEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class OnlineCacheDatabase : RoomDatabase() {
     abstract fun onlineTrackDao(): OnlineTrackDao
 
     companion object {
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                val existingColumns = HashSet<String>()
-                db.query("PRAGMA table_info(online_tracks)").use { cursor ->
-                    val nameIndex = cursor.getColumnIndex("name")
-                    while (cursor.moveToNext()) {
-                        if (nameIndex >= 0) {
-                            existingColumns.add(cursor.getString(nameIndex))
-                        }
+        private fun ensureLatestColumns(db: SupportSQLiteDatabase) {
+            val existingColumns = HashSet<String>()
+            db.query("PRAGMA table_info(online_tracks)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0) {
+                        existingColumns.add(cursor.getString(nameIndex))
                     }
                 }
-                if ("isFavorite" !in existingColumns) {
-                    db.execSQL(
-                        "ALTER TABLE online_tracks ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0",
-                    )
-                }
-                if ("artistBrowseId" !in existingColumns) {
-                    db.execSQL(
-                        "ALTER TABLE online_tracks ADD COLUMN artistBrowseId TEXT",
-                    )
-                }
-                if ("albumBrowseId" !in existingColumns) {
-                    db.execSQL(
-                        "ALTER TABLE online_tracks ADD COLUMN albumBrowseId TEXT",
-                    )
-                }
             }
+            if ("isFavorite" !in existingColumns) {
+                db.execSQL(
+                    "ALTER TABLE online_tracks ADD COLUMN isFavorite INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+            if ("artistBrowseId" !in existingColumns) {
+                db.execSQL(
+                    "ALTER TABLE online_tracks ADD COLUMN artistBrowseId TEXT",
+                )
+            }
+            if ("albumBrowseId" !in existingColumns) {
+                db.execSQL(
+                    "ALTER TABLE online_tracks ADD COLUMN albumBrowseId TEXT",
+                )
+            }
+        }
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) = ensureLatestColumns(db)
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) = ensureLatestColumns(db)
+        }
+
+        private val MIGRATION_1_3 = object : Migration(1, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) = ensureLatestColumns(db)
         }
 
         @Suppress("DEPRECATION")
@@ -251,8 +261,8 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
                 OnlineCacheDatabase::class.java,
                 "astral_online_cache.db",
             )
-                .addMigrations(MIGRATION_1_2)
-                .fallbackToDestructiveMigrationFrom(1)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_1_3)
+                .fallbackToDestructiveMigration()
                 .build()
         }
     }

@@ -32,6 +32,7 @@ import com.fahriadison.astral.core.source.OnlineSourceRepository
 import com.fahriadison.astral.core.source.YtMusicRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -68,8 +70,9 @@ class PlaybackManager(
     private val localLyricsLoader: LocalLyricsLoader,
 ) {
     private val appContext = context.applicationContext
-    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
 
     private val queueEngine = QueueOrderEngine()
     private val playbackMutex = Mutex()
@@ -709,6 +712,9 @@ class PlaybackManager(
                 all.addAll(ytTracks)
                 all.addAll(favOnline)
                 all
+            }.catch { e ->
+                if (e is CancellationException) throw e
+                emit(emptyList())
             }.collect { combinedTracks ->
                 playbackMutex.withLock {
                     if (queueEngine.currentSnapshot().activeQueue.isEmpty()) return@withLock
@@ -747,40 +753,46 @@ class PlaybackManager(
 
     private fun restoreSessionOnStartup() {
         mainScope.launch {
-            val prefs = preferencesRepository.preferences.first()
-            if (!prefs.rememberLastQueue || prefs.lastQueueTrackIds.isEmpty()) return@launch
-            playbackMutex.withLock {
-                if (queueEngine.currentSnapshot().activeQueue.isNotEmpty()) return@withLock
+            try {
+                val prefs = preferencesRepository.preferences.first()
+                if (!prefs.rememberLastQueue || prefs.lastQueueTrackIds.isEmpty()) return@launch
+                playbackMutex.withLock {
+                    if (queueEngine.currentSnapshot().activeQueue.isNotEmpty()) return@withLock
 
-                val activeTracks = resolveTracksByIds(prefs.lastQueueTrackIds)
-                if (activeTracks.isEmpty() || queueEngine.currentSnapshot().activeQueue.isNotEmpty()) {
-                    return@withLock
+                    val activeTracks = resolveTracksByIds(prefs.lastQueueTrackIds)
+                    if (activeTracks.isEmpty() || queueEngine.currentSnapshot().activeQueue.isNotEmpty()) {
+                        return@withLock
+                    }
+                    val originalTracks = resolveTracksByIds(prefs.lastOriginalQueueTrackIds)
+                    val restoredIndex = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
+
+                    val snapshot = queueEngine.restore(
+                        activeTracks = activeTracks,
+                        originalTracks = originalTracks,
+                        currentIndex = restoredIndex,
+                        isShuffled = prefs.lastShuffleEnabled,
+                        repeatMode = prefs.lastRepeatMode,
+                        sourceLabel = prefs.lastSourceLabel,
+                    )
+                    val trackMissing = prefs.lastTrackId != null &&
+                        activeTracks.none { it.id == prefs.lastTrackId }
+                    val restoredTrack = snapshot.currentEntry?.track
+                    val safePosition = if (trackMissing) {
+                        0L
+                    } else {
+                        restoredTrack?.let {
+                            prefs.lastPositionMs.coerceIn(0L, it.durationMs.coerceAtLeast(0L))
+                        } ?: 0L
+                    }
+
+                    restoredStartPositionMs = safePosition
+                    publishQueueSnapshot(snapshot, positionMs = safePosition)
+                    triggerActiveTrackEnrichment(restoredTrack, playerFormat = null)
                 }
-                val originalTracks = resolveTracksByIds(prefs.lastOriginalQueueTrackIds)
-                val restoredIndex = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
-
-                val snapshot = queueEngine.restore(
-                    activeTracks = activeTracks,
-                    originalTracks = originalTracks,
-                    currentIndex = restoredIndex,
-                    isShuffled = prefs.lastShuffleEnabled,
-                    repeatMode = prefs.lastRepeatMode,
-                    sourceLabel = prefs.lastSourceLabel,
-                )
-                val trackMissing = prefs.lastTrackId != null &&
-                    activeTracks.none { it.id == prefs.lastTrackId }
-                val restoredTrack = snapshot.currentEntry?.track
-                val safePosition = if (trackMissing) {
-                    0L
-                } else {
-                    restoredTrack?.let {
-                        prefs.lastPositionMs.coerceIn(0L, it.durationMs.coerceAtLeast(0L))
-                    } ?: 0L
-                }
-
-                restoredStartPositionMs = safePosition
-                publishQueueSnapshot(snapshot, positionMs = safePosition)
-                triggerActiveTrackEnrichment(restoredTrack, playerFormat = null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal: startup session restoration can be skipped cleanly if storage is unavailable.
             }
         }
     }
@@ -1199,6 +1211,9 @@ class PlaybackManager(
             preferencesRepository.preferences
                 .map { Triple(it.dynamicArtworkAccent, it.rememberLastQueue, it.onlineLyricsEnabled) }
                 .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                }
                 .collect { (accentEnabled, rememberQueue, onlineLyrics) ->
                     rememberLastQueueEnabled = rememberQueue
                     val onlineToggledOn = !onlineLyricsEnabled && onlineLyrics
@@ -1273,8 +1288,20 @@ class PlaybackManager(
 
     private suspend fun resolveTracksByIds(ids: List<String>): List<Track> {
         if (ids.isEmpty()) return emptyList()
-        val local = libraryRepository.getTracksByIds(ids)
-        val remote = onlineSourceRepository.getCachedTracksByIds(ids)
+        val local = try {
+            libraryRepository.getTracksByIds(ids)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val remote = try {
+            onlineSourceRepository.getCachedTracksByIds(ids)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
         val byId = LinkedHashMap<String, Track>(local.size + remote.size)
         local.forEach { byId[it.id] = it }
         remote.forEach { byId[it.id] = it }

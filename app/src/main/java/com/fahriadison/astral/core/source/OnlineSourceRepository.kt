@@ -11,6 +11,8 @@ import com.fahriadison.astral.core.model.OnlineServerConfig
 import com.fahriadison.astral.core.model.OnlineServerType
 import com.fahriadison.astral.core.model.OnlineServerUiItem
 import com.fahriadison.astral.core.model.Track
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -53,11 +56,12 @@ class OnlineSourceRepository(
 
     override val sourceId: String = SOURCE_ID
 
-    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val repoExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + repoExceptionHandler)
     private val syncMutex = Mutex()
     private val ytCacheMutex = Mutex()
     private val registryInitLock = Any()
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json by lazy { Json { ignoreUnknownKeys = true } }
 
     @Volatile
     private var registryInitialized: Boolean = false
@@ -74,9 +78,20 @@ class OnlineSourceRepository(
 
     init {
         repoScope.launch {
-            preferencesRepository.onlineServersFlow.collect { servers ->
-                refreshDecryptedRegistry(servers)
-            }
+            preferencesRepository.onlineServersFlow
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    emit(emptyList())
+                }
+                .collect { servers ->
+                    try {
+                        refreshDecryptedRegistry(servers)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        registryInitialized = true
+                    }
+                }
         }
     }
 
@@ -88,6 +103,9 @@ class OnlineSourceRepository(
         entities
             .filter { it.serverId != OnlineTrackEntity.YT_MUSIC_SERVER_ID && it.serverId in enabledIds }
             .map { it.toDomain() }
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(emptyList())
     }
 
     val youtubeCachedTracks: Flow<List<Track>> = onlineTrackDao.observeAll()
@@ -95,6 +113,10 @@ class OnlineSourceRepository(
             entities
                 .filter { it.serverId == OnlineTrackEntity.YT_MUSIC_SERVER_ID }
                 .map { it.toDomain() }
+        }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
         }
 
     val favoriteOnlineTracks: Flow<List<Track>> = combine(
@@ -111,6 +133,9 @@ class OnlineSourceRepository(
                 }
             }
             .map { it.toDomain() }
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(emptyList())
     }
 
     suspend fun toggleOnlineFavorite(track: Track) = withContext(Dispatchers.IO) {
@@ -208,6 +233,9 @@ class OnlineSourceRepository(
                 cachedTrackCount = countMap[cfg.id] ?: 0,
             )
         }
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(emptyList())
     }
 
     override suspend fun loadTracks(): List<Track> = withContext(Dispatchers.IO) {
@@ -573,7 +601,8 @@ class OnlineSourceRepository(
     }
 
     private fun resolveCredentials(server: OnlineServerConfig): DecryptedServerCredentials {
-        val decryptedJson = CredentialCipher.decrypt(server.encryptedSecret) ?: return DecryptedServerCredentials()
+        val decryptedJson = runCatching { CredentialCipher.decrypt(server.encryptedSecret) }.getOrNull()
+            ?: return DecryptedServerCredentials()
         val parsed = runCatching { json.decodeFromString<StoredSecretPayload>(decryptedJson) }.getOrNull()
             ?: return DecryptedServerCredentials()
         return DecryptedServerCredentials(

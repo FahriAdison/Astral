@@ -80,7 +80,7 @@ class InnerTubeClient {
         val signatureTimestamp: Int?,
     )
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json: Json by lazy { Json { ignoreUnknownKeys = true } }
     private val sessionMutex = Mutex()
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
 
@@ -696,79 +696,87 @@ class InnerTubeClient {
         private val OPUS_ITAGS = setOf(249, 250, 251, 774)
         private val M4A_ITAGS = setOf(139, 140, 141)
 
-        private val VISITOR_DATA_REGEX = Regex("""Cg[A-Za-z0-9_%-]{20,}""")
-        private val SHELL_CLIENT_VERSION_REGEX = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
-        private val SHELL_VISITOR_DATA_REGEX = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
-        private val SHELL_JS_URL_REGEX = Regex(""""jsUrl"\s*:\s*"([^"]+)"""")
-        private val PLAYER_STS_REGEX = Regex("""signatureTimestamp:(\d+)""")
+        private val VISITOR_DATA_REGEX: Regex by lazy { Regex("""Cg[A-Za-z0-9_%-]{20,}""") }
+        private val SHELL_CLIENT_VERSION_REGEX: Regex by lazy {
+            Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
+        }
+        private val SHELL_VISITOR_DATA_REGEX: Regex by lazy {
+            Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
+        }
+        private val SHELL_JS_URL_REGEX: Regex by lazy {
+            Regex(""""jsUrl"\s*:\s*"([^"]+)"""")
+        }
+        private val PLAYER_STS_REGEX: Regex by lazy { Regex("""signatureTimestamp:(\d+)""") }
 
-        private val PLAYER_PROFILES = listOf(
-            PlayerProfile(
-                id = "WEB_REMIX",
-                clientId = WEB_REMIX_CLIENT_ID,
-                clientName = "WEB_REMIX",
-                clientVersion = null,
-                userAgent = WEB_USER_AGENT,
-                origin = MUSIC_ORIGIN,
-                endpointHost = MUSIC_ORIGIN,
-                includeSts = true,
-            ),
-            PlayerProfile(
-                id = "ANDROID_VR",
-                clientId = "28",
-                clientName = "ANDROID_VR",
-                clientVersion = "1.65.10",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 " +
-                    "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                origin = null,
-                endpointHost = MUSIC_ORIGIN,
-                extraClientFields = mapOf(
-                    "deviceMake" to JsonPrimitive("Oculus"),
-                    "deviceModel" to JsonPrimitive("Quest 3"),
-                    "osName" to JsonPrimitive("Android"),
-                    "osVersion" to JsonPrimitive("12L"),
+        private val PLAYER_PROFILES: List<PlayerProfile> by lazy {
+            listOf(
+                PlayerProfile(
+                    id = "WEB_REMIX",
+                    clientId = WEB_REMIX_CLIENT_ID,
+                    clientName = "WEB_REMIX",
+                    clientVersion = null,
+                    userAgent = WEB_USER_AGENT,
+                    origin = MUSIC_ORIGIN,
+                    endpointHost = MUSIC_ORIGIN,
+                    includeSts = true,
                 ),
-            ),
-            PlayerProfile(
-                id = "IOS",
-                clientId = "5",
-                clientName = "IOS",
-                clientVersion = "21.29.1",
-                userAgent = "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
-                origin = null,
-                endpointHost = MUSIC_ORIGIN,
-                extraClientFields = mapOf(
-                    "deviceMake" to JsonPrimitive("Apple"),
-                    "deviceModel" to JsonPrimitive("iPhone16,2"),
-                    "osName" to JsonPrimitive("iOS"),
-                    "osVersion" to JsonPrimitive("18.5"),
+                PlayerProfile(
+                    id = "ANDROID_VR",
+                    clientId = "28",
+                    clientName = "ANDROID_VR",
+                    clientVersion = "1.65.10",
+                    userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 " +
+                        "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                    origin = null,
+                    endpointHost = MUSIC_ORIGIN,
+                    extraClientFields = mapOf(
+                        "deviceMake" to JsonPrimitive("Oculus"),
+                        "deviceModel" to JsonPrimitive("Quest 3"),
+                        "osName" to JsonPrimitive("Android"),
+                        "osVersion" to JsonPrimitive("12L"),
+                    ),
                 ),
-            ),
-            PlayerProfile(
-                id = "ANDROID",
-                clientId = "3",
-                clientName = "ANDROID",
-                clientVersion = "21.26.364",
-                userAgent = "com.google.android.youtube/21.26.364 " +
-                    "(Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip",
-                origin = null,
-                endpointHost = "https://www.youtube.com",
-                extraClientFields = mapOf(
-                    "androidSdkVersion" to JsonPrimitive(35),
-                    "osName" to JsonPrimitive("Android"),
-                    "osVersion" to JsonPrimitive("15"),
+                PlayerProfile(
+                    id = "IOS",
+                    clientId = "5",
+                    clientName = "IOS",
+                    clientVersion = "21.29.1",
+                    userAgent = "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
+                    origin = null,
+                    endpointHost = MUSIC_ORIGIN,
+                    extraClientFields = mapOf(
+                        "deviceMake" to JsonPrimitive("Apple"),
+                        "deviceModel" to JsonPrimitive("iPhone16,2"),
+                        "osName" to JsonPrimitive("iOS"),
+                        "osVersion" to JsonPrimitive("18.5"),
+                    ),
                 ),
-            ),
-            PlayerProfile(
-                id = "TVHTML5_EMBED",
-                clientId = "85",
-                clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                clientVersion = "2.0",
-                userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-                origin = "https://www.youtube.com",
-                endpointHost = "https://www.youtube.com",
-                thirdPartyEmbedUrl = "https://www.youtube.com",
-            ),
-        )
+                PlayerProfile(
+                    id = "ANDROID",
+                    clientId = "3",
+                    clientName = "ANDROID",
+                    clientVersion = "21.26.364",
+                    userAgent = "com.google.android.youtube/21.26.364 " +
+                        "(Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip",
+                    origin = null,
+                    endpointHost = "https://www.youtube.com",
+                    extraClientFields = mapOf(
+                        "androidSdkVersion" to JsonPrimitive(35),
+                        "osName" to JsonPrimitive("Android"),
+                        "osVersion" to JsonPrimitive("15"),
+                    ),
+                ),
+                PlayerProfile(
+                    id = "TVHTML5_EMBED",
+                    clientId = "85",
+                    clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                    clientVersion = "2.0",
+                    userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                    origin = "https://www.youtube.com",
+                    endpointHost = "https://www.youtube.com",
+                    thirdPartyEmbedUrl = "https://www.youtube.com",
+                ),
+            )
+        }
     }
 }

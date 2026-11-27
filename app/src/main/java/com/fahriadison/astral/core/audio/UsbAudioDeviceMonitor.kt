@@ -24,7 +24,7 @@ class UsbAudioDeviceMonitor(
     context: Context,
 ) {
     private val appContext = context.applicationContext
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as? UsbManager
 
     private val _connectedDevice = MutableStateFlow<UsbDacDeviceSummary?>(null)
@@ -72,25 +72,29 @@ class UsbAudioDeviceMonitor(
     fun start() {
         if (registered) return
         registered = true
-        audioManager.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
+        runCatching {
+            audioManager?.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
+        }
         val filter = IntentFilter().apply {
             addAction(ACTION_USB_PERMISSION)
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        ContextCompat.registerReceiver(
-            appContext,
-            usbBroadcastReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        refreshState()
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                usbBroadcastReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+        runCatching { refreshState() }
     }
 
     fun stop() {
         if (!registered) return
         registered = false
-        runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
+        runCatching { audioManager?.unregisterAudioDeviceCallback(deviceCallback) }
         runCatching { appContext.unregisterReceiver(usbBroadcastReceiver) }
     }
 
@@ -117,7 +121,9 @@ class UsbAudioDeviceMonitor(
     }
 
     fun refreshState() {
-        val outputDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val outputDevices = runCatching {
+            audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        }.getOrDefault(emptyArray())
         val audioDev = outputDevices.firstOrNull { isUsbAudioDevice(it) }
         activeAudioDeviceInfo = audioDev
 
