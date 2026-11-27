@@ -624,14 +624,17 @@ object InnerTubeParser {
         if (kind == YtBrowseKind.ARTIST) {
             return headerTitle to null
         }
-        val runs = header.obj("straplineTextOne").arr("runs").orEmpty() +
-            header.obj("subtitle").arr("runs").orEmpty()
-        val credits = extractFullCredits(runs)
+        val straplineRuns = header.obj("straplineTextOne").arr("runs").orEmpty()
+        val subtitleRuns = header.obj("subtitle").arr("runs").orEmpty()
+        val credits = extractFullCredits(straplineRuns + subtitleRuns)
         if (credits.artistName != null) {
             return credits.artistName to credits.artistId
         }
-        val parts = runs.joinToString("") { it.str("text").orEmpty() }
-            .split(" • ", " · ")
+        // Join runs within each source, not across sources: strapline and subtitle
+        // are separate lines, and blank-joining them concatenates artist+album words.
+        val parts = (straplineRuns.map { it.str("text").orEmpty() } + subtitleRuns.map { it.str("text").orEmpty() })
+            .filter(String::isNotBlank)
+            .flatMap { it.split(" • ", " · ") }
             .map(String::trim)
         val fallback = parts.firstOrNull { part ->
             val lower = part.lowercase(Locale.ROOT)
