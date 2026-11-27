@@ -700,7 +700,7 @@ class PlaybackManager(
 
     private fun observeLibraryTrackUpdates() {
         mainScope.launch {
-            combine(
+            combine<List<Track>, List<Track>, List<Track>, List<Track>, List<Track>>(
                 libraryRepository.allTracks,
                 onlineSourceRepository.onlineTracks,
                 onlineSourceRepository.youtubeCachedTracks,
@@ -714,7 +714,7 @@ class PlaybackManager(
                 all
             }.catch { e ->
                 if (e is CancellationException) throw e
-                emit(emptyList())
+                emit(emptyList<Track>())
             }.collect { combinedTracks ->
                 playbackMutex.withLock {
                     if (queueEngine.currentSnapshot().activeQueue.isEmpty()) return@withLock
