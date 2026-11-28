@@ -83,6 +83,7 @@ class UserPreferencesRepository(context: Context) {
                     lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
                     lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
                     eqConfig = decodeEqConfig(prefs),
+                    audioBoostPercent = (prefs[Keys.AUDIO_BOOST_PERCENT] ?: 100).coerceIn(100, 200),
                     replayGainEnabled = prefs[Keys.REPLAY_GAIN_ENABLED] ?: false,
                     replayGainMode = decodeReplayGainMode(prefs[Keys.REPLAY_GAIN_MODE]),
                     totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
@@ -341,6 +342,11 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
+    suspend fun setAudioBoostPercent(percent: Int) {
+        val clamped = (percent.coerceIn(100, 200) / 5) * 5
+        dataStore.edit { it[Keys.AUDIO_BOOST_PERCENT] = clamped }
+    }
+
     suspend fun setReplayGainEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.REPLAY_GAIN_ENABLED] = enabled }
     }
@@ -492,6 +498,7 @@ class UserPreferencesRepository(context: Context) {
         val EQ_PRESET_ID = stringPreferencesKey("eq_preset_id")
         val EQ_BANDS_JSON = stringPreferencesKey("eq_bands_json")
         val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
+        val AUDIO_BOOST_PERCENT = intPreferencesKey("audio_boost_percent")
         val REPLAY_GAIN_ENABLED = booleanPreferencesKey("replay_gain_enabled")
         val REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         val TOTAL_LISTENED_MS = longPreferencesKey("total_listened_ms")

@@ -36,6 +36,7 @@ data class UserPreferences(
     val lastSourceLabel: String = "LIBRARY",
     val lastScanEpochMs: Long = 0L,
     val eqConfig: EqConfig = EqConfig(),
+    val audioBoostPercent: Int = 100,
     val replayGainEnabled: Boolean = false,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val totalListenedMs: Long = 0L,

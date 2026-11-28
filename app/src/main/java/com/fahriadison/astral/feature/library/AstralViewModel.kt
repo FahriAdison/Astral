@@ -271,6 +271,7 @@ class AstralViewModel(
                 old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
                 old.rememberLastQueue == new.rememberLastQueue &&
                 old.lastScanEpochMs == new.lastScanEpochMs &&
+                old.audioBoostPercent == new.audioBoostPercent &&
                 old.replayGainEnabled == new.replayGainEnabled &&
                 old.replayGainMode == new.replayGainMode &&
                 old.usbDacBitPerfectEnabled == new.usbDacBitPerfectEnabled &&
@@ -1286,6 +1287,12 @@ class AstralViewModel(
     fun setCustomAppWallpaperUri(uri: Uri?) {
         viewModelScope.launch {
             preferencesRepository.setCustomAppWallpaperUri(uri)
+        }
+    }
+
+    fun setAudioBoostPercent(percent: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setAudioBoostPercent(percent)
         }
     }
 

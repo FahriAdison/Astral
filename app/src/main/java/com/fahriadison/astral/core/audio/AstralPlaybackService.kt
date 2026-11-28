@@ -310,7 +310,7 @@ class AstralPlaybackService : MediaSessionService() {
             .setChannelId(NOTIFICATION_CHANNEL_ID)
             .setChannelName(R.string.playback_notification_channel_name)
             .build()
-        notificationProvider.setSmallIcon(R.drawable.ic_stat_astral)
+        notificationProvider.setSmallIcon(R.drawable.ic_notif_blackhole)
         setMediaNotificationProvider(notificationProvider)
 
         val audioAttributes = AudioAttributes.Builder()

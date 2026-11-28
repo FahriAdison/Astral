@@ -118,9 +118,9 @@ fun ArtworkMeshBackdrop(
                     srcSize = IntSize(bw, cropH)
                 }
                 val imageAlpha = when {
-                    scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> 0.86f
+                    scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> 0.94f
                     strongScrim -> 0.44f
-                    else -> 0.92f
+                    else -> 0.95f
                 }
                 drawImage(
                     image = bmp,
@@ -133,22 +133,22 @@ fun ArtworkMeshBackdrop(
             }
             val scrim = when {
                 scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.72f),
-                    0.50f to canvasColor.copy(alpha = 0.78f),
-                    1.0f to canvasColor.copy(alpha = 0.86f),
+                    0.0f to canvasColor.copy(alpha = 0.36f),
+                    0.40f to canvasColor.copy(alpha = 0.52f),
+                    1.0f to canvasColor.copy(alpha = 0.76f),
                 )
                 strongScrim -> Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.78f),
-                    0.50f to canvasColor.copy(alpha = 0.84f),
-                    1.0f to canvasColor.copy(alpha = 0.94f),
+                    0.0f to canvasColor.copy(alpha = 0.72f),
+                    0.50f to canvasColor.copy(alpha = 0.82f),
+                    1.0f to canvasColor.copy(alpha = 0.96f),
                 )
                 else -> Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.56f),
-                    0.18f to canvasColor.copy(alpha = 0.18f),
-                    0.46f to canvasColor.copy(alpha = 0.28f),
-                    0.62f to canvasColor.copy(alpha = 0.72f),
-                    0.80f to canvasColor.copy(alpha = 0.88f),
-                    1.0f to canvasColor.copy(alpha = 0.95f),
+                    0.0f to canvasColor.copy(alpha = 0.42f),
+                    0.18f to canvasColor.copy(alpha = 0.12f),
+                    0.46f to canvasColor.copy(alpha = 0.22f),
+                    0.62f to canvasColor.copy(alpha = 0.62f),
+                    0.80f to canvasColor.copy(alpha = 0.84f),
+                    1.0f to canvasColor.copy(alpha = 1.0f),
                 )
             }
             drawRect(brush = scrim)
@@ -193,8 +193,8 @@ private fun buildFullBleedBackdropBitmap(
         for (i in 0 until count) {
             rgbToHsl(pixels[i], hsl)
             if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) {
-                hsl[1] = (hsl[1] * 1.15f).coerceIn(0f, 0.80f)
-                hsl[2] = (hsl[2] * 0.44f + 0.10f).coerceIn(0.12f, 0.38f)
+                hsl[1] = (hsl[1] * 1.05f).coerceIn(0f, 0.85f)
+                hsl[2] = (hsl[2] * 0.58f + 0.12f).coerceIn(0.18f, 0.52f)
             } else {
                 hsl[1] = (hsl[1] * 1.28f).coerceIn(0f, 0.90f)
                 hsl[2] = (hsl[2] * 0.56f + 0.18f).coerceIn(0.20f, 0.54f)
@@ -202,10 +202,13 @@ private fun buildFullBleedBackdropBitmap(
             pixels[i] = hslToRgb(hsl)
         }
 
-        // Three separable box-blur passes approximate a Gaussian backdrop blur in O(w * h).
-        repeat(3) {
-            boxBlurHorizontal(pixels, scratch, w, h, radius = 10)
-            boxBlurVertical(scratch, pixels, w, h, radius = 10)
+        // Two passes of light separable box-blur for APP_WALLPAPER keeps photo clarity,
+        // while PLAYER profile uses three passes for smooth abstract mesh.
+        val passes = if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) 2 else 3
+        val blurRadius = if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) 6 else 10
+        repeat(passes) {
+            boxBlurHorizontal(pixels, scratch, w, h, radius = blurRadius)
+            boxBlurVertical(scratch, pixels, w, h, radius = blurRadius)
         }
 
         Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()

@@ -49,6 +49,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -374,6 +376,56 @@ fun SettingsScreen(
                             "Samakan level volume masing-masing track secara independen."
                         },
                         style = AstralTypography.SubtitleMeta,
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                val boostActive = prefs.audioBoostPercent > 100
+                SettingToggleRow(
+                    title = "Gain Boost (100% - 200%)",
+                    description = "Tingkatkan volume output independen dari EQ via DynamicsProcessing. Otomatis dibatasi limiter anti-clipping dan bypass saat Bit-Perfect.",
+                    checked = boostActive,
+                    onCheckedChange = { enable ->
+                        viewModel.setAudioBoostPercent(if (enable) 125 else 100)
+                    },
+                )
+                if (boostActive) {
+                    Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Level Boost",
+                            style = AstralTypography.TrackTitleList,
+                        )
+                        val boostDb = (20f * kotlin.math.log10(prefs.audioBoostPercent / 100f))
+                        Text(
+                            text = "${prefs.audioBoostPercent}% (+${String.format(java.util.Locale.US, "%.1f", boostDb)} dB)",
+                            style = AstralTypography.TechBadgeMono.copy(
+                                color = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                    }
+                    Slider(
+                        value = prefs.audioBoostPercent.toFloat(),
+                        onValueChange = { raw ->
+                            val stepSnapped = ((raw.coerceIn(100f, 200f) + 2.5f) / 5f).toInt() * 5
+                            if (stepSnapped != prefs.audioBoostPercent) {
+                                viewModel.setAudioBoostPercent(stepSnapped)
+                            }
+                        },
+                        valueRange = 100f..200f,
+                        steps = 19,
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = AstralColors.ScrubberInactive,
+                        ),
                     )
                 }
             }

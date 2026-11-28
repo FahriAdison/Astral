@@ -330,7 +330,7 @@ fun NowPlayingSheet(
                     // Only local media URIs; streaming audio URLs would be downloaded as fake artwork.
                     track.uri.takeIf { it.startsWith("content://") || it.startsWith("file://") }
                 }
-                if (fullScreenArtworkBackdrop && !usePureBlack &&
+                if (fullScreenArtworkBackdrop &&
                     (!backdropPrimary.isNullOrBlank() || !backdropFallback.isNullOrBlank())
                 ) {
                     ArtworkMeshBackdrop(

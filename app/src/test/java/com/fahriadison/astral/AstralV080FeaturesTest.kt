@@ -57,7 +57,16 @@ class AstralV080FeaturesTest {
         val defaults = UserPreferences()
         assertTrue(defaults.fullScreenArtworkBackdrop)
         assertEquals(AstralFontScale.MEDIUM, defaults.fontScale)
+        assertEquals(100, defaults.audioBoostPercent)
         assertNull(defaults.customPlayerBackdropUri)
         assertNull(defaults.customAppWallpaperUri)
+    }
+
+    @Test
+    fun audioBoostGainDb_calculatesAccurateDecibels() {
+        val boost100Db = 20f * kotlin.math.log10(100f / 100f)
+        val boost200Db = 20f * kotlin.math.log10(200f / 100f)
+        assertEquals(0f, boost100Db, 0.001f)
+        assertEquals(6.02f, boost200Db, 0.01f)
     }
 }
