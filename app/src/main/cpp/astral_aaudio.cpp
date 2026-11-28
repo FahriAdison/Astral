@@ -240,6 +240,19 @@ Java_com_fahriadison_astral_core_audio_NativeAAudioBridge_nativeGetPlaybackPosit
     return (activeRead * 1000000LL) / gHolder.sampleRate;
 }
 
+JNIEXPORT jint JNICALL
+Java_com_fahriadison_astral_core_audio_NativeAAudioBridge_nativeGetBufferSizeBytes(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(gHolder.mutex);
+    if (gHolder.stream == nullptr || gHolder.bytesPerFrame <= 0) {
+        return 0;
+    }
+    int32_t frames = AAudioStream_getBufferSizeInFrames(gHolder.stream);
+    if (frames <= 0) {
+        return 0;
+    }
+    return frames * gHolder.bytesPerFrame;
+}
+
 JNIEXPORT void JNICALL
 Java_com_fahriadison_astral_core_audio_NativeAAudioBridge_nativeMarkDetached(JNIEnv *, jobject) {
     gHolder.detached.store(true);

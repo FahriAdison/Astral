@@ -55,7 +55,6 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
-import com.fahriadison.astral.core.model.OnlineBrowseSource
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.folders.FoldersScreen
 import com.fahriadison.astral.feature.home.HomeScreen
@@ -339,7 +338,6 @@ fun AstralAppShell(
                     totalListenedMinutes = totalListenedMinutes,
                     onOpenYouTubeMusic = {
                         viewModel.selectLibrarySourceMode(LibrarySourceMode.ONLINE)
-                        viewModel.selectOnlineBrowseSource(OnlineBrowseSource.YOUTUBE_MUSIC)
                         navigateToTab(AstralRoutes.LIBRARY)
                     },
                 )
@@ -400,7 +398,6 @@ fun AstralAppShell(
                 val rawId = entry.arguments?.getString("albumId").orEmpty()
                 val albumId = AstralRoutes.decodeArg(rawId)
                 val album = uiState.albums.find { it.albumId == albumId }
-                    ?: uiState.onlineAlbums.find { it.albumId == albumId }
                 AlbumDetailScreen(
                     album = album,
                     uiState = uiState,
@@ -416,7 +413,6 @@ fun AstralAppShell(
                 val rawName = entry.arguments?.getString("artistName").orEmpty()
                 val artistName = AstralRoutes.decodeArg(rawName)
                 val artist = uiState.artists.find { it.name.equals(artistName, ignoreCase = true) }
-                    ?: uiState.onlineArtists.find { it.name.equals(artistName, ignoreCase = true) }
                 ArtistDetailScreen(
                     artist = artist,
                     uiState = uiState,
@@ -454,6 +450,7 @@ fun AstralAppShell(
                 eqEnabled = eqConfig.enabled,
                 sleepTimerState = sleepTimerState,
                 usePureBlack = uiState.preferences.usePureBlack,
+                fullScreenArtworkBackdrop = uiState.preferences.fullScreenArtworkBackdrop,
                 onDismiss = { showNowPlaying = false },
                 onTogglePlayPause = { viewModel.togglePlayPause() },
                 onSkipNext = { viewModel.skipToNext() },

@@ -13,6 +13,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -83,8 +84,19 @@ class AstralPlaybackService : MediaSessionService() {
             }
         }
 
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                syncAudioPipelineFromPlayer(exoPlayer)
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            syncAudioPipelineFromPlayer(exoPlayer)
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             prewarmNextYtTrack()
+            syncAudioPipelineFromPlayer(exoPlayer)
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
@@ -127,10 +139,10 @@ class AstralPlaybackService : MediaSessionService() {
             initializedTimestampMs: Long,
             initializationDurationMs: Long,
         ) {
-            val container = (application as? AstralApp)?.container ?: return
-            container.audioPipelineStatus.update { cur ->
-                cur.copy(decoderName = decoderName.ifBlank { null })
-            }
+            syncAudioPipelineFromPlayer(
+                player = exoPlayer,
+                decoderNameHint = decoderName.ifBlank { null },
+            )
         }
 
         override fun onAudioTrackInitialized(
@@ -157,10 +169,11 @@ class AstralPlaybackService : MediaSessionService() {
             } else {
                 null
             }
+            val encodingLabel = formatCEncoding(audioTrackConfig.encoding)
             container.audioPipelineStatus.update { cur ->
                 cur.copy(
                     audioTrackSampleRateHz = sampleRate ?: cur.audioTrackSampleRateHz,
-                    audioTrackEncoding = formatCEncoding(audioTrackConfig.encoding),
+                    audioTrackEncoding = encodingLabel ?: cur.audioTrackEncoding,
                     audioTrackChannels = channels ?: cur.audioTrackChannels,
                     bufferSizeBytes = bufferBytes ?: cur.bufferSizeBytes,
                     bufferDurationMs = bufferDurationMs ?: cur.bufferDurationMs,
@@ -168,6 +181,12 @@ class AstralPlaybackService : MediaSessionService() {
                     isTunneling = audioTrackConfig.tunneling,
                 )
             }
+            playbackManager.onAudioTrackConfigResolved(
+                trackId = exoPlayer?.currentMediaItem?.mediaId,
+                sampleRateHz = sampleRate,
+                channelCount = channels,
+            )
+            syncAudioPipelineFromPlayer(exoPlayer)
         }
 
         override fun onAudioInputFormatChanged(
@@ -179,11 +198,42 @@ class AstralPlaybackService : MediaSessionService() {
                 trackId = exoPlayer?.currentMediaItem?.mediaId,
                 format = format,
             )
-            if (format.sampleMimeType == MimeTypes.AUDIO_RAW) {
-                (application as? AstralApp)?.container?.audioPipelineStatus?.update { cur ->
-                    if (cur.decoderName == null) cur.copy(decoderName = "PCM Pass-Through") else cur
-                }
+            val decoderHint = when {
+                !decoderReuseEvaluation?.decoderName.isNullOrBlank() -> decoderReuseEvaluation?.decoderName
+                format.sampleMimeType == MimeTypes.AUDIO_RAW -> "PCM Pass-Through"
+                else -> null
             }
+            syncAudioPipelineFromPlayer(exoPlayer, decoderNameHint = decoderHint)
+        }
+    }
+
+    private fun syncAudioPipelineFromPlayer(
+        player: ExoPlayer?,
+        decoderNameHint: String? = null,
+    ) {
+        val container = (application as? AstralApp)?.container ?: return
+        val audioFormat = player?.audioFormat
+        val formatRate = audioFormat?.sampleRate?.takeIf { it > 0 }
+        val formatChannels = audioFormat?.channelCount?.takeIf { it > 0 }
+        val formatEncoding = audioFormat?.pcmEncoding
+            ?.takeIf { it != Format.NO_VALUE && it != C.ENCODING_INVALID }
+            ?.let(::formatCEncoding)
+        val rawPassThrough = audioFormat?.sampleMimeType == MimeTypes.AUDIO_RAW
+        val fallbackDecoder = when {
+            rawPassThrough -> "PCM Pass-Through"
+            !audioFormat?.codecs.isNullOrBlank() -> audioFormat?.codecs
+            !audioFormat?.sampleMimeType.isNullOrBlank() -> audioFormat?.sampleMimeType
+            else -> null
+        }
+        container.audioPipelineStatus.update { cur ->
+            val resolvedDecoder = decoderNameHint?.takeIf { it.isNotBlank() }
+                ?: if (rawPassThrough) "PCM Pass-Through" else (cur.decoderName ?: fallbackDecoder)
+            cur.copy(
+                decoderName = resolvedDecoder,
+                audioTrackSampleRateHz = cur.audioTrackSampleRateHz ?: formatRate,
+                audioTrackChannels = cur.audioTrackChannels ?: formatChannels,
+                audioTrackEncoding = cur.audioTrackEncoding ?: formatEncoding,
+            )
         }
     }
 
@@ -223,8 +273,9 @@ class AstralPlaybackService : MediaSessionService() {
                 equalizerController.eqConfig,
                 equalizerController.status,
                 container.usbDacStatus,
-            ) { eqCfg, eqStat, usbStatus ->
-                formatDspStatus(eqCfg, eqStat, usbStatus.isBitPerfectActive)
+                equalizerController.replayGainStatus,
+            ) { eqCfg, eqStat, usbStatus, rgGainDb ->
+                formatDspStatus(eqCfg, eqStat, usbStatus.isBitPerfectActive, rgGainDb)
             }
                 .distinctUntilChanged()
                 .catch { e ->
@@ -301,15 +352,15 @@ class AstralPlaybackService : MediaSessionService() {
                         equalizerController.setBitPerfectBypass(bypass)
                     },
                     bluetoothMonitor = container.bluetoothAudioMonitor,
-                    onSinkConfigChanged = { bufBytes, sr, bits, resamplerLabel ->
+                    onSinkConfigChanged = { bufBytes, sr, bits, channels, resamplerLabel ->
                         container.audioPipelineStatus.update { cur ->
-                            val channels = cur.audioTrackChannels ?: 2
+                            val effectiveChannels = channels ?: cur.audioTrackChannels ?: 2
                             val bytesPerSample = if (bits != null && bits > 0) (bits + 7) / 8 else 2
                             val durationMs = if (
                                 resamplerLabel.startsWith("AAudio") &&
                                 sr != null && sr > 0 && bufBytes > 0
                             ) {
-                                ((bufBytes.toLong() * 1000L) / (sr.toLong() * channels * bytesPerSample))
+                                ((bufBytes.toLong() * 1000L) / (sr.toLong() * effectiveChannels * bytesPerSample))
                                     .toInt()
                                     .takeIf { it >= 0 }
                             } else {
@@ -318,10 +369,11 @@ class AstralPlaybackService : MediaSessionService() {
                             cur.copy(
                                 resamplerStatus = resamplerLabel,
                                 audioTrackSampleRateHz = sr ?: cur.audioTrackSampleRateHz,
+                                audioTrackChannels = channels ?: cur.audioTrackChannels,
                                 audioTrackEncoding = if (resamplerLabel.startsWith("AAudio") && bits != null) {
                                     "AAudio PCM $bits-bit"
                                 } else {
-                                    cur.audioTrackEncoding
+                                    cur.audioTrackEncoding ?: bits?.let { "PCM $it-bit" }
                                 },
                                 bufferSizeBytes = bufBytes.takeIf { it > 0 } ?: cur.bufferSizeBytes,
                                 bufferDurationMs = durationMs ?: cur.bufferDurationMs,
@@ -430,7 +482,6 @@ class AstralPlaybackService : MediaSessionService() {
             .setBitmapLoader(
                 AstralMediaSessionBitmapLoader(
                     context = applicationContext,
-                    onlineSourceRepository = container.onlineSourceRepository,
                 ),
             )
             .build()
@@ -504,9 +555,20 @@ class AstralPlaybackService : MediaSessionService() {
         eqConfig: EqConfig,
         eqStatus: EqualizerRuntimeStatus,
         bitPerfectBypassed: Boolean,
+        replayGainDb: Float? = null,
     ): String {
         if (bitPerfectBypassed) return "Bypassed (Bit-Perfect)"
-        if (!eqConfig.enabled) return "Off (Unity Gain)"
+        val rgFormatted = replayGainDb?.let { g ->
+            val sign = if (g >= 0f) "+" else ""
+            "$sign${String.format(java.util.Locale.US, "%.1f", g)} dB"
+        }
+        if (!eqConfig.enabled) {
+            return if (rgFormatted != null) {
+                "ReplayGain ($rgFormatted)"
+            } else {
+                "Off (Unity Gain)"
+            }
+        }
         val engine = when {
             eqStatus.usingDynamicsProcessing -> "DynamicsProcessing"
             eqStatus.usingLegacyEqualizer -> "Equalizer API"
@@ -515,7 +577,11 @@ class AstralPlaybackService : MediaSessionService() {
         val presetName = com.fahriadison.astral.core.model.EqPresets.BUILT_INS
             .firstOrNull { it.id == eqConfig.presetId }?.name
             ?: eqConfig.presetId.replaceFirstChar { it.uppercase() }
-        return "10-Band $engine · $presetName"
+        return if (rgFormatted != null) {
+            "10-Band $engine · $presetName · RG $rgFormatted"
+        } else {
+            "10-Band $engine · $presetName"
+        }
     }
 
     private fun encodingBytesPerSample(encoding: Int): Int {
@@ -528,18 +594,26 @@ class AstralPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun formatCEncoding(encoding: Int): String {
+    private fun formatCEncoding(encoding: Int): String? {
+        if (encoding == Format.NO_VALUE || encoding == C.ENCODING_INVALID || encoding <= 0) {
+            return null
+        }
         return when (encoding) {
             C.ENCODING_PCM_16BIT -> "PCM 16-bit"
             C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "PCM 24-bit"
             C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "PCM 32-bit"
             C.ENCODING_PCM_FLOAT -> "PCM Float 32-bit"
             C.ENCODING_PCM_8BIT -> "PCM 8-bit"
-            C.ENCODING_AC3 -> "AC-3"
-            C.ENCODING_E_AC3 -> "E-AC-3"
+            C.ENCODING_MP3 -> "MP3 Offload"
+            C.ENCODING_AC3 -> "AC-3 Offload"
+            C.ENCODING_E_AC3 -> "E-AC-3 Offload"
+            C.ENCODING_E_AC3_JOC -> "E-AC-3 JOC"
+            C.ENCODING_DTS -> "DTS Offload"
+            C.ENCODING_DTS_HD -> "DTS-HD Offload"
+            C.ENCODING_DOLBY_TRUEHD -> "TrueHD Offload"
             C.ENCODING_AAC_LC, C.ENCODING_AAC_HE_V1, C.ENCODING_AAC_HE_V2 -> "AAC Offload"
             C.ENCODING_OPUS -> "Opus Offload"
-            else -> "Unknown ($encoding)"
+            else -> "Audio Encoding #$encoding"
         }
     }
 
@@ -559,17 +633,6 @@ class AstralPlaybackService : MediaSessionService() {
                 uri.host.equals("ytmusic", ignoreCase = true)
             ) {
                 return openYouTubeMusicWithFallback(dataSpec, uri)
-            }
-            if (uri.scheme.equals("astral", ignoreCase = true) &&
-                uri.host.equals("remote", ignoreCase = true)
-            ) {
-                val resolved = container.onlineSourceRepository.resolveStreamSpec(uri)
-                    ?: throw IOException("Stream server pribadi tidak tersedia")
-                val targetSpec = dataSpec.buildUpon()
-                    .setUri(Uri.parse(resolved.url))
-                    .setHttpRequestHeaders(resolved.headers)
-                    .build()
-                return baseDataSource.open(targetSpec)
             }
             return baseDataSource.open(dataSpec)
         }

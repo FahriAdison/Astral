@@ -125,7 +125,7 @@ fun SearchScreen(
             }
         }
 
-        if (!uiState.hasAudioPermission && uiState.allOnlineTracks.isEmpty() && !ytEnabled) {
+        if (!uiState.hasAudioPermission && !ytEnabled) {
             AstralPermissionState(
                 permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                 onGrantPermission = onRequestPermission,
@@ -372,7 +372,7 @@ fun SearchScreen(
                     if (liveLocalTracks.isNotEmpty()) {
                         item(key = "tracks_header") {
                             SectionLabel(
-                                text = "LAGU LOKAL & SERVER (${liveLocalTracks.size})",
+                                text = "LAGU LOKAL (${liveLocalTracks.size})",
                                 isFirst = results.artists.isEmpty() && results.albums.isEmpty(),
                             )
                         }
@@ -591,14 +591,12 @@ fun SearchScreen(
         ytSearchState.page.tracks,
         uiState.searchResults.tracks,
         uiState.allTracks,
-        uiState.allOnlineTracks,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
             val found = ytSearchState.page.tracks.find { it.id == id }
                 ?: uiState.searchResults.tracks.find { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
-                ?: uiState.allOnlineTracks.find { it.id == id }
             found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
         }
     }
@@ -608,7 +606,7 @@ fun SearchScreen(
             val ytList = ytSearchState.page.tracks.map { it.copy(isFavorite = it.id in favoriteIds) }
             if (ytList.any { it.id == selectedTrack.id }) ytList else listOf(selectedTrack)
         } else {
-            uiState.searchResults.tracks.ifEmpty { uiState.allTracks + uiState.allOnlineTracks }
+            uiState.searchResults.tracks.ifEmpty { uiState.allTracks }
         }
         val idx = list.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(

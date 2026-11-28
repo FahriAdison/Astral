@@ -87,6 +87,7 @@ import com.fahriadison.astral.core.model.AudioOutputRouteType
 import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqPresets
+import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.updater.ApkInstallLaunchResult
@@ -118,15 +119,10 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var folderDialogType by rememberSaveable { mutableStateOf<FolderRuleType?>(null) }
-    var showOnlineDialog by rememberSaveable { mutableStateOf(false) }
-    var editingServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var installStatusNote by rememberSaveable { mutableStateOf<String?>(null) }
 
     val usbDacStatus by viewModel.usbDacStatus.collectAsStateWithLifecycle()
     val audioPipelineStatus by viewModel.audioPipelineStatus.collectAsStateWithLifecycle()
-    val onlineServers by viewModel.onlineServers.collectAsStateWithLifecycle()
-    val isSyncingOnline by viewModel.isSyncingOnline.collectAsStateWithLifecycle()
-    val onlineSyncError by viewModel.onlineSyncError.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val prefs = uiState.preferences
 
@@ -225,6 +221,17 @@ fun SettingsScreen(
                     checked = prefs.dynamicArtworkAccent,
                     onCheckedChange = viewModel::setDynamicArtworkAccent,
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Latar Sampul Layar Penuh",
+                    description = "Tampilkan sampul buram sebagai latar layar putar penuh, atau warna solid bila nonaktif.",
+                    checked = prefs.fullScreenArtworkBackdrop,
+                    onCheckedChange = viewModel::setFullScreenArtworkBackdrop,
+                )
             }
         }
 
@@ -245,6 +252,47 @@ fun SettingsScreen(
                     icon = Icons.Rounded.GraphicEq,
                     onClick = onOpenEqualizer,
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Normalisasi Volume (ReplayGain)",
+                    description = "Seimbangkan kenyaringan antar lagu (-18 LUFS), otomatis nonaktif pada USB DAC Bit-Perfect.",
+                    checked = prefs.replayGainEnabled,
+                    onCheckedChange = viewModel::setReplayGainEnabled,
+                )
+                if (prefs.replayGainEnabled) {
+                    Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                    Text(
+                        text = "Mode normalisasi",
+                        style = AstralTypography.TrackTitleList,
+                    )
+                    Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                        verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                    ) {
+                        ReplayGainMode.entries.forEach { mode ->
+                            AstralFilterChip(
+                                label = mode.label,
+                                selected = prefs.replayGainMode == mode,
+                                onClick = { viewModel.setReplayGainMode(mode) },
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (prefs.replayGainMode == ReplayGainMode.ALBUM) {
+                            "Pertahankan dinamika relatif antar track di dalam satu album."
+                        } else {
+                            "Samakan level volume masing-masing track secara independen."
+                        },
+                        style = AstralTypography.SubtitleMeta,
+                    )
+                }
             }
         }
 
@@ -342,27 +390,6 @@ fun SettingsScreen(
                     description = "Ambil lirik tersinkronisasi dari lrclib.net bila .lrc lokal atau tag tersemat tidak ditemukan.",
                     checked = prefs.onlineLyricsEnabled,
                     onCheckedChange = viewModel::setOnlineLyricsEnabled,
-                )
-                HorizontalDivider(
-                    color = AstralColors.BorderSubtle,
-                    modifier = Modifier.padding(vertical = AstralSpacing.Md),
-                )
-                OnlineSourcesSection(
-                    servers = onlineServers,
-                    isSyncing = isSyncingOnline,
-                    syncError = onlineSyncError,
-                    onAddClick = {
-                        editingServerId = null
-                        showOnlineDialog = true
-                    },
-                    onSyncAll = { viewModel.syncOnlineServers() },
-                    onTestServer = { id -> viewModel.testSavedOnlineServer(id) },
-                    onToggleEnabled = { id, enabled -> viewModel.setOnlineServerEnabled(id, enabled) },
-                    onEditServer = { server ->
-                        editingServerId = server.id
-                        showOnlineDialog = true
-                    },
-                    onRemoveServer = { id -> viewModel.removeOnlineServer(id) },
                 )
             }
         }
@@ -510,7 +537,7 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                 Text(
-                    text = "Pemutar audio lokal, USB DAC Bit-Perfect, Bluetooth Hi-Res, serta streaming YouTube Music & server pribadi berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
+                    text = "Pemutar audio lokal, USB DAC Bit-Perfect, Bluetooth Hi-Res, serta streaming YouTube Music berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
                     style = AstralTypography.SubtitleMeta,
                 )
                 HorizontalDivider(
@@ -595,27 +622,6 @@ fun SettingsScreen(
                     viewModel.addExcludedFolder(path)
                 }
                 folderDialogType = null
-            },
-        )
-    }
-
-    if (showOnlineDialog) {
-        val editingServer = remember(editingServerId, onlineServers) {
-            editingServerId?.let { id ->
-                onlineServers.firstOrNull { it.config.id == id }?.config
-            }
-        }
-        OnlineServerEditorDialog(
-            existing = editingServer,
-            onDismiss = {
-                showOnlineDialog = false
-                editingServerId = null
-            },
-            onTestConnection = { type, url, user, pass ->
-                viewModel.testOnlineServerConnection(type, url, user, pass)
-            },
-            onSaveServer = { id, type, srvName, url, user, pass ->
-                viewModel.saveOnlineServer(id, type, srvName, url, user, pass)
             },
         )
     }

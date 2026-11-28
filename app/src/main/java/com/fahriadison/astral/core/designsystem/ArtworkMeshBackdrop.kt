@@ -18,16 +18,16 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import com.fahriadison.astral.AstralApp
 import com.fahriadison.astral.core.audio.AstralRemoteArtFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private object ArtworkMeshCache {
-    private val cache = LruCache<String, ImageBitmap>(24)
+private object ArtworkBackdropCache {
+    private val cache = LruCache<String, ImageBitmap>(16)
 
     fun get(uri: String): ImageBitmap? = cache.get(uri)
 
@@ -37,172 +37,214 @@ private object ArtworkMeshCache {
 }
 
 /**
- * Renders a precomputed 32x32 soft-sampled artwork color mesh underneath a dark obsidian scrim.
- * Keeps GPU fill rate flat (zero runtime RenderEffect shaders) for 4 GB RAM devices.
+ * Full-bleed blurred & lifted artwork backdrop with a WCAG AA vertical scrim.
+ * Pre-blurs a 144px off-thread bitmap via a 3-pass separable box blur so zero GPU
+ * RenderEffect layers nest behind Haze glass sheets on 4 GB RAM devices.
  */
 @Composable
 fun ArtworkMeshBackdrop(
     artworkUri: String?,
     canvasColor: Color,
     modifier: Modifier = Modifier,
+    fullScreenArtworkBackdrop: Boolean = true,
+    strongScrim: Boolean = false,
 ) {
     val context = LocalContext.current
-    val meshBitmap by produceState<Pair<String?, ImageBitmap?>>(
-        initialValue = artworkUri to artworkUri?.let { ArtworkMeshCache.get(it) },
-        key1 = artworkUri,
+    val activeUri = if (fullScreenArtworkBackdrop) artworkUri else null
+    val backdropState by produceState<Pair<String?, ImageBitmap?>>(
+        initialValue = activeUri to activeUri?.let { ArtworkBackdropCache.get(it) },
+        key1 = activeUri,
     ) {
-        if (artworkUri.isNullOrBlank()) {
+        if (activeUri.isNullOrBlank()) {
             value = null to null
             return@produceState
         }
-        ArtworkMeshCache.get(artworkUri)?.let { cached ->
-            value = artworkUri to cached
+        ArtworkBackdropCache.get(activeUri)?.let { cached ->
+            value = activeUri to cached
             return@produceState
         }
         val built = withContext(Dispatchers.IO) {
-            buildDarkObsidianMeshBitmap(context.applicationContext, artworkUri)
+            buildFullBleedBackdropBitmap(context.applicationContext, activeUri)
         }
         if (built != null) {
-            ArtworkMeshCache.put(artworkUri, built)
+            ArtworkBackdropCache.put(activeUri, built)
         }
-        value = artworkUri to built
+        value = activeUri to built
     }
 
     Crossfade(
-        targetState = meshBitmap.second,
-        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
-        label = "artwork_mesh_crossfade",
+        targetState = backdropState.second,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "artwork_backdrop_crossfade",
         modifier = modifier,
     ) { bmp ->
         Canvas(modifier = Modifier.fillMaxSize()) {
-            if (bmp != null) {
+            drawRect(color = canvasColor)
+            val canvasW = size.width.roundToInt().coerceAtLeast(1)
+            val canvasH = size.height.roundToInt().coerceAtLeast(1)
+            if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                val bw = bmp.width
+                val bh = bmp.height
+                val canvasAspect = canvasW.toFloat() / canvasH.toFloat()
+                val bmpAspect = bw.toFloat() / bh.toFloat()
+                val srcOffset: IntOffset
+                val srcSize: IntSize
+                if (bmpAspect > canvasAspect) {
+                    val cropW = (bh * canvasAspect).roundToInt().coerceIn(1, bw)
+                    srcOffset = IntOffset(((bw - cropW) / 2).coerceAtLeast(0), 0)
+                    srcSize = IntSize(cropW, bh)
+                } else {
+                    val cropH = (bw / canvasAspect).roundToInt().coerceIn(1, bh)
+                    srcOffset = IntOffset(0, ((bh - cropH) / 2).coerceAtLeast(0))
+                    srcSize = IntSize(bw, cropH)
+                }
                 drawImage(
                     image = bmp,
-                    dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
-                    alpha = 0.55f,
-                    filterQuality = FilterQuality.Low,
+                    srcOffset = srcOffset,
+                    srcSize = srcSize,
+                    dstSize = IntSize(canvasW, canvasH),
+                    alpha = if (strongScrim) 0.36f else 0.78f,
+                    filterQuality = FilterQuality.Medium,
                 )
             }
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.52f),
-                    0.45f to canvasColor.copy(alpha = 0.72f),
-                    0.82f to canvasColor.copy(alpha = 0.94f),
+            val scrim = if (strongScrim) {
+                Brush.verticalGradient(
+                    0.0f to canvasColor.copy(alpha = 0.84f),
+                    0.50f to canvasColor.copy(alpha = 0.88f),
+                    1.0f to canvasColor.copy(alpha = 0.96f),
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.0f to canvasColor.copy(alpha = 0.68f),
+                    0.18f to canvasColor.copy(alpha = 0.42f),
+                    0.48f to canvasColor.copy(alpha = 0.56f),
+                    0.72f to canvasColor.copy(alpha = 0.84f),
+                    0.90f to canvasColor.copy(alpha = 0.95f),
                     1.0f to canvasColor,
-                ),
-            )
+                )
+            }
+            drawRect(brush = scrim)
         }
     }
 }
 
-private fun buildDarkObsidianMeshBitmap(context: Context, artworkUri: String): ImageBitmap? {
-    val onlineRepo = (context.applicationContext as? AstralApp)?.container?.onlineSourceRepository
-    val source = AstralRemoteArtFetcher.decodeSampledBitmap(
+private fun buildFullBleedBackdropBitmap(context: Context, artworkUri: String): ImageBitmap? {
+    val decoded = AstralRemoteArtFetcher.decodeSampledBitmap(
         context = context,
-        onlineSourceRepository = onlineRepo,
         artworkUri = artworkUri,
-        targetPx = 96,
+        targetPx = 192,
         maxRemoteBytes = 2 * 1024 * 1024,
     ) ?: return null
 
+    var scaled: Bitmap? = null
     return try {
-        val w = source.width
-        val h = source.height
-        val srcPixels = IntArray(w * h)
-        source.getPixels(srcPixels, 0, w, 0, 0, w, h)
+        val maxSide = 144
+        val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
+        val targetW = ((decoded.width.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
+        val targetH = ((decoded.height.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
+        scaled = if (decoded.width == targetW && decoded.height == targetH) {
+            decoded
+        } else {
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        }
 
-        val grid = 6
-        val gridR = FloatArray(grid * grid)
-        val gridG = FloatArray(grid * grid)
-        val gridB = FloatArray(grid * grid)
+        val w = scaled.width
+        val h = scaled.height
+        val count = w * h
+        val pixels = IntArray(count)
+        val scratch = IntArray(count)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+
         val hsl = FloatArray(3)
-
-        for (gy in 0 until grid) {
-            val yStart = (gy * h) / grid
-            val yEnd = (((gy + 1) * h) / grid).coerceAtLeast(yStart + 1)
-            for (gx in 0 until grid) {
-                val xStart = (gx * w) / grid
-                val xEnd = (((gx + 1) * w) / grid).coerceAtLeast(xStart + 1)
-                var sumR = 0L
-                var sumG = 0L
-                var sumB = 0L
-                var count = 0
-                for (y in yStart until yEnd) {
-                    val rowOffset = y * w
-                    for (x in xStart until xEnd) {
-                        val px = srcPixels[rowOffset + x]
-                        sumR += (px shr 16) and 0xFF
-                        sumG += (px shr 8) and 0xFF
-                        sumB += px and 0xFF
-                        count++
-                    }
-                }
-                val safeCount = count.coerceAtLeast(1)
-                val avgRgb = ((sumR / safeCount).toInt() shl 16) or
-                    ((sumG / safeCount).toInt() shl 8) or
-                    (sumB / safeCount).toInt() or
-                    (0xFF shl 24)
-                rgbToHsl(avgRgb, hsl)
-                hsl[1] = (hsl[1] * 1.15f).coerceIn(0f, 0.72f)
-                hsl[2] = hsl[2].coerceIn(0.06f, 0.24f)
-                val clamped = hslToRgb(hsl)
-                val idx = gy * grid + gx
-                gridR[idx] = ((clamped shr 16) and 0xFF).toFloat()
-                gridG[idx] = ((clamped shr 8) and 0xFF).toFloat()
-                gridB[idx] = (clamped and 0xFF).toFloat()
-            }
+        for (i in 0 until count) {
+            rgbToHsl(pixels[i], hsl)
+            hsl[1] = (hsl[1] * 1.24f).coerceIn(0f, 0.85f)
+            hsl[2] = (hsl[2] * 1.12f).coerceIn(0.08f, 0.42f)
+            pixels[i] = hslToRgb(hsl)
         }
 
-        val meshSize = 32
-        val outPixels = IntArray(meshSize * meshSize)
-        val maxGrid = (grid - 1).toFloat()
-        for (y in 0 until meshSize) {
-            val fy = (y.toFloat() / (meshSize - 1)) * maxGrid
-            val y0 = fy.toInt().coerceIn(0, grid - 1)
-            val y1 = (y0 + 1).coerceAtMost(grid - 1)
-            val wy = smoothstep(fy - y0)
-            for (x in 0 until meshSize) {
-                val fx = (x.toFloat() / (meshSize - 1)) * maxGrid
-                val x0 = fx.toInt().coerceIn(0, grid - 1)
-                val x1 = (x0 + 1).coerceAtMost(grid - 1)
-                val wx = smoothstep(fx - x0)
-
-                val r = bilerp(gridR, grid, x0, x1, y0, y1, wx, wy).roundToInt().coerceIn(0, 255)
-                val g = bilerp(gridG, grid, x0, x1, y0, y1, wx, wy).roundToInt().coerceIn(0, 255)
-                val b = bilerp(gridB, grid, x0, x1, y0, y1, wx, wy).roundToInt().coerceIn(0, 255)
-                outPixels[y * meshSize + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            }
+        // Three separable box-blur passes approximate a Gaussian backdrop blur in O(w * h).
+        repeat(3) {
+            boxBlurHorizontal(pixels, scratch, w, h, radius = 12)
+            boxBlurVertical(scratch, pixels, w, h, radius = 12)
         }
 
-        val meshBmp = Bitmap.createBitmap(outPixels, meshSize, meshSize, Bitmap.Config.ARGB_8888)
-        meshBmp.asImageBitmap()
+        Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
     } catch (_: Exception) {
         null
     } finally {
-        if (!source.isRecycled) {
-            source.recycle()
+        if (scaled != null && scaled !== decoded && !scaled.isRecycled) {
+            scaled.recycle()
+        }
+        if (!decoded.isRecycled) {
+            decoded.recycle()
         }
     }
 }
 
-private fun smoothstep(t: Float): Float {
-    val c = t.coerceIn(0f, 1f)
-    return c * c * (3f - 2f * c)
+private fun boxBlurHorizontal(
+    src: IntArray,
+    dst: IntArray,
+    width: Int,
+    height: Int,
+    radius: Int,
+) {
+    val window = radius * 2 + 1
+    for (y in 0 until height) {
+        val rowOffset = y * width
+        var rSum = 0
+        var gSum = 0
+        var bSum = 0
+        for (i in -radius..radius) {
+            val px = src[rowOffset + i.coerceIn(0, width - 1)]
+            rSum += (px shr 16) and 0xFF
+            gSum += (px shr 8) and 0xFF
+            bSum += px and 0xFF
+        }
+        for (x in 0 until width) {
+            dst[rowOffset + x] = (0xFF shl 24) or
+                ((rSum / window) shl 16) or
+                ((gSum / window) shl 8) or
+                (bSum / window)
+            val addPx = src[rowOffset + (x + radius + 1).coerceIn(0, width - 1)]
+            val subPx = src[rowOffset + (x - radius).coerceIn(0, width - 1)]
+            rSum += ((addPx shr 16) and 0xFF) - ((subPx shr 16) and 0xFF)
+            gSum += ((addPx shr 8) and 0xFF) - ((subPx shr 8) and 0xFF)
+            bSum += (addPx and 0xFF) - (subPx and 0xFF)
+        }
+    }
 }
 
-private fun bilerp(
-    grid: FloatArray,
-    stride: Int,
-    x0: Int,
-    x1: Int,
-    y0: Int,
-    y1: Int,
-    wx: Float,
-    wy: Float,
-): Float {
-    val top = grid[y0 * stride + x0] * (1f - wx) + grid[y0 * stride + x1] * wx
-    val bottom = grid[y1 * stride + x0] * (1f - wx) + grid[y1 * stride + x1] * wx
-    return top * (1f - wy) + bottom * wy
+private fun boxBlurVertical(
+    src: IntArray,
+    dst: IntArray,
+    width: Int,
+    height: Int,
+    radius: Int,
+) {
+    val window = radius * 2 + 1
+    for (x in 0 until width) {
+        var rSum = 0
+        var gSum = 0
+        var bSum = 0
+        for (i in -radius..radius) {
+            val px = src[i.coerceIn(0, height - 1) * width + x]
+            rSum += (px shr 16) and 0xFF
+            gSum += (px shr 8) and 0xFF
+            bSum += px and 0xFF
+        }
+        for (y in 0 until height) {
+            dst[y * width + x] = (0xFF shl 24) or
+                ((rSum / window) shl 16) or
+                ((gSum / window) shl 8) or
+                (bSum / window)
+            val addPx = src[(y + radius + 1).coerceIn(0, height - 1) * width + x]
+            val subPx = src[(y - radius).coerceIn(0, height - 1) * width + x]
+            rSum += ((addPx shr 16) and 0xFF) - ((subPx shr 16) and 0xFF)
+            gSum += ((addPx shr 8) and 0xFF) - ((subPx shr 8) and 0xFF)
+            bSum += (addPx and 0xFF) - (subPx and 0xFF)
+        }
+    }
 }
 
 private fun rgbToHsl(rgb: Int, out: FloatArray) {

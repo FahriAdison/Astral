@@ -89,17 +89,11 @@ fun TrackSourceBadge(
     val borderColor: Color
     val contentColor: Color
     when {
-        track.isYouTubeMusic -> {
+        track.isYouTubeMusic || track.isOnline -> {
             label = "YT"
             containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
             borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
             contentColor = MaterialTheme.colorScheme.primary
-        }
-        track.isOnline -> {
-            label = "SRV"
-            containerColor = AstralColors.Surface2
-            borderColor = AstralColors.BorderSubtle
-            contentColor = AstralColors.TextSecondary
         }
         else -> {
             label = "LOCAL"
@@ -379,14 +373,17 @@ fun TrackDetailSheet(
             AstralSurfaceCard(emphasized = true) {
                 DetailLine(label = "Duration", value = track.formattedDuration())
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
-                DetailLine(label = "Size", value = formatFileSize(track.sizeBytes))
+                DetailLine(
+                    label = "Size",
+                    value = if (track.isOnline && track.sizeBytes <= 0L) "Streaming" else formatFileSize(track.sizeBytes),
+                )
                 if (track.mimeType.isNotBlank()) {
                     Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                     DetailLine(label = "MIME", value = track.mimeType)
                 }
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                 DetailLine(
-                    label = if (track.uri.startsWith("astral://")) "Remote Source" else "Folder",
+                    label = if (track.uri.startsWith("astral://")) "Sumber Online" else "Folder",
                     value = track.folderPath,
                 )
             }

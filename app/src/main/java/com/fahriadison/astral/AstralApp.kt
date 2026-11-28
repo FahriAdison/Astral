@@ -23,7 +23,7 @@ class AstralApp : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(context)
             .components {
-                add(AstralRemoteArtFetcher.Factory(container.onlineSourceRepository))
+                add(AstralRemoteArtFetcher.Factory())
             }
             .memoryCache {
                 MemoryCache.Builder()

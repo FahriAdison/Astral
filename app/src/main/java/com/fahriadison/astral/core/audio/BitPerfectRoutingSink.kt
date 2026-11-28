@@ -32,7 +32,7 @@ class BitPerfectRoutingSink(
     private val onStatusChanged: (UsbDacRuntimeStatus) -> Unit,
     private val onBitPerfectBypassChanged: (Boolean) -> Unit,
     private val bluetoothMonitor: BluetoothAudioMonitor? = null,
-    private val onSinkConfigChanged: ((bufferSizeBytes: Int, sampleRateHz: Int?, bitDepth: Int?, resamplerLabel: String) -> Unit)? = null,
+    private val onSinkConfigChanged: ((bufferSizeBytes: Int, sampleRateHz: Int?, bitDepth: Int?, channelCount: Int?, resamplerLabel: String) -> Unit)? = null,
 ) : ForwardingAudioSink(normalSink) {
 
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -83,6 +83,7 @@ class BitPerfectRoutingSink(
     private var activeTransportMode: UsbDacTransportMode = UsbDacTransportMode.NORMAL_MIXER
     private var activeSampleRateHz: Int? = null
     private var activeBitDepth: Int? = null
+    private var activeChannelCount: Int? = null
     private var activeMixerDevice: AudioDeviceInfo? = null
     private var activeMixerPlatformAttrs: PlatformAudioAttributes? = null
 
@@ -181,6 +182,8 @@ class BitPerfectRoutingSink(
         ) {
             val targetBitDepth = pcmEncodingToBitDepth(inputFormat.pcmEncoding)
 
+            val channelCount = inputFormat.channelCount.takeIf { it > 0 }
+
             // Tier 1: Android 14+ official Bit-Perfect mixer attributes on USB DAC
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
                 tryActivateApi34BitPerfectMixer(usbDevice, inputFormat)
@@ -192,6 +195,7 @@ class BitPerfectRoutingSink(
                     activeTransportMode = UsbDacTransportMode.BIT_PERFECT_MIXER
                     activeSampleRateHz = inputFormat.sampleRate.takeIf { it > 0 }
                     activeBitDepth = targetBitDepth
+                    activeChannelCount = channelCount
                     snapshotStatusLocked(
                         activeDevice = deviceSummary,
                         mode = UsbDacTransportMode.BIT_PERFECT_MIXER,
@@ -206,6 +210,7 @@ class BitPerfectRoutingSink(
                     specifiedBufferSize,
                     inputFormat.sampleRate.takeIf { it > 0 },
                     targetBitDepth,
+                    channelCount,
                     "Bypassed · Android 14+ Bit-Perfect USB Mixer",
                 )
                 return
@@ -223,6 +228,7 @@ class BitPerfectRoutingSink(
                     requireExclusive = true,
                 )
                 if (exRes == NativeAAudioBridge.OPEN_EXCLUSIVE) {
+                    val nativeBufBytes = NativeAAudioBridge.getBufferSizeBytes().takeIf { it > 0 } ?: specifiedBufferSize
                     val snapshot = synchronized(stateLock) {
                         usingNativeAAudio = true
                         nativeStreamStarted = false
@@ -232,6 +238,7 @@ class BitPerfectRoutingSink(
                         activeTransportMode = UsbDacTransportMode.AAUDIO_EXCLUSIVE
                         activeSampleRateHz = inputFormat.sampleRate
                         activeBitDepth = targetBitDepth
+                        activeChannelCount = channelCount
                         snapshotStatusLocked(
                             activeDevice = deviceSummary,
                             mode = UsbDacTransportMode.AAUDIO_EXCLUSIVE,
@@ -243,9 +250,10 @@ class BitPerfectRoutingSink(
                     }
                     emitStatus(snapshot)
                     onSinkConfigChanged?.invoke(
-                        specifiedBufferSize,
+                        nativeBufBytes,
                         inputFormat.sampleRate.takeIf { it > 0 },
                         targetBitDepth,
+                        channelCount,
                         "Bypassed · AAudio Exclusive USB",
                     )
                     return
@@ -260,6 +268,7 @@ class BitPerfectRoutingSink(
                     requireExclusive = false,
                 )
                 if (shRes > 0) {
+                    val nativeBufBytes = NativeAAudioBridge.getBufferSizeBytes().takeIf { it > 0 } ?: specifiedBufferSize
                     val snapshot = synchronized(stateLock) {
                         usingNativeAAudio = true
                         nativeStreamStarted = false
@@ -269,6 +278,7 @@ class BitPerfectRoutingSink(
                         activeTransportMode = UsbDacTransportMode.USB_LEGACY_FALLBACK
                         activeSampleRateHz = inputFormat.sampleRate
                         activeBitDepth = targetBitDepth
+                        activeChannelCount = channelCount
                         snapshotStatusLocked(
                             activeDevice = deviceSummary,
                             mode = UsbDacTransportMode.USB_LEGACY_FALLBACK,
@@ -280,9 +290,10 @@ class BitPerfectRoutingSink(
                     }
                     emitStatus(snapshot)
                     onSinkConfigChanged?.invoke(
-                        specifiedBufferSize,
+                        nativeBufBytes,
                         inputFormat.sampleRate.takeIf { it > 0 },
                         targetBitDepth,
+                        channelCount,
                         "AAudio Shared Direct (USB)",
                     )
                     return
@@ -297,6 +308,7 @@ class BitPerfectRoutingSink(
                 activeTransportMode = UsbDacTransportMode.USB_LEGACY_FALLBACK
                 activeSampleRateHz = inputFormat.sampleRate.takeIf { it > 0 }
                 activeBitDepth = targetBitDepth
+                activeChannelCount = channelCount
                 snapshotStatusLocked(
                     activeDevice = deviceSummary,
                     mode = UsbDacTransportMode.USB_LEGACY_FALLBACK,
@@ -311,11 +323,13 @@ class BitPerfectRoutingSink(
                 specifiedBufferSize,
                 inputFormat.sampleRate.takeIf { it > 0 },
                 targetBitDepth,
+                channelCount,
                 "USB AudioTrack Preferred Device",
             )
             return
         }
 
+        val inputChannelCount = inputFormat.channelCount.takeIf { it > 0 }
         // Bluetooth Hi-Res Direct path (LDAC / aptX HD / aptX Adaptive / LHDC)
         val btRoute = bluetoothMonitor?.routeSnapshot?.value
         bluetoothMonitor?.refreshStateAsync()
@@ -350,6 +364,7 @@ class BitPerfectRoutingSink(
                 activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
                 activeSampleRateHz = desiredRate
                 activeBitDepth = targetBtDepth
+                activeChannelCount = inputChannelCount
                 snapshotStatusLocked(
                     activeDevice = deviceSummary,
                     mode = UsbDacTransportMode.NORMAL_MIXER,
@@ -364,6 +379,7 @@ class BitPerfectRoutingSink(
                 specifiedBufferSize,
                 desiredRate,
                 targetBtDepth,
+                inputChannelCount,
                 btResamplerLabel,
             )
             return
@@ -379,6 +395,7 @@ class BitPerfectRoutingSink(
             activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
             activeSampleRateHz = stdRate
             activeBitDepth = stdDepth
+            activeChannelCount = inputChannelCount
             snapshotStatusLocked(
                 activeDevice = deviceSummary,
                 mode = UsbDacTransportMode.NORMAL_MIXER,
@@ -393,6 +410,7 @@ class BitPerfectRoutingSink(
             specifiedBufferSize,
             stdRate,
             stdDepth,
+            inputChannelCount,
             if (btRoute?.routeType == AudioOutputRouteType.BLUETOOTH_A2DP) {
                 "Android Audio Mixer (${btRoute.bluetoothStatus.codecName})"
             } else {
@@ -580,6 +598,7 @@ class BitPerfectRoutingSink(
         var bufSize = 0
         var sr: Int? = null
         var bits: Int? = null
+        var channels: Int? = null
         synchronized(stateLock) {
             val currentMixerDev = activeMixerDevice
             if (currentMixerDev != null) {
@@ -601,6 +620,7 @@ class BitPerfectRoutingSink(
                     bufSize = lastSpecifiedBufferSize
                     sr = activeSampleRateHz
                     bits = activeBitDepth
+                    channels = activeChannelCount
                 }
             }
         }
@@ -610,7 +630,7 @@ class BitPerfectRoutingSink(
             } else {
                 "Android Audio Mixer"
             }
-            onSinkConfigChanged?.invoke(bufSize, sr, bits, label)
+            onSinkConfigChanged?.invoke(bufSize, sr, bits, channels, label)
         }
     }
 

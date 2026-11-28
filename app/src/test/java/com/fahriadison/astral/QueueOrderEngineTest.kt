@@ -1,6 +1,7 @@
 package com.fahriadison.astral
 
 import com.fahriadison.astral.core.audio.QueueOrderEngine
+import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSource
@@ -21,7 +22,17 @@ class QueueOrderEngineTest {
         engine.playNext(listOf(track("next")))
         val afterPlayNext = engine.addToQueue(listOf(track("tail")))
 
-        assertEquals(listOf("1", "next", "2", "3", "tail"), afterPlayNext.activeQueue.map { it.track.id })
+        assertEquals(listOf("1", "next", "tail", "2", "3"), afterPlayNext.activeQueue.map { it.track.id })
+        assertEquals(
+            listOf(
+                QueueTier.CONTEXT,
+                QueueTier.USER_QUEUE,
+                QueueTier.USER_QUEUE,
+                QueueTier.CONTEXT,
+                QueueTier.CONTEXT,
+            ),
+            afterPlayNext.activeQueue.map { it.tier },
+        )
         assertEquals(0, afterPlayNext.currentIndex)
     }
 
@@ -126,6 +137,93 @@ class QueueOrderEngineTest {
             reconciled.snapshot.activeQueue.map { it.track.id },
         )
         assertFalse(reconciled.snapshot.activeQueue[1].track.isFavorite)
+    }
+
+    @Test
+    fun threeTierQueue_handlesAutoplayPlayNextAndAddToQueue() {
+        val engine = QueueOrderEngine(random = Random(9))
+        engine.setQueue(
+            tracks = listOf(track("c1"), track("c2")),
+            startIndex = 0,
+            sourceLabel = "ALBUM",
+            autoplayTracks = listOf(track("a1"), track("a2")),
+        )
+        engine.playNext(listOf(track("u1")))
+        engine.addToQueue(listOf(track("u2")))
+        val appended = engine.appendAutoplayWithInsertion(listOf(track("c2"), track("a3")))
+
+        assertEquals(1, appended.insertedCount)
+        assertEquals(6, appended.insertedAt)
+        assertEquals(
+            listOf("c1", "u1", "u2", "c2", "a1", "a2", "a3"),
+            appended.snapshot.activeQueue.map { it.track.id },
+        )
+        assertEquals(
+            listOf(
+                QueueTier.CONTEXT,
+                QueueTier.USER_QUEUE,
+                QueueTier.USER_QUEUE,
+                QueueTier.CONTEXT,
+                QueueTier.AUTOPLAY,
+                QueueTier.AUTOPLAY,
+                QueueTier.AUTOPLAY,
+            ),
+            appended.snapshot.activeQueue.map { it.tier },
+        )
+    }
+
+    @Test
+    fun shuffle_leavesHandQueuedUntouchedAndRestoresOriginalOrder() {
+        val engine = QueueOrderEngine(random = Random(17))
+        engine.setQueue(
+            tracks = listOf(track("c1"), track("c2"), track("c3"), track("c4")),
+            startIndex = 0,
+            sourceLabel = "PLAYLIST",
+            autoplayTracks = listOf(track("a1"), track("a2")),
+        )
+        engine.playNext(listOf(track("u1")))
+        engine.addToQueue(listOf(track("u2")))
+
+        val shuffled = engine.setShuffleEnabled(true)
+        assertTrue(shuffled.isShuffled)
+        assertEquals(0, shuffled.currentIndex)
+        assertEquals("c1", shuffled.activeQueue[0].track.id)
+        assertEquals(listOf("u1", "u2"), shuffled.activeQueue.subList(1, 3).map { it.track.id })
+        assertEquals(listOf(QueueTier.USER_QUEUE, QueueTier.USER_QUEUE), shuffled.activeQueue.subList(1, 3).map { it.tier })
+        assertEquals(setOf("c2", "c3", "c4"), shuffled.activeQueue.subList(3, 6).map { it.track.id }.toSet())
+        assertEquals(setOf("a1", "a2"), shuffled.activeQueue.subList(6, 8).map { it.track.id }.toSet())
+
+        engine.reorder(fromIndex = 2, toIndex = 1)
+        val unshuffled = engine.setShuffleEnabled(false)
+        assertFalse(unshuffled.isShuffled)
+        assertEquals(0, unshuffled.currentIndex)
+        assertEquals(
+            listOf("c1", "u2", "u1", "c2", "c3", "c4", "a1", "a2"),
+            unshuffled.activeQueue.map { it.track.id },
+        )
+    }
+
+    @Test
+    fun restore_preservesThreeTierBoundaries() {
+        val engine = QueueOrderEngine(random = Random(5))
+        val restored = engine.restore(
+            activeTracks = listOf(track("c2"), track("u1"), track("c1"), track("a1")),
+            originalTracks = listOf(track("c1"), track("u1"), track("c2"), track("a1")),
+            currentIndex = 0,
+            isShuffled = true,
+            repeatMode = RepeatMode.ALL,
+            sourceLabel = "MIX",
+            activeTiers = listOf(QueueTier.CONTEXT, QueueTier.USER_QUEUE, QueueTier.CONTEXT, QueueTier.AUTOPLAY),
+            originalTiers = listOf(QueueTier.CONTEXT, QueueTier.USER_QUEUE, QueueTier.CONTEXT, QueueTier.AUTOPLAY),
+        )
+
+        assertEquals(
+            listOf(QueueTier.CONTEXT, QueueTier.USER_QUEUE, QueueTier.CONTEXT, QueueTier.AUTOPLAY),
+            restored.activeQueue.map { it.tier },
+        )
+        val unshuffled = engine.setShuffleEnabled(false)
+        assertEquals(listOf("c1", "u1", "c2", "a1"), unshuffled.activeQueue.map { it.track.id })
+        assertEquals(2, unshuffled.currentIndex)
     }
 
     private fun track(id: String): Track {

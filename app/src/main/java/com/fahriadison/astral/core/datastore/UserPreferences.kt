@@ -3,8 +3,9 @@ package com.fahriadison.astral.core.datastore
 import androidx.compose.runtime.Immutable
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
-import com.fahriadison.astral.core.model.OnlineServerConfig
+import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
 
 @Immutable
@@ -12,6 +13,7 @@ data class UserPreferences(
     val visualStyle: AstralVisualStyle = AstralVisualStyle.LIQUID_GLASS,
     val usePureBlack: Boolean = false,
     val dynamicArtworkAccent: Boolean = true,
+    val fullScreenArtworkBackdrop: Boolean = true,
     val hasRequestedAudioPermission: Boolean = false,
     val minDurationSeconds: Int = 15,
     val includedFolders: Set<String> = emptySet(),
@@ -20,6 +22,8 @@ data class UserPreferences(
     val rememberLastQueue: Boolean = true,
     val lastQueueTrackIds: List<String> = emptyList(),
     val lastOriginalQueueTrackIds: List<String> = emptyList(),
+    val lastQueueTiers: List<QueueTier> = emptyList(),
+    val lastOriginalQueueTiers: List<QueueTier> = emptyList(),
     val lastQueueIndex: Int = 0,
     val lastTrackId: String? = null,
     val lastPositionMs: Long = 0L,
@@ -28,12 +32,13 @@ data class UserPreferences(
     val lastSourceLabel: String = "LIBRARY",
     val lastScanEpochMs: Long = 0L,
     val eqConfig: EqConfig = EqConfig(),
+    val replayGainEnabled: Boolean = false,
+    val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val totalListenedMs: Long = 0L,
     val usbDacBitPerfectEnabled: Boolean = false,
     val onlineLyricsEnabled: Boolean = true,
     val ytMusicEnabled: Boolean = true,
     val ytAudioQualityWifi: StreamAudioQuality = StreamAudioQuality.HIGH,
     val ytAudioQualityCellular: StreamAudioQuality = StreamAudioQuality.MEDIUM,
-    val onlineServers: List<OnlineServerConfig> = emptyList(),
     val ignoredUpdateVersion: String? = null,
 )

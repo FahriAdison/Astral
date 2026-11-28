@@ -1,11 +1,15 @@
 package com.fahriadison.astral.core.model
 
 import androidx.compose.runtime.Immutable
-import kotlinx.serialization.Serializable
 
 enum class LibrarySourceMode(val label: String) {
     LOCAL("Local"),
     ONLINE("Online"),
+}
+
+enum class ReplayGainMode(val label: String) {
+    TRACK("Track"),
+    ALBUM("Album"),
 }
 
 enum class UsbDacTransportMode(val label: String) {
@@ -80,42 +84,4 @@ data class AudioPipelineStatus(
     val supportedDeviceRates: List<Int> = emptyList(),
     val supportedDeviceEncodings: List<String> = emptyList(),
     val bluetoothStatus: BluetoothCodecRuntimeStatus = BluetoothCodecRuntimeStatus(),
-)
-
-enum class OnlineServerType(val label: String) {
-    SUBSONIC("Navidrome / Subsonic"),
-    JELLYFIN("Jellyfin"),
-}
-
-@Serializable
-data class OnlineServerConfig(
-    val id: String,
-    val type: OnlineServerType,
-    val name: String,
-    val baseUrl: String,
-    val username: String,
-    val encryptedSecret: String,
-    val jellyfinUserId: String = "",
-    val enabled: Boolean = true,
-)
-
-enum class ConnectionHealth {
-    UNKNOWN,
-    CHECKING,
-    CONNECTED,
-    ERROR,
-}
-
-@Immutable
-data class OnlineServerUiItem(
-    val config: OnlineServerConfig,
-    val health: ConnectionHealth = ConnectionHealth.UNKNOWN,
-    val statusMessage: String = "Belum diuji",
-    val cachedTrackCount: Int = 0,
-)
-
-data class DecryptedServerCredentials(
-    val password: String = "",
-    val token: String = "",
-    val jellyfinUserId: String = "",
 )

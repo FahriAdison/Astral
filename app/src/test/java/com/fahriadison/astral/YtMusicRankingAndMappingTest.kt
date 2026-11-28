@@ -105,16 +105,6 @@ class YtMusicRankingAndMappingTest {
         assertEquals("MPREb_123", ytDomain.albumBrowseId)
         assertTrue(ytDomain.isFavorite)
 
-        val remoteDomain = ytEntity.copy(
-            id = "srv1:42",
-            serverId = "srv1",
-            serverName = "Home Navidrome",
-            remoteTrackId = "42",
-        ).toDomain()
-        assertTrue(remoteDomain.isOnline)
-        assertFalse(remoteDomain.isYouTubeMusic)
-        assertEquals("astral://remote/srv1/42", remoteDomain.uri)
-
         val localTrack = Track(
             id = "1",
             sourceId = "local:mediastore",

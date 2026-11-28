@@ -1,6 +1,7 @@
 package com.fahriadison.astral.core.audio
 
 import com.fahriadison.astral.core.model.QueueEntry
+import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.Track
 import java.util.UUID
@@ -23,9 +24,15 @@ data class QueueRemoveResult(
     val removedActiveTrack: Boolean,
 )
 
+data class QueueMutationResult(
+    val snapshot: QueueSnapshot,
+    val insertedAt: Int,
+    val insertedCount: Int,
+)
+
 /**
- * Pure deterministic queue state machine managing independent shuffle order,
- * linear drag-and-drop reorder, Play Next insertion, and repeat modes.
+ * Pure deterministic 3-tier queue state machine managing hand-queued tracks (USER_QUEUE),
+ * source context tracks (CONTEXT), and radio/autoplay tracks (AUTOPLAY) with restorable shuffle.
  */
 class QueueOrderEngine(
     private val random: Random = Random.Default,
@@ -40,9 +47,10 @@ class QueueOrderEngine(
         startIndex: Int,
         sourceLabel: String = state.sourceLabel,
         shuffle: Boolean? = null,
+        autoplayTracks: List<Track> = emptyList(),
     ): QueueSnapshot {
         val targetShuffle = shuffle ?: state.isShuffled
-        if (tracks.isEmpty()) {
+        if (tracks.isEmpty() && autoplayTracks.isEmpty()) {
             state = state.copy(
                 originalOrder = emptyList(),
                 activeQueue = emptyList(),
@@ -53,23 +61,34 @@ class QueueOrderEngine(
             return state
         }
 
-        val entries = tracks.map { QueueEntry(entryId = idGenerator(), track = it) }
-        val safeStart = startIndex.coerceIn(0, entries.lastIndex)
+        val contextEntries = tracks.map {
+            QueueEntry(entryId = idGenerator(), track = it, tier = QueueTier.CONTEXT)
+        }
+        val autoplayEntries = autoplayTracks.map {
+            QueueEntry(entryId = idGenerator(), track = it, tier = QueueTier.AUTOPLAY)
+        }
+        val combinedOriginal = contextEntries + autoplayEntries
+        val safeStart = startIndex.coerceIn(0, combinedOriginal.lastIndex)
 
         state = if (targetShuffle) {
-            val anchor = entries[safeStart]
-            val remaining = entries.filterIndexed { idx, _ -> idx != safeStart }.shuffled(random)
+            val anchor = combinedOriginal[safeStart]
+            val remainingContext = contextEntries
+                .filterNot { it.entryId == anchor.entryId }
+                .shuffled(random)
+            val remainingAutoplay = autoplayEntries
+                .filterNot { it.entryId == anchor.entryId }
+                .shuffled(random)
             state.copy(
-                originalOrder = entries,
-                activeQueue = listOf(anchor) + remaining,
+                originalOrder = combinedOriginal,
+                activeQueue = listOf(anchor) + remainingContext + remainingAutoplay,
                 currentIndex = 0,
                 isShuffled = true,
                 sourceLabel = sourceLabel,
             )
         } else {
             state.copy(
-                originalOrder = entries,
-                activeQueue = entries,
+                originalOrder = combinedOriginal,
+                activeQueue = combinedOriginal,
                 currentIndex = safeStart,
                 isShuffled = false,
                 sourceLabel = sourceLabel,
@@ -78,13 +97,20 @@ class QueueOrderEngine(
         return state
     }
 
-    fun playNext(tracks: List<Track>): QueueSnapshot {
-        if (tracks.isEmpty()) return state
+    fun playNext(tracks: List<Track>): QueueSnapshot = playNextWithInsertion(tracks).snapshot
+
+    fun playNextWithInsertion(tracks: List<Track>): QueueMutationResult {
+        if (tracks.isEmpty()) {
+            return QueueMutationResult(state, insertedAt = 0, insertedCount = 0)
+        }
         if (state.activeQueue.isEmpty() || state.currentIndex !in state.activeQueue.indices) {
-            return setQueue(tracks, 0, state.sourceLabel)
+            val snap = setQueue(tracks, 0, state.sourceLabel)
+            return QueueMutationResult(snap, insertedAt = 0, insertedCount = tracks.size)
         }
 
-        val newEntries = tracks.map { QueueEntry(entryId = idGenerator(), track = it) }
+        val newEntries = tracks.map {
+            QueueEntry(entryId = idGenerator(), track = it, tier = QueueTier.USER_QUEUE)
+        }
         val insertIndex = (state.currentIndex + 1).coerceIn(0, state.activeQueue.size)
         val updatedActive = state.activeQueue.toMutableList().apply {
             addAll(insertIndex, newEntries)
@@ -101,21 +127,84 @@ class QueueOrderEngine(
             originalOrder = updatedOriginal,
             activeQueue = updatedActive,
         )
-        return state
+        return QueueMutationResult(state, insertedAt = insertIndex, insertedCount = newEntries.size)
     }
 
-    fun addToQueue(tracks: List<Track>): QueueSnapshot {
-        if (tracks.isEmpty()) return state
-        if (state.activeQueue.isEmpty()) {
-            return setQueue(tracks, 0, state.sourceLabel)
+    fun addToQueue(tracks: List<Track>): QueueSnapshot = addToQueueWithInsertion(tracks).snapshot
+
+    fun addToQueueWithInsertion(tracks: List<Track>): QueueMutationResult {
+        if (tracks.isEmpty()) {
+            return QueueMutationResult(state, insertedAt = 0, insertedCount = 0)
+        }
+        if (state.activeQueue.isEmpty() || state.currentIndex !in state.activeQueue.indices) {
+            val snap = setQueue(tracks, 0, state.sourceLabel)
+            return QueueMutationResult(snap, insertedAt = 0, insertedCount = tracks.size)
         }
 
-        val newEntries = tracks.map { QueueEntry(entryId = idGenerator(), track = it) }
+        val newEntries = tracks.map {
+            QueueEntry(entryId = idGenerator(), track = it, tier = QueueTier.USER_QUEUE)
+        }
+        var insertIndex = (state.currentIndex + 1).coerceIn(0, state.activeQueue.size)
+        while (
+            insertIndex < state.activeQueue.size &&
+            state.activeQueue[insertIndex].tier == QueueTier.USER_QUEUE
+        ) {
+            insertIndex++
+        }
+        val updatedActive = state.activeQueue.toMutableList().apply {
+            addAll(insertIndex, newEntries)
+        }
+
+        val activeId = state.activeQueue[state.currentIndex].entryId
+        val origIndex = state.originalOrder.indexOfFirst { it.entryId == activeId }
+        val updatedOriginal = state.originalOrder.toMutableList().apply {
+            var target = if (origIndex >= 0) (origIndex + 1).coerceIn(0, size) else size
+            while (target < size && this[target].tier == QueueTier.USER_QUEUE) {
+                target++
+            }
+            addAll(target, newEntries)
+        }
+
+        state = state.copy(
+            originalOrder = updatedOriginal,
+            activeQueue = updatedActive,
+        )
+        return QueueMutationResult(state, insertedAt = insertIndex, insertedCount = newEntries.size)
+    }
+
+    fun appendAutoplayWithInsertion(tracks: List<Track>): QueueMutationResult {
+        if (tracks.isEmpty()) {
+            return QueueMutationResult(state, insertedAt = state.activeQueue.size, insertedCount = 0)
+        }
+        if (state.activeQueue.isEmpty()) {
+            val entries = tracks.map {
+                QueueEntry(entryId = idGenerator(), track = it, tier = QueueTier.AUTOPLAY)
+            }
+            state = state.copy(
+                originalOrder = entries,
+                activeQueue = entries,
+                currentIndex = 0,
+            )
+            return QueueMutationResult(state, insertedAt = 0, insertedCount = entries.size)
+        }
+
+        val upcomingTrackIds = state.activeQueue
+            .drop(state.currentIndex.coerceAtLeast(0))
+            .mapTo(HashSet()) { it.track.id }
+        val newEntries = tracks
+            .filter { it.id !in upcomingTrackIds }
+            .distinctBy { it.id }
+            .map { QueueEntry(entryId = idGenerator(), track = it, tier = QueueTier.AUTOPLAY) }
+        if (newEntries.isEmpty()) {
+            return QueueMutationResult(state, insertedAt = state.activeQueue.size, insertedCount = 0)
+        }
+
+        val insertAt = state.activeQueue.size
         state = state.copy(
             originalOrder = state.originalOrder + newEntries,
             activeQueue = state.activeQueue + newEntries,
         )
-        return state
+        return QueueMutationResult(state, insertedAt = insertAt, insertedCount = newEntries.size)
     }
 
     fun reorder(fromIndex: Int, toIndex: Int): QueueSnapshot {
@@ -124,7 +213,15 @@ class QueueOrderEngine(
         }
 
         val mutableActive = state.activeQueue.toMutableList()
-        val moved = mutableActive.removeAt(fromIndex)
+        var moved = mutableActive.removeAt(fromIndex)
+        // Tier is derived purely from the destination zone, regardless of drag direction,
+        // so shuffle-restore stays consistent with what the user sees.
+        val destinationTier = mutableActive.getOrNull(toIndex)?.tier
+            ?: mutableActive.lastOrNull()?.tier
+            ?: moved.tier
+        if (moved.tier != destinationTier) {
+            moved = moved.copy(tier = destinationTier)
+        }
         mutableActive.add(toIndex, moved)
 
         val updatedIndex = when {
@@ -134,7 +231,21 @@ class QueueOrderEngine(
             else -> state.currentIndex
         }
 
-        val updatedOriginal = if (state.isShuffled) state.originalOrder else mutableActive.toList()
+        val updatedOriginal = if (!state.isShuffled) {
+            mutableActive.toList()
+        } else if (moved.tier == QueueTier.USER_QUEUE) {
+            // Sync the hand-queued order in `originalOrder` for both drag directions.
+            syncHandQueuedOrderInOriginal(
+                original = state.originalOrder,
+                active = mutableActive,
+                activeIndex = updatedIndex,
+                movedEntry = moved,
+            )
+        } else {
+            state.originalOrder.map { entry ->
+                if (entry.entryId == moved.entryId) moved else entry
+            }
+        }
 
         state = state.copy(
             originalOrder = updatedOriginal,
@@ -142,6 +253,26 @@ class QueueOrderEngine(
             currentIndex = updatedIndex,
         )
         return state
+    }
+
+    private fun syncHandQueuedOrderInOriginal(
+        original: List<QueueEntry>,
+        active: List<QueueEntry>,
+        activeIndex: Int,
+        movedEntry: QueueEntry,
+    ): List<QueueEntry> {
+        val activeUserBlock = active
+            .drop((activeIndex + 1).coerceAtLeast(0))
+            .takeWhile { it.tier == QueueTier.USER_QUEUE }
+        if (activeUserBlock.isEmpty()) return original
+
+        val blockIds = activeUserBlock.mapTo(HashSet()) { it.entryId }
+        val currentId = active.getOrNull(activeIndex)?.entryId
+        val cleaned = original.filterNot { it.entryId in blockIds || it.entryId == movedEntry.entryId }.toMutableList()
+        val anchorOrigIdx = currentId?.let { id -> cleaned.indexOfFirst { it.entryId == id } } ?: -1
+        val insertAt = if (anchorOrigIdx >= 0) anchorOrigIdx + 1 else 0
+        cleaned.addAll(insertAt, activeUserBlock)
+        return cleaned
     }
 
     fun removeAt(index: Int): QueueRemoveResult {
@@ -198,16 +329,36 @@ class QueueOrderEngine(
         state = if (enabled) {
             val currentEntry = state.currentEntry
             if (currentEntry == null) {
+                val userQueue = state.originalOrder.filter { it.tier == QueueTier.USER_QUEUE }
+                val shuffledContext = state.originalOrder
+                    .filter { it.tier == QueueTier.CONTEXT }
+                    .shuffled(random)
+                val shuffledAutoplay = state.originalOrder
+                    .filter { it.tier == QueueTier.AUTOPLAY }
+                    .shuffled(random)
                 state.copy(
-                    activeQueue = state.originalOrder.shuffled(random),
+                    activeQueue = userQueue + shuffledContext + shuffledAutoplay,
                     currentIndex = 0,
                     isShuffled = true,
                 )
             } else {
-                val others = state.activeQueue.filterNot { it.entryId == currentEntry.entryId }.shuffled(random)
+                val safeCurrentIdx = state.currentIndex.coerceIn(0, state.activeQueue.lastIndex)
+                val pastUserQueue = state.activeQueue
+                    .subList(0, safeCurrentIdx)
+                    .filter { it.tier == QueueTier.USER_QUEUE }
+                val upcomingUserQueue = state.activeQueue
+                    .subList(safeCurrentIdx + 1, state.activeQueue.size)
+                    .filter { it.tier == QueueTier.USER_QUEUE }
+                val shuffledContext = state.activeQueue
+                    .filter { it.entryId != currentEntry.entryId && it.tier == QueueTier.CONTEXT }
+                    .shuffled(random)
+                val shuffledAutoplay = state.activeQueue
+                    .filter { it.entryId != currentEntry.entryId && it.tier == QueueTier.AUTOPLAY }
+                    .shuffled(random)
+                val rebuilt = pastUserQueue + currentEntry + upcomingUserQueue + shuffledContext + shuffledAutoplay
                 state.copy(
-                    activeQueue = listOf(currentEntry) + others,
-                    currentIndex = 0,
+                    activeQueue = rebuilt,
+                    currentIndex = pastUserQueue.size,
                     isShuffled = true,
                 )
             }
@@ -336,23 +487,41 @@ class QueueOrderEngine(
         isShuffled: Boolean,
         repeatMode: RepeatMode,
         sourceLabel: String,
+        activeTiers: List<QueueTier> = emptyList(),
+        originalTiers: List<QueueTier> = emptyList(),
     ): QueueSnapshot {
         if (activeTracks.isEmpty()) {
             state = QueueSnapshot(isShuffled = isShuffled, repeatMode = repeatMode, sourceLabel = sourceLabel)
             return state
         }
 
-        val activeEntries = activeTracks.map { QueueEntry(entryId = idGenerator(), track = it) }
+        val activeEntries = activeTracks.mapIndexed { idx, track ->
+            QueueEntry(
+                entryId = idGenerator(),
+                track = track,
+                tier = activeTiers.getOrElse(idx) { QueueTier.CONTEXT },
+            )
+        }
         val originalEntries = if (!isShuffled || originalTracks.isEmpty()) {
             activeEntries
         } else {
-            // Pair matching track IDs to preserve identity across unshuffle after process restart.
-            val poolByTrackId = activeEntries.groupBy { it.track.id }.mapValues { it.value.toMutableList() }
-            val mapped = originalTracks.map { track ->
-                poolByTrackId[track.id]?.removeFirstOrNull()
-                    ?: QueueEntry(entryId = idGenerator(), track = track)
+            val poolByTrackAndTier = activeEntries
+                .groupBy { it.track.id to it.tier }
+                .mapValues { it.value.toMutableList() }
+            val fallbackPoolByTrackId = activeEntries
+                .groupBy { it.track.id }
+                .mapValues { it.value.toMutableList() }
+
+            val mapped = originalTracks.mapIndexed { idx, track ->
+                val tier = originalTiers.getOrElse(idx) { QueueTier.CONTEXT }
+                val matched = poolByTrackAndTier[track.id to tier]?.removeFirstOrNull()?.also { picked ->
+                    fallbackPoolByTrackId[track.id]?.remove(picked)
+                } ?: fallbackPoolByTrackId[track.id]?.removeFirstOrNull()?.also { picked ->
+                    poolByTrackAndTier[track.id to picked.tier]?.remove(picked)
+                }
+                matched ?: QueueEntry(entryId = idGenerator(), track = track, tier = tier)
             }
-            val usedIds = mapped.map { it.entryId }.toHashSet()
+            val usedIds = mapped.mapTo(HashSet()) { it.entryId }
             mapped + activeEntries.filterNot { it.entryId in usedIds }
         }
 

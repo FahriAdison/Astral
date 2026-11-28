@@ -17,8 +17,9 @@ import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqConstants
 import com.fahriadison.astral.core.model.EqPresets
-import com.fahriadison.astral.core.model.OnlineServerConfig
+import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.CancellationException
@@ -50,6 +51,7 @@ class UserPreferencesRepository(context: Context) {
                     visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
                     usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
                     dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
+                    fullScreenArtworkBackdrop = prefs[Keys.FULLSCREEN_ARTWORK_BACKDROP] ?: true,
                     hasRequestedAudioPermission = prefs[Keys.HAS_REQUESTED_AUDIO_PERMISSION] ?: false,
                     minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
                     includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
@@ -58,6 +60,8 @@ class UserPreferencesRepository(context: Context) {
                     rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
                     lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
                     lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
+                    lastQueueTiers = decodeQueueTiers(prefs[Keys.LAST_QUEUE_TIERS_JSON]),
+                    lastOriginalQueueTiers = decodeQueueTiers(prefs[Keys.LAST_ORIGINAL_QUEUE_TIERS_JSON]),
                     lastQueueIndex = prefs[Keys.LAST_QUEUE_INDEX] ?: 0,
                     lastTrackId = prefs[Keys.LAST_TRACK_ID],
                     lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
@@ -66,6 +70,8 @@ class UserPreferencesRepository(context: Context) {
                     lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
                     lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
                     eqConfig = decodeEqConfig(prefs),
+                    replayGainEnabled = prefs[Keys.REPLAY_GAIN_ENABLED] ?: false,
+                    replayGainMode = decodeReplayGainMode(prefs[Keys.REPLAY_GAIN_MODE]),
                     totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
                     usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
                     onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
@@ -78,7 +84,6 @@ class UserPreferencesRepository(context: Context) {
                         prefs[Keys.YT_AUDIO_QUALITY_CELLULAR],
                         StreamAudioQuality.MEDIUM,
                     ),
-                    onlineServers = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON]),
                     ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION],
                 )
             } catch (e: CancellationException) {
@@ -96,10 +101,6 @@ class UserPreferencesRepository(context: Context) {
         .map { it.totalListenedMs }
         .distinctUntilChanged()
 
-    val onlineServersFlow: Flow<List<OnlineServerConfig>> = preferences
-        .map { it.onlineServers }
-        .distinctUntilChanged()
-
     suspend fun setVisualStyle(style: AstralVisualStyle) {
         dataStore.edit { it[Keys.VISUAL_STYLE] = style.name }
     }
@@ -110,6 +111,10 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun setDynamicArtworkAccent(enabled: Boolean) {
         dataStore.edit { it[Keys.DYNAMIC_ARTWORK_ACCENT] = enabled }
+    }
+
+    suspend fun setFullScreenArtworkBackdrop(enabled: Boolean) {
+        dataStore.edit { it[Keys.FULLSCREEN_ARTWORK_BACKDROP] = enabled }
     }
 
     suspend fun setHasRequestedAudioPermission(requested: Boolean) {
@@ -187,6 +192,8 @@ class UserPreferencesRepository(context: Context) {
     suspend fun saveLastPlaybackSession(
         queueTrackIds: List<String>,
         originalQueueTrackIds: List<String>,
+        queueTiers: List<QueueTier> = emptyList(),
+        originalQueueTiers: List<QueueTier> = emptyList(),
         currentIndex: Int,
         trackId: String?,
         positionMs: Long,
@@ -197,6 +204,8 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { prefs ->
             prefs[Keys.LAST_QUEUE_IDS_JSON] = json.encodeToString(queueTrackIds)
             prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON] = json.encodeToString(originalQueueTrackIds)
+            prefs[Keys.LAST_QUEUE_TIERS_JSON] = json.encodeToString(queueTiers.map { it.name })
+            prefs[Keys.LAST_ORIGINAL_QUEUE_TIERS_JSON] = json.encodeToString(originalQueueTiers.map { it.name })
             prefs[Keys.LAST_QUEUE_INDEX] = currentIndex.coerceAtLeast(0)
             if (trackId != null) {
                 prefs[Keys.LAST_TRACK_ID] = trackId
@@ -230,6 +239,14 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
+    suspend fun setReplayGainEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.REPLAY_GAIN_ENABLED] = enabled }
+    }
+
+    suspend fun setReplayGainMode(mode: ReplayGainMode) {
+        dataStore.edit { it[Keys.REPLAY_GAIN_MODE] = mode.name }
+    }
+
     suspend fun addListenedMs(deltaMs: Long) {
         if (deltaMs <= 0L) return
         dataStore.edit { prefs ->
@@ -258,40 +275,11 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.YT_AUDIO_QUALITY_CELLULAR] = quality.name }
     }
 
-    suspend fun upsertOnlineServer(server: OnlineServerConfig) {
-        dataStore.edit { prefs ->
-            val current = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON])
-            val idx = current.indexOfFirst { it.id == server.id }
-            val updated = if (idx >= 0) {
-                current.toMutableList().apply { this[idx] = server }
-            } else {
-                current + server
-            }
-            prefs[Keys.ONLINE_SERVERS_JSON] = json.encodeToString(updated)
-        }
-    }
-
-    suspend fun removeOnlineServer(serverId: String) {
-        dataStore.edit { prefs ->
-            val current = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON])
-            val updated = current.filterNot { it.id == serverId }
-            prefs[Keys.ONLINE_SERVERS_JSON] = json.encodeToString(updated)
-        }
-    }
-
-    suspend fun setOnlineServerEnabled(serverId: String, enabled: Boolean) {
-        dataStore.edit { prefs ->
-            val current = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON])
-            val updated = current.map { server ->
-                if (server.id == serverId) server.copy(enabled = enabled) else server
-            }
-            prefs[Keys.ONLINE_SERVERS_JSON] = json.encodeToString(updated)
-        }
-    }
-
     private fun clearSessionKeys(prefs: androidx.datastore.preferences.core.MutablePreferences) {
         prefs.remove(Keys.LAST_QUEUE_IDS_JSON)
         prefs.remove(Keys.LAST_ORIGINAL_QUEUE_IDS_JSON)
+        prefs.remove(Keys.LAST_QUEUE_TIERS_JSON)
+        prefs.remove(Keys.LAST_ORIGINAL_QUEUE_TIERS_JSON)
         prefs.remove(Keys.LAST_QUEUE_INDEX)
         prefs.remove(Keys.LAST_TRACK_ID)
         prefs.remove(Keys.LAST_POSITION_MS)
@@ -309,9 +297,12 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
     }
 
-    private fun decodeOnlineServers(raw: String?): List<OnlineServerConfig> {
+    private fun decodeQueueTiers(raw: String?): List<QueueTier> {
         if (raw.isNullOrBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<OnlineServerConfig>>(raw) }.getOrDefault(emptyList())
+        val names = runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull() ?: return emptyList()
+        return names.map { name ->
+            runCatching { QueueTier.valueOf(name) }.getOrDefault(QueueTier.CONTEXT)
+        }
     }
 
     private fun decodeEqConfig(prefs: Preferences): EqConfig {
@@ -342,6 +333,11 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { RepeatMode.valueOf(raw) }.getOrDefault(RepeatMode.OFF)
     }
 
+    private fun decodeReplayGainMode(raw: String?): ReplayGainMode {
+        if (raw.isNullOrBlank()) return ReplayGainMode.TRACK
+        return runCatching { ReplayGainMode.valueOf(raw) }.getOrDefault(ReplayGainMode.TRACK)
+    }
+
     private fun decodeVisualStyle(raw: String?): AstralVisualStyle {
         if (raw.isNullOrBlank()) return AstralVisualStyle.LIQUID_GLASS
         return runCatching { AstralVisualStyle.valueOf(raw) }.getOrDefault(AstralVisualStyle.LIQUID_GLASS)
@@ -364,6 +360,7 @@ class UserPreferencesRepository(context: Context) {
         val VISUAL_STYLE = stringPreferencesKey("visual_style")
         val USE_PURE_BLACK = booleanPreferencesKey("use_pure_black")
         val DYNAMIC_ARTWORK_ACCENT = booleanPreferencesKey("dynamic_artwork_accent")
+        val FULLSCREEN_ARTWORK_BACKDROP = booleanPreferencesKey("fullscreen_artwork_backdrop")
         val HAS_REQUESTED_AUDIO_PERMISSION = booleanPreferencesKey("has_requested_audio_permission")
         val MIN_DURATION_SECONDS = intPreferencesKey("min_duration_seconds")
         val INCLUDED_FOLDERS = stringSetPreferencesKey("included_folders")
@@ -372,6 +369,8 @@ class UserPreferencesRepository(context: Context) {
         val REMEMBER_LAST_QUEUE = booleanPreferencesKey("remember_last_queue")
         val LAST_QUEUE_IDS_JSON = stringPreferencesKey("last_queue_ids_json")
         val LAST_ORIGINAL_QUEUE_IDS_JSON = stringPreferencesKey("last_original_queue_ids_json")
+        val LAST_QUEUE_TIERS_JSON = stringPreferencesKey("last_queue_tiers_json")
+        val LAST_ORIGINAL_QUEUE_TIERS_JSON = stringPreferencesKey("last_original_queue_tiers_json")
         val LAST_QUEUE_INDEX = intPreferencesKey("last_queue_index")
         val LAST_TRACK_ID = stringPreferencesKey("last_track_id")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
@@ -383,13 +382,14 @@ class UserPreferencesRepository(context: Context) {
         val EQ_PRESET_ID = stringPreferencesKey("eq_preset_id")
         val EQ_BANDS_JSON = stringPreferencesKey("eq_bands_json")
         val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
+        val REPLAY_GAIN_ENABLED = booleanPreferencesKey("replay_gain_enabled")
+        val REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         val TOTAL_LISTENED_MS = longPreferencesKey("total_listened_ms")
         val USB_DAC_BIT_PERFECT = booleanPreferencesKey("usb_dac_bit_perfect")
         val ONLINE_LYRICS_ENABLED = booleanPreferencesKey("online_lyrics_enabled")
         val YT_MUSIC_ENABLED = booleanPreferencesKey("yt_music_enabled")
         val YT_AUDIO_QUALITY_WIFI = stringPreferencesKey("yt_audio_quality_wifi")
         val YT_AUDIO_QUALITY_CELLULAR = stringPreferencesKey("yt_audio_quality_cellular")
-        val ONLINE_SERVERS_JSON = stringPreferencesKey("online_servers_json")
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
     }
 }

@@ -16,12 +16,9 @@ import coil3.fetch.FetchResult
 import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.request.Options
-import com.fahriadison.astral.core.source.OnlineSourceRepository
-import com.fahriadison.astral.core.source.ResolvedRemoteStream
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okio.Buffer
 import java.io.ByteArrayOutputStream
@@ -33,17 +30,16 @@ import java.util.concurrent.Executors
 class AstralRemoteArtFetcher(
     private val androidUri: AndroidUri,
     private val options: Options,
-    private val onlineSourceRepository: OnlineSourceRepository,
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult = withContext(Dispatchers.IO) {
-        val candidates = resolveCandidates(androidUri, onlineSourceRepository)
+        val candidates = resolveCandidates(androidUri)
         if (candidates.isEmpty()) {
             throw IOException("Cover art remote tidak tersedia")
         }
         var lastError: Throwable? = null
-        for (candidate in candidates) {
-            val result = runCatching { downloadBytes(candidate.url, candidate.headers, MAX_ART_BYTES) }
+        for (url in candidates) {
+            val result = runCatching { downloadBytes(url, MAX_ART_BYTES) }
             val payload = result.getOrNull()
             if (payload != null) {
                 val (bytes, mime) = payload
@@ -62,9 +58,7 @@ class AstralRemoteArtFetcher(
         throw (lastError ?: IOException("Gagal mengunduh cover art remote"))
     }
 
-    class Factory(
-        private val onlineSourceRepository: OnlineSourceRepository,
-    ) : Fetcher.Factory<CoilUri> {
+    class Factory : Fetcher.Factory<CoilUri> {
         override fun create(
             data: CoilUri,
             options: Options,
@@ -77,39 +71,33 @@ class AstralRemoteArtFetcher(
                 scheme.equals("http", ignoreCase = true)
             if (!isAstralArt && !isHttp) return null
             val parsed = runCatching { AndroidUri.parse(data.toString()) }.getOrNull() ?: return null
-            return AstralRemoteArtFetcher(parsed, options, onlineSourceRepository)
+            return AstralRemoteArtFetcher(parsed, options)
         }
     }
 
     companion object {
         private const val MAX_ART_BYTES = 8 * 1024 * 1024
 
-        fun resolveCandidates(
-            uri: AndroidUri,
-            onlineSourceRepository: OnlineSourceRepository?,
-        ): List<ResolvedRemoteStream> {
+        fun resolveCandidates(uri: AndroidUri): List<String> {
             val scheme = uri.scheme.orEmpty()
             if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
                 val primaryUrl = uri.toString()
                 return buildList {
-                    add(ResolvedRemoteStream(primaryUrl))
-                    youtubeThumbnailFallback(primaryUrl)?.let { add(ResolvedRemoteStream(it)) }
+                    add(primaryUrl)
+                    youtubeThumbnailFallback(primaryUrl)?.let { add(it) }
                 }
             }
-            return onlineSourceRepository?.let { repo ->
-                runBlocking(Dispatchers.IO) { repo.resolveCoverArtCandidates(uri) }
-            }.orEmpty()
+            return emptyList()
         }
 
         fun fetchRemoteArtBytes(
             uri: AndroidUri,
-            onlineSourceRepository: OnlineSourceRepository?,
             maxBytes: Int = MAX_ART_BYTES,
         ): ByteArray? {
-            val candidates = resolveCandidates(uri, onlineSourceRepository)
-            for (candidate in candidates) {
+            val candidates = resolveCandidates(uri)
+            for (url in candidates) {
                 val bytes = runCatching {
-                    downloadBytes(candidate.url, candidate.headers, maxBytes).first
+                    downloadBytes(url, maxBytes).first
                 }.getOrNull()
                 if (bytes != null && bytes.isNotEmpty()) {
                     return bytes
@@ -120,7 +108,6 @@ class AstralRemoteArtFetcher(
 
         fun decodeSampledBitmap(
             context: Context,
-            onlineSourceRepository: OnlineSourceRepository?,
             artworkUri: String,
             targetPx: Int,
             maxRemoteBytes: Int = MAX_ART_BYTES,
@@ -132,7 +119,7 @@ class AstralRemoteArtFetcher(
                 (scheme.equals("astral", ignoreCase = true) && uri.authority.equals("art", ignoreCase = true))
 
             if (isRemote) {
-                val bytes = fetchRemoteArtBytes(uri, onlineSourceRepository, maxRemoteBytes) ?: return null
+                val bytes = fetchRemoteArtBytes(uri, maxRemoteBytes) ?: return null
                 return decodeSampledBytes(bytes, targetPx)
             }
 
@@ -185,7 +172,6 @@ class AstralRemoteArtFetcher(
 
         private fun downloadBytes(
             urlString: String,
-            headers: Map<String, String>,
             maxBytes: Int,
         ): Pair<ByteArray, String?> {
             val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
@@ -194,7 +180,6 @@ class AstralRemoteArtFetcher(
                 readTimeout = 8_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Astral/${com.fahriadison.astral.BuildConfig.VERSION_NAME}")
-                headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             return try {
                 val code = conn.responseCode
@@ -234,7 +219,6 @@ class AstralRemoteArtFetcher(
 @OptIn(UnstableApi::class)
 class AstralMediaSessionBitmapLoader(
     context: Context,
-    private val onlineSourceRepository: OnlineSourceRepository,
 ) : BitmapLoader {
 
     private val appContext = context.applicationContext
@@ -273,7 +257,6 @@ class AstralMediaSessionBitmapLoader(
                     val bytes = byteCache.get(uriText)
                         ?: AstralRemoteArtFetcher.fetchRemoteArtBytes(
                             uri = uri,
-                            onlineSourceRepository = onlineSourceRepository,
                             maxBytes = MAX_SESSION_ART_BYTES,
                         )?.also { fetched ->
                             if (fetched.size <= MAX_SESSION_CACHE_ENTRY_BYTES) {
@@ -284,7 +267,6 @@ class AstralMediaSessionBitmapLoader(
                 } else {
                     AstralRemoteArtFetcher.decodeSampledBitmap(
                         context = appContext,
-                        onlineSourceRepository = null,
                         artworkUri = uriText,
                         targetPx = SESSION_ART_TARGET_PX,
                     )

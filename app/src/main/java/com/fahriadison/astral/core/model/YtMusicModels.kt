@@ -2,11 +2,6 @@ package com.fahriadison.astral.core.model
 
 import androidx.compose.runtime.Immutable
 
-enum class OnlineBrowseSource(val label: String) {
-    YOUTUBE_MUSIC("YouTube Music"),
-    SELF_HOSTED("Server Pribadi"),
-}
-
 enum class StreamAudioQuality(
     val label: String,
     val maxKbps: Int,

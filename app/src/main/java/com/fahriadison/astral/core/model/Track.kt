@@ -62,6 +62,9 @@ data class Track(
     val source: TrackSource = TrackSource.LOCAL,
     val artistBrowseId: String? = null,
     val albumBrowseId: String? = null,
+    val replayGainTrackDb: Float? = null,
+    val replayGainTrackPeak: Float? = null,
+    val replayGainAlbumDb: Float? = null,
 ) {
     val isOnline: Boolean
         get() = source == TrackSource.ONLINE || uri.startsWith("astral://", ignoreCase = true)

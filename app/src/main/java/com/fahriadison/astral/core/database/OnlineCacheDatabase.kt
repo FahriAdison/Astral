@@ -44,21 +44,16 @@ data class OnlineTrackEntity(
     val albumBrowseId: String? = null,
 ) {
     fun toDomain(): Track {
-        val isYt = serverId == YT_MUSIC_SERVER_ID
         return Track(
             id = id,
-            sourceId = serverId,
-            uri = if (isYt) {
-                "astral://ytmusic/track/$remoteTrackId"
-            } else {
-                "astral://remote/$serverId/$remoteTrackId"
-            },
+            sourceId = YT_MUSIC_SERVER_ID,
+            uri = "astral://ytmusic/track/$remoteTrackId",
             title = title,
             artist = artist,
             album = album,
             albumId = albumId,
             durationMs = durationMs,
-            folderPath = serverName,
+            folderPath = serverName.ifBlank { "YouTube Music" },
             trackNumber = trackNumber,
             dateAddedEpochSec = cachedAtEpochMs / 1000L,
             dateModifiedSec = cachedAtEpochMs / 1000L,
@@ -68,7 +63,7 @@ data class OnlineTrackEntity(
             isFavorite = isFavorite,
             audioSpec = if (codec.isNotBlank() || bitrateKbps != null || sampleRateHz != null) {
                 AudioSpec(
-                    codec = codec.ifBlank { "STREAM" },
+                    codec = codec.ifBlank { "YT STREAM" },
                     bitDepth = bitDepth,
                     sampleRateHz = sampleRateHz,
                     bitrateKbps = bitrateKbps,
@@ -88,36 +83,18 @@ data class OnlineTrackEntity(
     }
 }
 
-data class ServerTrackCount(
-    val serverId: String,
-    val count: Int,
-)
-
 @Dao
 interface OnlineTrackDao {
 
-    @Query("SELECT * FROM online_tracks ORDER BY album COLLATE NOCASE ASC, trackNumber ASC, title COLLATE NOCASE ASC")
+    @Query(
+        "SELECT * FROM online_tracks WHERE serverId = 'online:ytmusic' ORDER BY album COLLATE NOCASE ASC, trackNumber ASC, title COLLATE NOCASE ASC",
+    )
     fun observeAll(): Flow<List<OnlineTrackEntity>>
 
-    @Query("SELECT * FROM online_tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE ASC")
-    fun observeFavorites(): Flow<List<OnlineTrackEntity>>
-
-    @Query("SELECT id FROM online_tracks WHERE isFavorite = 1")
-    fun observeFavoriteIds(): Flow<List<String>>
-
-    @Query("SELECT serverId, COUNT(*) AS count FROM online_tracks GROUP BY serverId")
-    fun observeCountsByServer(): Flow<List<ServerTrackCount>>
-
     @Query(
-        """
-        SELECT * FROM online_tracks
-        WHERE title LIKE '%' || :query || '%' ESCAPE '\'
-           OR artist LIKE '%' || :query || '%' ESCAPE '\'
-           OR album LIKE '%' || :query || '%' ESCAPE '\'
-        ORDER BY title COLLATE NOCASE ASC
-        """
+        "SELECT * FROM online_tracks WHERE serverId = 'online:ytmusic' AND isFavorite = 1 ORDER BY title COLLATE NOCASE ASC",
     )
-    fun search(query: String): Flow<List<OnlineTrackEntity>>
+    fun observeFavorites(): Flow<List<OnlineTrackEntity>>
 
     @Query("SELECT * FROM online_tracks WHERE id = :trackId LIMIT 1")
     suspend fun getById(trackId: String): OnlineTrackEntity?
@@ -178,37 +155,13 @@ interface OnlineTrackDao {
         }
     }
 
-    @Query("SELECT id FROM online_tracks WHERE serverId = :serverId AND isFavorite = 1")
-    suspend fun getFavoriteIdsForServer(serverId: String): List<String>
-
-    @Query("DELETE FROM online_tracks WHERE serverId = :serverId")
-    suspend fun deleteForServer(serverId: String)
-
     @Upsert
     suspend fun upsertAll(items: List<OnlineTrackEntity>)
-
-    @Transaction
-    suspend fun replaceForServer(serverId: String, items: List<OnlineTrackEntity>) {
-        val favoriteIds = getFavoriteIdsForServer(serverId).toHashSet()
-        deleteForServer(serverId)
-        if (items.isNotEmpty()) {
-            val merged = if (favoriteIds.isEmpty()) {
-                items
-            } else {
-                items.map { entity ->
-                    if (entity.id in favoriteIds) entity.copy(isFavorite = true) else entity
-                }
-            }
-            merged.chunked(250).forEach { chunk ->
-                upsertAll(chunk)
-            }
-        }
-    }
 }
 
 @Database(
     entities = [OnlineTrackEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class OnlineCacheDatabase : RoomDatabase() {
@@ -242,6 +195,12 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
             }
         }
 
+        private fun purgeLegacyServerRows(db: SupportSQLiteDatabase) {
+            ensureLatestColumns(db)
+            db.execSQL("DELETE FROM online_tracks WHERE serverId != '${OnlineTrackEntity.YT_MUSIC_SERVER_ID}'")
+            db.execSQL("DROP TABLE IF EXISTS online_servers")
+        }
+
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) = ensureLatestColumns(db)
         }
@@ -254,6 +213,18 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) = ensureLatestColumns(db)
         }
 
+        private val MIGRATION_1_4 = object : Migration(1, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = purgeLegacyServerRows(db)
+        }
+
+        private val MIGRATION_2_4 = object : Migration(2, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = purgeLegacyServerRows(db)
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = purgeLegacyServerRows(db)
+        }
+
         @Suppress("DEPRECATION")
         fun build(context: Context): OnlineCacheDatabase {
             return Room.databaseBuilder(
@@ -261,7 +232,14 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
                 OnlineCacheDatabase::class.java,
                 "astral_online_cache.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_1_3)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_1_3,
+                    MIGRATION_1_4,
+                    MIGRATION_2_4,
+                    MIGRATION_3_4,
+                )
                 .fallbackToDestructiveMigration()
                 .build()
         }

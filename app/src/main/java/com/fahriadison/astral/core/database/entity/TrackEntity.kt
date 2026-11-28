@@ -37,6 +37,9 @@ data class TrackEntity(
     val sampleRateHz: Int?,
     val bitrateKbps: Int?,
     val channelCount: Int?,
+    val replayGainTrackDb: Float? = null,
+    val replayGainTrackPeak: Float? = null,
+    val replayGainAlbumDb: Float? = null,
 )
 
 fun TrackEntity.toDomain(): Track {
@@ -69,6 +72,9 @@ fun TrackEntity.toDomain(): Track {
         artworkUri = artworkUri,
         isFavorite = isFavorite,
         audioSpec = spec,
+        replayGainTrackDb = replayGainTrackDb,
+        replayGainTrackPeak = replayGainTrackPeak,
+        replayGainAlbumDb = replayGainAlbumDb,
     )
 }
 
@@ -95,5 +101,8 @@ fun Track.toEntity(): TrackEntity {
         sampleRateHz = audioSpec?.sampleRateHz,
         bitrateKbps = audioSpec?.bitrateKbps,
         channelCount = audioSpec?.channelCount,
+        replayGainTrackDb = replayGainTrackDb,
+        replayGainTrackPeak = replayGainTrackPeak,
+        replayGainAlbumDb = replayGainAlbumDb,
     )
 }

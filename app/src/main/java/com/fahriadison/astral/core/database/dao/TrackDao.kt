@@ -24,6 +24,9 @@ data class TrackSignature(
     val sampleRateHz: Int?,
     val bitrateKbps: Int?,
     val channelCount: Int?,
+    val replayGainTrackDb: Float?,
+    val replayGainTrackPeak: Float?,
+    val replayGainAlbumDb: Float?,
 )
 
 @Dao
@@ -53,11 +56,18 @@ interface TrackDao {
         """
         SELECT id, uri, title, artist, album, albumId, trackNumber,
                sizeBytes, dateModifiedSec, durationMs, folderPath, isFavorite,
-               codec, bitDepth, sampleRateHz, bitrateKbps, channelCount
+               codec, bitDepth, sampleRateHz, bitrateKbps, channelCount,
+               replayGainTrackDb, replayGainTrackPeak, replayGainAlbumDb
         FROM tracks
         """
     )
     suspend fun getAllTrackSignatures(): List<TrackSignature>
+
+    @Query("SELECT * FROM tracks WHERE replayGainTrackDb IS NULL ORDER BY dateAddedEpochSec DESC LIMIT :limit")
+    suspend fun getTracksNeedingReplayGain(limit: Int): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE albumId = :albumId")
+    suspend fun getTracksForAlbum(albumId: String): List<TrackEntity>
 
     @Upsert
     suspend fun upsertTracks(tracks: List<TrackEntity>)
@@ -93,6 +103,25 @@ interface TrackDao {
         bitrateKbps: Int?,
         channelCount: Int?,
     )
+
+    @Query(
+        """
+        UPDATE tracks
+        SET replayGainTrackDb = :trackGainDb,
+            replayGainTrackPeak = :trackPeak,
+            replayGainAlbumDb = COALESCE(:albumGainDb, replayGainAlbumDb)
+        WHERE id = :trackId
+        """
+    )
+    suspend fun updateReplayGain(
+        trackId: String,
+        trackGainDb: Float,
+        trackPeak: Float?,
+        albumGainDb: Float?,
+    )
+
+    @Query("UPDATE tracks SET replayGainAlbumDb = :albumGainDb WHERE albumId = :albumId")
+    suspend fun updateAlbumReplayGain(albumId: String, albumGainDb: Float)
 
     @Query(
         """

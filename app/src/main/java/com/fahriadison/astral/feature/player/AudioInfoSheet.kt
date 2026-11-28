@@ -133,9 +133,9 @@ fun AudioInfoSheet(
                 SpecDivider()
                 SpecRow("Output Route", resolveOutputRouteLabel(usbDacStatus, audioPipelineStatus))
                 SpecDivider()
-                SpecRow("Resampler / Mixer", audioPipelineStatus.resamplerStatus.ifBlank { "Unknown" })
+                SpecRow("Resampler / Mixer", audioPipelineStatus.resamplerStatus.ifBlank { "Android Audio Mixer" })
                 SpecDivider()
-                SpecRow("Decoder", audioPipelineStatus.decoderName ?: "Unknown")
+                SpecRow("Decoder", audioPipelineStatus.decoderName ?: "Menunggu pemutaran")
                 SpecDivider()
                 SpecRow("AudioTrack Out", formatAudioTrackOutput(audioPipelineStatus))
                 SpecDivider()
@@ -179,10 +179,10 @@ fun AudioInfoSheet(
                     SpecDivider()
                     SpecRow(
                         "Supported Codecs",
-                        if (bt.supportedCodecs.isNotEmpty()) {
-                            bt.supportedCodecs.joinToString(" · ")
-                        } else {
-                            "Unknown"
+                        when {
+                            bt.supportedCodecs.isNotEmpty() -> bt.supportedCodecs.joinToString(" · ")
+                            bt.needsBluetoothPermission -> "Izin Bluetooth diperlukan"
+                            else -> "Tidak dilaporkan"
                         },
                     )
                     if (!bt.fallbackNote.isNullOrBlank()) {
@@ -194,26 +194,51 @@ fun AudioInfoSheet(
 
             PipelineSectionLabel("Track Format & Source")
             AstralSurfaceCard {
-                SpecRow("Source Codec", spec?.codec ?: "Unknown")
+                val resolvedCodec = spec?.codec
+                    ?.takeIf { it.isNotBlank() }
+                    ?: track.mimeType.takeIf { it.isNotBlank() }?.uppercase(Locale.US)
+                    ?: "Menunggu format"
+                val resolvedRate = spec?.sampleRateHz ?: audioPipelineStatus.audioTrackSampleRateHz
+                val resolvedChannels = spec?.channelCount ?: audioPipelineStatus.audioTrackChannels
+                val resolvedBitDepth = spec?.bitDepth?.let { "$it-bit" }
+                    ?: audioPipelineStatus.audioTrackEncoding?.let { "Decoded ($it)" }
+                    ?: if (track.isOnline) "Stream (32-bit Float)" else "Lossy / Floating"
+                val resolvedBitrate = spec?.bitrateKbps?.let { "$it kbps" }
+                    ?: if (!track.isOnline && track.sizeBytes > 0L && track.durationMs > 0L) {
+                        val derived = ((track.sizeBytes * 8L) / track.durationMs).toInt()
+                        if (derived > 0) "$derived kbps" else "Tidak tersedia"
+                    } else if (track.isOnline) {
+                        "Streaming (VBR)"
+                    } else {
+                        "Tidak tersedia"
+                    }
+                SpecRow("Source Codec", resolvedCodec)
                 SpecDivider()
-                SpecRow("Source Rate", spec?.sampleRateHz?.let(::formatSampleRate) ?: "Unknown")
+                SpecRow("Source Rate", resolvedRate?.let(::formatSampleRate) ?: "Menunggu format")
                 SpecDivider()
-                SpecRow("Bit Depth", spec?.bitDepth?.let { "$it-bit" } ?: "Unknown")
+                SpecRow("Bit Depth", resolvedBitDepth)
                 SpecDivider()
-                SpecRow("Bitrate", spec?.bitrateKbps?.let { "$it kbps" } ?: "Unknown")
+                SpecRow("Bitrate", resolvedBitrate)
                 SpecDivider()
-                SpecRow("Channels", formatChannels(spec?.channelCount))
+                SpecRow("Channels", formatChannels(resolvedChannels))
                 SpecDivider()
                 SpecRow("Duration", track.formattedDuration())
                 SpecDivider()
-                SpecRow("File Size", formatBytes(track.sizeBytes))
+                SpecRow(
+                    "File Size",
+                    if (track.isOnline && track.sizeBytes <= 0L) "Streaming" else formatBytes(track.sizeBytes),
+                )
+                if (track.replayGainTrackDb != null || track.replayGainAlbumDb != null) {
+                    SpecDivider()
+                    SpecRow("ReplayGain", formatReplayGainSummary(track))
+                }
                 if (track.mimeType.isNotBlank()) {
                     SpecDivider()
                     SpecRow("MIME Type", track.mimeType)
                 }
                 SpecDivider()
                 SpecRow(
-                    if (track.uri.startsWith("astral://")) "Remote Source" else "Folder",
+                    if (track.uri.startsWith("astral://")) "Sumber Online" else "Folder",
                     track.folderPath,
                 )
                 SpecDivider()
@@ -287,7 +312,7 @@ private fun resolveOutputRouteLabel(
             "USB DAC · Direct Fallback"
         pipeline.outputTransportLabel.isNotBlank() ->
             pipeline.outputTransportLabel
-        else -> "Unknown"
+        else -> "Perangkat Audio Sistem"
     }
 }
 
@@ -299,11 +324,11 @@ private fun formatAudioTrackOutput(pipeline: AudioPipelineStatus): String {
         if (pipeline.isOffload) add("Offload")
         if (pipeline.isTunneling) add("Tunneling")
     }
-    return if (parts.isEmpty()) "Unknown" else parts.joinToString(" · ")
+    return if (parts.isEmpty()) "Menunggu pemutaran" else parts.joinToString(" · ")
 }
 
 private fun formatBufferInfo(pipeline: AudioPipelineStatus): String {
-    val bytes = pipeline.bufferSizeBytes?.takeIf { it > 0 } ?: return "Unknown"
+    val bytes = pipeline.bufferSizeBytes?.takeIf { it > 0 } ?: return "Menunggu pemutaran"
     val formattedBytes = String.format(Locale.US, "%,d bytes", bytes)
     val ms = pipeline.bufferDurationMs?.takeIf { it >= 0 }
     return if (ms != null) "$formattedBytes (~$ms ms)" else formattedBytes
@@ -315,7 +340,11 @@ private fun formatBtNegotiatedStream(bt: BluetoothCodecRuntimeStatus): String {
         bt.negotiatedBitsPerSample?.takeIf { it > 0 }?.let { add("$it-bit") }
         bt.channelMode?.takeIf { it.isNotBlank() }?.let(::add)
     }
-    return if (parts.isEmpty()) "Unknown" else parts.joinToString(" · ")
+    return if (parts.isEmpty()) {
+        if (bt.needsBluetoothPermission) "Izin Bluetooth diperlukan" else "Tidak dilaporkan"
+    } else {
+        parts.joinToString(" · ")
+    }
 }
 
 private fun formatSampleRate(hz: Int): String = "$hz Hz"
@@ -324,17 +353,34 @@ private fun formatSampleRateShort(hz: Int): String {
     return if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format(Locale.US, "%.1f kHz", hz / 1000.0)
 }
 
+private fun formatReplayGainSummary(track: Track): String {
+    val parts = buildList {
+        track.replayGainTrackDb?.let { g ->
+            val sign = if (g >= 0f) "+" else ""
+            add("Track $sign${String.format(Locale.US, "%.1f", g)} dB")
+        }
+        track.replayGainAlbumDb?.let { g ->
+            val sign = if (g >= 0f) "+" else ""
+            add("Album $sign${String.format(Locale.US, "%.1f", g)} dB")
+        }
+        track.replayGainTrackPeak?.takeIf { it > 0f }?.let { peak ->
+            add("Peak ${String.format(Locale.US, "%.2f", peak)}")
+        }
+    }
+    return if (parts.isEmpty()) "Belum dianalisis" else parts.joinToString(" · ")
+}
+
 private fun formatChannels(count: Int?): String {
     return when (count) {
         1 -> "1 (Mono)"
         2 -> "2 (Stereo)"
-        null -> "Unknown"
+        null -> "Menunggu format"
         else -> "$count ch"
     }
 }
 
 private fun formatBytes(bytes: Long): String {
-    if (bytes <= 0L) return "Unknown"
+    if (bytes <= 0L) return "Tidak tersedia"
     val mb = bytes / (1024.0 * 1024.0)
     return if (mb >= 1.0) {
         String.format(Locale.US, "%.2f MB", mb)

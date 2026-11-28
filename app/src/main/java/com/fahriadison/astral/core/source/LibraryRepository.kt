@@ -1,6 +1,7 @@
 package com.fahriadison.astral.core.source
 
 import androidx.room.withTransaction
+import com.fahriadison.astral.core.audio.ReplayGainAnalyzer
 import com.fahriadison.astral.core.database.AstralDatabase
 import com.fahriadison.astral.core.database.dao.HistoryDao
 import com.fahriadison.astral.core.database.dao.PlaylistDao
@@ -17,12 +18,22 @@ import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.Track
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 class LibraryRepository(
     private val database: AstralDatabase,
@@ -32,8 +43,15 @@ class LibraryRepository(
     private val preferencesRepository: UserPreferencesRepository,
     private val mediaScanner: LocalMediaScanner,
     private val folderIndexer: FolderIndexer,
+    private val replayGainAnalyzer: ReplayGainAnalyzer,
 ) {
     private val scanMutex = Mutex()
+    private val workerScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+    )
+    private val replayGainWriteMutex = Mutex()
+    private val attemptedReplayGainIds: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    private var idleReplayGainJob: Job? = null
 
     val preferences: Flow<UserPreferences> = preferencesRepository.preferences
     val totalListenedMsFlow: Flow<Long> = preferencesRepository.totalListenedMsFlow
@@ -105,12 +123,80 @@ class LibraryRepository(
     fun requiredRuntimePermissions(): Array<String> = mediaScanner.requiredRuntimePermissions()
 
     suspend fun rescanLibrary(): ScanSummary = scanMutex.withLock {
+        idleReplayGainJob?.cancel()
         val currentPrefs = preferencesRepository.preferences.first()
         val summary = mediaScanner.scanAndSync(currentPrefs)
         if (mediaScanner.hasAudioPermission()) {
             preferencesRepository.setLastScanEpochMs(System.currentTimeMillis())
+            scheduleIdleReplayGainScan()
         }
         summary
+    }
+
+    fun scheduleIdleReplayGainScan() {
+        if (!mediaScanner.hasAudioPermission()) return
+        idleReplayGainJob?.cancel()
+        idleReplayGainJob = workerScope.launch {
+            delay(1_800L)
+            while (isActive) {
+                if (scanMutex.isLocked) {
+                    delay(1_000L)
+                    continue
+                }
+                val batch = trackDao.getTracksNeedingReplayGain(500)
+                    .filter { it.id !in attemptedReplayGainIds }
+                if (batch.isEmpty()) break
+
+                var analyzedAny = false
+                for (entity in batch) {
+                    if (!isActive || scanMutex.isLocked) break
+                    attemptedReplayGainIds.add(entity.id)
+                    val analyzed = analyzeAndPersistEntity(entity.toDomain())
+                    if (analyzed != null) {
+                        analyzedAny = true
+                    }
+                    delay(180L)
+                }
+                if (!analyzedAny && batch.size < 500) break
+            }
+        }
+    }
+
+    suspend fun analyzeTrackReplayGainNow(track: Track): Track? {
+        if (track.isOnline) return null
+        if (track.replayGainTrackDb != null) return track
+        attemptedReplayGainIds.add(track.id)
+        return analyzeAndPersistEntity(track)
+    }
+
+    private suspend fun analyzeAndPersistEntity(track: Track): Track? {
+        val result = replayGainAnalyzer.analyze(track) ?: return null
+        return replayGainWriteMutex.withLock {
+            val albumTracks = trackDao.getTracksForAlbum(track.albumId)
+            val combinedTrackGains = buildList {
+                add(result.trackGainDb)
+                albumTracks.forEach { sibling ->
+                    if (sibling.id != track.id) {
+                        sibling.replayGainTrackDb?.let(::add)
+                    }
+                }
+            }
+            val albumGainDb = ReplayGainAnalyzer.computeAlbumGainDb(combinedTrackGains)
+            trackDao.updateReplayGain(
+                trackId = track.id,
+                trackGainDb = result.trackGainDb,
+                trackPeak = result.trackPeak,
+                albumGainDb = albumGainDb,
+            )
+            if (albumGainDb != null) {
+                trackDao.updateAlbumReplayGain(track.albumId, albumGainDb)
+            }
+            track.copy(
+                replayGainTrackDb = result.trackGainDb,
+                replayGainTrackPeak = result.trackPeak,
+                replayGainAlbumDb = albumGainDb ?: track.replayGainAlbumDb,
+            )
+        }
     }
 
     suspend fun toggleFavorite(track: Track) {

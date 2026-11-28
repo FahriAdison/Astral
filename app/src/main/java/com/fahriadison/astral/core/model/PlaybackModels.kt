@@ -16,10 +16,17 @@ enum class RepeatMode(val label: String) {
     }
 }
 
+enum class QueueTier(val label: String) {
+    USER_QUEUE("Antrean Anda"),
+    CONTEXT("Berikutnya"),
+    AUTOPLAY("Autoplay / Radio"),
+}
+
 @Immutable
 data class QueueEntry(
     val entryId: String,
     val track: Track,
+    val tier: QueueTier = QueueTier.CONTEXT,
 )
 
 @Immutable

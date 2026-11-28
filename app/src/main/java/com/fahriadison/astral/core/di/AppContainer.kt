@@ -9,6 +9,7 @@ import com.fahriadison.astral.core.audio.BluetoothAudioMonitor
 import com.fahriadison.astral.core.audio.LocalLyricsLoader
 import com.fahriadison.astral.core.audio.LrcLibClient
 import com.fahriadison.astral.core.audio.PlaybackManager
+import com.fahriadison.astral.core.audio.ReplayGainAnalyzer
 import com.fahriadison.astral.core.audio.UsbAudioDeviceMonitor
 import com.fahriadison.astral.core.audio.WaveformExtractor
 import com.fahriadison.astral.core.database.AstralDatabase
@@ -79,6 +80,10 @@ class AppContainer(context: Context) {
         LocalMusicSource(trackDao = database.trackDao())
     }
 
+    val replayGainAnalyzer: ReplayGainAnalyzer by lazy {
+        ReplayGainAnalyzer(appContext)
+    }
+
     val libraryRepository: LibraryRepository by lazy {
         LibraryRepository(
             database = database,
@@ -88,6 +93,7 @@ class AppContainer(context: Context) {
             preferencesRepository = preferencesRepository,
             mediaScanner = mediaScanner,
             folderIndexer = folderIndexer,
+            replayGainAnalyzer = replayGainAnalyzer,
         )
     }
 
@@ -102,7 +108,6 @@ class AppContainer(context: Context) {
     val artworkAccentExtractor: ArtworkAccentExtractor by lazy {
         ArtworkAccentExtractor(
             context = appContext,
-            onlineSourceRepository = onlineSourceRepository,
         )
     }
 
@@ -152,6 +157,7 @@ class AppContainer(context: Context) {
             waveformExtractor = waveformExtractor,
             artworkAccentExtractor = artworkAccentExtractor,
             localLyricsLoader = localLyricsLoader,
+            equalizerController = equalizerController,
         )
     }
 }

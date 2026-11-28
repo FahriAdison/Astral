@@ -78,6 +78,8 @@ internal object NativeAAudioBridge {
 
     fun getPlaybackPositionUs(): Long = if (isAvailable) nativeGetPlaybackPositionUs() else -1L
 
+    fun getBufferSizeBytes(): Int = if (isAvailable) nativeGetBufferSizeBytes() else 0
+
     fun markDetached() {
         if (isAvailable) nativeMarkDetached()
     }
@@ -108,6 +110,8 @@ internal object NativeAAudioBridge {
     private external fun nativeFlush(): Int
 
     private external fun nativeGetPlaybackPositionUs(): Long
+
+    private external fun nativeGetBufferSizeBytes(): Int
 
     private external fun nativeMarkDetached()
 

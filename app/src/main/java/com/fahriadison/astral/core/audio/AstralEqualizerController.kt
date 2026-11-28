@@ -50,6 +50,12 @@ class AstralEqualizerController(
     private var latestRequestedSessionId: Int = 0
     @Volatile
     private var bitPerfectBypass: Boolean = false
+    @Volatile
+    private var replayGainEnabled: Boolean = false
+    @Volatile
+    private var replayGainDb: Float = 0f
+    private val _replayGainStatus = MutableStateFlow<Float?>(null)
+    val replayGainStatus: StateFlow<Float?> = _replayGainStatus.asStateFlow()
     private var activeSessionId: Int = 0
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var legacyEqualizer: Equalizer? = null
@@ -105,6 +111,20 @@ class AstralEqualizerController(
     fun setBitPerfectBypass(bypass: Boolean) {
         if (bitPerfectBypass == bypass) return
         bitPerfectBypass = bypass
+        val current = _eqConfig.value
+        scope.launch {
+            effectMutex.withLock {
+                applyConfigToActiveEffect(current)
+            }
+        }
+    }
+
+    fun setReplayGain(enabled: Boolean, gainDb: Float) {
+        val sanitized = if (enabled && gainDb.isFinite()) gainDb.coerceIn(-18f, 18f) else 0f
+        if (replayGainEnabled == enabled && abs(replayGainDb - sanitized) < 0.01f) return
+        replayGainEnabled = enabled
+        replayGainDb = sanitized
+        _replayGainStatus.value = if (enabled) sanitized else null
         val current = _eqConfig.value
         scope.launch {
             effectMutex.withLock {
@@ -246,41 +266,56 @@ class AstralEqualizerController(
 
     private fun applyConfigToActiveEffect(config: EqConfig) {
         val effectiveConfig = if (bitPerfectBypass) config.copy(enabled = false) else config
+        val effectiveRgDb = if (!bitPerfectBypass && replayGainEnabled) replayGainDb else 0f
+        val rgActive = !bitPerfectBypass && replayGainEnabled
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             dynamicsProcessing?.let { dp ->
-                runCatching { applyToDynamicsProcessing(dp, effectiveConfig) }
+                runCatching { applyToDynamicsProcessing(dp, effectiveConfig, rgActive, effectiveRgDb) }
             }
         } else {
             legacyEqualizer?.let { eq ->
-                runCatching { applyToLegacyEqualizer(eq, effectiveConfig) }
+                runCatching { applyToLegacyEqualizer(eq, effectiveConfig, rgActive, effectiveRgDb) }
             }
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun applyToDynamicsProcessing(dp: DynamicsProcessing, config: EqConfig) {
-        dp.setInputGainAllChannelsTo(if (config.enabled) config.preampDb else 0f)
+    private fun applyToDynamicsProcessing(
+        dp: DynamicsProcessing,
+        config: EqConfig,
+        rgActive: Boolean = !bitPerfectBypass && replayGainEnabled,
+        rgGainDb: Float = if (rgActive) replayGainDb else 0f,
+    ) {
+        val preamp = if (config.enabled) config.preampDb else 0f
+        dp.setInputGainAllChannelsTo((preamp + rgGainDb).coerceIn(-24f, 24f))
         for (bandIndex in 0 until EqConstants.BAND_COUNT) {
             val cutoffHz = EqConstants.CUTOFF_FREQUENCIES_HZ[bandIndex]
             val gainDb = if (config.enabled) config.bandGainsDb[bandIndex] else 0f
             val band = DynamicsProcessing.EqBand(true, cutoffHz, gainDb)
             dp.setPreEqBandAllChannelsTo(bandIndex, band)
         }
-        dp.enabled = config.enabled
+        dp.enabled = config.enabled || rgActive
     }
 
-    private fun applyToLegacyEqualizer(eq: Equalizer, config: EqConfig) {
+    private fun applyToLegacyEqualizer(
+        eq: Equalizer,
+        config: EqConfig,
+        rgActive: Boolean = !bitPerfectBypass && replayGainEnabled,
+        rgGainDb: Float = if (rgActive) replayGainDb else 0f,
+    ) {
         val bandCount = eq.numberOfBands.toInt()
         val range = eq.bandLevelRange
         val minMb = range.getOrNull(0)?.toInt() ?: -1500
         val maxMb = range.getOrNull(1)?.toInt() ?: 1500
+        val preamp = if (config.enabled) config.preampDb else 0f
         for (b in 0 until bandCount) {
             val centerHz = (eq.getCenterFreq(b.toShort()) / 1000f).coerceAtLeast(20f)
-            val gainDb = sampleTenBandGainAt(config.bandGainsDb, centerHz) + config.preampDb
+            val bandGain = if (config.enabled) sampleTenBandGainAt(config.bandGainsDb, centerHz) else 0f
+            val gainDb = bandGain + preamp + rgGainDb
             val targetMb = (gainDb * 100f).roundToInt().coerceIn(minMb, maxMb).toShort()
             eq.setBandLevel(b.toShort(), targetMb)
         }
-        eq.enabled = config.enabled
+        eq.enabled = config.enabled || rgActive
     }
 
     private fun sampleTenBandGainAt(gainsDb: List<Float>, freqHz: Float): Float {

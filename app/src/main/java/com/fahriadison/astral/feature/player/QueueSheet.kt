@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -64,8 +64,30 @@ import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
+import com.fahriadison.astral.core.model.QueueEntry
+import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
 import com.fahriadison.astral.feature.library.TrackSourceBadge
+import java.util.Locale
+
+private sealed interface QueueDisplayRow {
+    val key: String
+
+    data class SectionHeader(
+        override val key: String,
+        val title: String,
+        val countLabel: String? = null,
+        val showDividerAbove: Boolean = false,
+    ) : QueueDisplayRow
+
+    data class EntryRow(
+        val queueIndex: Int,
+        val entry: QueueEntry,
+        val isCurrent: Boolean,
+    ) : QueueDisplayRow {
+        override val key: String get() = entry.entryId
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,8 +117,17 @@ fun QueueSheet(
     }
 
     val activeEntryId = playbackState.queue.getOrNull(playbackState.currentIndex)?.entryId
+    val latestActiveEntryId by rememberUpdatedState(activeEntryId)
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
+
+    val displayRows = remember(workingQueue, activeEntryId, playbackState.sourceLabel) {
+        buildQueueDisplayRows(
+            queue = workingQueue,
+            activeEntryId = activeEntryId,
+            sourceLabel = playbackState.sourceLabel,
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -211,193 +242,230 @@ fun QueueSheet(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = AstralSpacing.Sm),
                 ) {
-                    itemsIndexed(
-                        items = workingQueue,
-                        key = { _, entry -> entry.entryId },
-                    ) { index, entry ->
-                        val isCurrent = activeEntryId != null && entry.entryId == activeEntryId
-                        val isDragging = draggedEntryId == entry.entryId
-                        val rowShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
-
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    horizontal = AstralSpacing.Sm,
-                                    vertical = 2.dp,
+                    items(
+                        items = displayRows,
+                        key = { it.key },
+                        contentType = { row ->
+                            when (row) {
+                                is QueueDisplayRow.SectionHeader -> "header"
+                                is QueueDisplayRow.EntryRow -> "entry"
+                            }
+                        },
+                    ) { row ->
+                        when (row) {
+                            is QueueDisplayRow.SectionHeader -> {
+                                QueueSectionHeader(
+                                    title = row.title,
+                                    countLabel = row.countLabel,
+                                    showDividerAbove = row.showDividerAbove,
+                                    isLiquid = isLiquid,
                                 )
-                                .zIndex(if (isDragging) 1f else 0f)
-                                .graphicsLayer {
-                                    translationY = if (isDragging) dragOffsetY else 0f
-                                    if (isDragging) {
-                                        scaleX = 1.015f
-                                        scaleY = 1.015f
-                                    }
-                                },
-                            color = when {
-                                isDragging && isLiquid -> AstralGlassTokens.PanelElevated
-                                isCurrent && isLiquid -> AstralGlassTokens.PanelSurface
-                                isDragging -> AstralColors.Surface2
-                                isCurrent -> AstralColors.Surface2
-                                else -> Color.Transparent
-                            },
-                            shape = rowShape,
-                            border = if (isCurrent || isDragging) {
-                                if (isLiquid) {
-                                    BorderStroke(
-                                        AstralShapeTokens.HairlineStroke,
-                                        astralSpecularRimBrush(emphasized = true),
-                                    )
-                                } else {
-                                    BorderStroke(
-                                        AstralShapeTokens.HairlineStroke,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 60.dp)
-                                    .clickable { onSelectIndex(index) }
-                                    .padding(
-                                        start = AstralSpacing.Xs,
-                                        end = AstralSpacing.Xs,
-                                        top = AstralSpacing.Xs,
-                                        bottom = AstralSpacing.Xs,
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
+                            }
+
+                            is QueueDisplayRow.EntryRow -> {
+                                val entry = row.entry
+                                val isCurrent = row.isCurrent
+                                val isDragging = draggedEntryId == entry.entryId
+                                val rowShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
+
+                                Surface(
                                     modifier = Modifier
-                                        .size(AstralSpacing.MinTouchTarget)
-                                        .pointerInput(entry.entryId) {
-                                            detectVerticalDragGestures(
-                                                onDragStart = {
-                                                    val startIdx = workingQueue.indexOfFirst { it.entryId == entry.entryId }
-                                                    if (startIdx >= 0) {
-                                                        draggedEntryId = entry.entryId
-                                                        dragStartIndex = startIdx
-                                                        dragCurrentIndex = startIdx
-                                                        dragOffsetY = 0f
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    }
-                                                },
-                                                onVerticalDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    dragOffsetY += dragAmount
-                                                    val idx = dragCurrentIndex
-                                                    if (idx !in workingQueue.indices) return@detectVerticalDragGestures
-                                                    val visible = listState.layoutInfo.visibleItemsInfo
-                                                    if (dragOffsetY > 0f && idx + 1 < workingQueue.size) {
-                                                        val nextInfo = visible.firstOrNull { it.index == idx + 1 }
-                                                        if (nextInfo != null && dragOffsetY > nextInfo.size * 0.5f) {
-                                                            workingQueue = workingQueue.toMutableList().apply {
-                                                                val moved = removeAt(idx)
-                                                                add(idx + 1, moved)
-                                                            }
-                                                            dragCurrentIndex = idx + 1
-                                                            dragOffsetY -= nextInfo.size
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        }
-                                                    } else if (dragOffsetY < 0f && idx - 1 >= 0) {
-                                                        val prevInfo = visible.firstOrNull { it.index == idx - 1 }
-                                                        if (prevInfo != null && dragOffsetY < -(prevInfo.size * 0.5f)) {
-                                                            workingQueue = workingQueue.toMutableList().apply {
-                                                                val moved = removeAt(idx)
-                                                                add(idx - 1, moved)
-                                                            }
-                                                            dragCurrentIndex = idx - 1
-                                                            dragOffsetY += prevInfo.size
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        }
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    val from = dragStartIndex
-                                                    val to = dragCurrentIndex
-                                                    draggedEntryId = null
-                                                    dragStartIndex = -1
-                                                    dragCurrentIndex = -1
-                                                    dragOffsetY = 0f
-                                                    if (from >= 0 && to >= 0 && from != to) {
-                                                        currentOnReorder(from, to)
-                                                    }
-                                                },
-                                                onDragCancel = {
-                                                    draggedEntryId = null
-                                                    dragStartIndex = -1
-                                                    dragCurrentIndex = -1
-                                                    dragOffsetY = 0f
-                                                    workingQueue = playbackState.queue
-                                                },
-                                            )
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = AstralSpacing.Sm,
+                                            vertical = 2.dp,
+                                        )
+                                        .zIndex(if (isDragging) 1f else 0f)
+                                        .graphicsLayer {
+                                            translationY = if (isDragging) dragOffsetY else 0f
+                                            if (isDragging) {
+                                                scaleX = 1.015f
+                                                scaleY = 1.015f
+                                            }
                                         },
-                                    contentAlignment = Alignment.Center,
+                                    color = when {
+                                        isDragging && isLiquid -> AstralGlassTokens.PanelElevated
+                                        isCurrent && isLiquid -> AstralGlassTokens.PanelSurface
+                                        isDragging -> AstralColors.Surface2
+                                        isCurrent -> AstralColors.Surface2
+                                        else -> Color.Transparent
+                                    },
+                                    shape = rowShape,
+                                    border = if (isCurrent || isDragging) {
+                                        if (isLiquid) {
+                                            BorderStroke(
+                                                AstralShapeTokens.HairlineStroke,
+                                                astralSpecularRimBrush(emphasized = true),
+                                            )
+                                        } else {
+                                            BorderStroke(
+                                                AstralShapeTokens.HairlineStroke,
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DragHandle,
-                                        contentDescription = "Geser urutan ${entry.track.title}",
-                                        tint = AstralColors.TextSecondary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-
-                                TrackArtworkThumbnail(
-                                    artworkUri = entry.track.artworkUri,
-                                    contentDescription = "${entry.track.album} cover art",
-                                    modifier = Modifier.size(40.dp),
-                                )
-                                Spacer(modifier = Modifier.width(AstralSpacing.Md))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = entry.track.title,
-                                        style = AstralTypography.TrackTitleList.copy(
-                                            color = if (isCurrent) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                AstralColors.TextPrimary
-                                            },
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                     Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 60.dp)
+                                            .clickable { onSelectIndex(row.queueIndex) }
+                                            .padding(
+                                                start = AstralSpacing.Xs,
+                                                end = AstralSpacing.Xs,
+                                                top = AstralSpacing.Xs,
+                                                bottom = AstralSpacing.Xs,
+                                            ),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
                                     ) {
-                                        TrackSourceBadge(track = entry.track)
-                                        Text(
-                                            text = "${entry.track.artist} · ${entry.track.formattedDuration()}",
-                                            style = AstralTypography.SubtitleMeta,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
+                                        Box(
+                                            modifier = Modifier
+                                                .size(AstralSpacing.MinTouchTarget)
+                                                .then(
+                                                    if (!isCurrent) {
+                                                        Modifier.pointerInput(entry.entryId) {
+                                                            detectVerticalDragGestures(
+                                                                onDragStart = {
+                                                                    val startIdx = workingQueue.indexOfFirst { it.entryId == entry.entryId }
+                                                                    if (startIdx >= 0) {
+                                                                        draggedEntryId = entry.entryId
+                                                                        dragStartIndex = startIdx
+                                                                        dragCurrentIndex = startIdx
+                                                                        dragOffsetY = 0f
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    }
+                                                                },
+                                                                onVerticalDrag = { change, dragAmount ->
+                                                                    change.consume()
+                                                                    dragOffsetY += dragAmount
+                                                                    val idx = dragCurrentIndex
+                                                                    if (idx !in workingQueue.indices) return@detectVerticalDragGestures
+                                                                    val activeIdx = latestActiveEntryId?.let { id ->
+                                                                        workingQueue.indexOfFirst { it.entryId == id }
+                                                                    } ?: -1
+                                                                    val visible = listState.layoutInfo.visibleItemsInfo
+                                                                    if (dragOffsetY > 0f && canSwapQueueNeighbors(workingQueue, idx, idx + 1, activeIdx)) {
+                                                                        val nextEntry = workingQueue[idx + 1]
+                                                                        val nextInfo = visible.firstOrNull { it.key == nextEntry.entryId }
+                                                                        if (nextInfo != null && dragOffsetY > nextInfo.size * 0.5f) {
+                                                                            workingQueue = workingQueue.toMutableList().apply {
+                                                                                val moved = removeAt(idx)
+                                                                                add(idx + 1, moved)
+                                                                            }
+                                                                            dragCurrentIndex = idx + 1
+                                                                            dragOffsetY -= nextInfo.size
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        }
+                                                                    } else if (dragOffsetY < 0f && canSwapQueueNeighbors(workingQueue, idx, idx - 1, activeIdx)) {
+                                                                        val prevEntry = workingQueue[idx - 1]
+                                                                        val prevInfo = visible.firstOrNull { it.key == prevEntry.entryId }
+                                                                        if (prevInfo != null && dragOffsetY < -(prevInfo.size * 0.5f)) {
+                                                                            workingQueue = workingQueue.toMutableList().apply {
+                                                                                val moved = removeAt(idx)
+                                                                                add(idx - 1, moved)
+                                                                            }
+                                                                            dragCurrentIndex = idx - 1
+                                                                            dragOffsetY += prevInfo.size
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        }
+                                                                    }
+                                                                },
+                                                                onDragEnd = {
+                                                                    val from = dragStartIndex
+                                                                    val to = dragCurrentIndex
+                                                                    draggedEntryId = null
+                                                                    dragStartIndex = -1
+                                                                    dragCurrentIndex = -1
+                                                                    dragOffsetY = 0f
+                                                                    if (from >= 0 && to >= 0 && from != to) {
+                                                                        currentOnReorder(from, to)
+                                                                    }
+                                                                },
+                                                                onDragCancel = {
+                                                                    draggedEntryId = null
+                                                                    dragStartIndex = -1
+                                                                    dragCurrentIndex = -1
+                                                                    dragOffsetY = 0f
+                                                                    workingQueue = playbackState.queue
+                                                                },
+                                                            )
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DragHandle,
+                                                contentDescription = if (isCurrent) {
+                                                    "Lagu sedang diputar"
+                                                } else {
+                                                    "Geser urutan ${entry.track.title}"
+                                                },
+                                                tint = AstralColors.TextSecondary.copy(
+                                                    alpha = if (isCurrent) 0.30f else 1f,
+                                                ),
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+
+                                        TrackArtworkThumbnail(
+                                            artworkUri = entry.track.artworkUri,
+                                            contentDescription = "${entry.track.album} cover art",
+                                            modifier = Modifier.size(40.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(AstralSpacing.Md))
+
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = entry.track.title,
+                                                style = AstralTypography.TrackTitleList.copy(
+                                                    color = if (isCurrent) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        AstralColors.TextPrimary
+                                                    },
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                                            ) {
+                                                TrackSourceBadge(track = entry.track)
+                                                Text(
+                                                    text = "${entry.track.artist} · ${entry.track.formattedDuration()}",
+                                                    style = AstralTypography.SubtitleMeta,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                        }
+
+                                        if (isCurrent) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GraphicEq,
+                                                contentDescription = "Sedang diputar",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .padding(end = AstralSpacing.Xs)
+                                                    .size(18.dp),
+                                            )
+                                        }
+
+                                        AstralIconButton(
+                                            icon = Icons.Rounded.Close,
+                                            contentDescription = "Hapus ${entry.track.title} dari antrean",
+                                            tint = AstralColors.TextSecondary,
+                                            onClick = { onRemoveEntry(entry.entryId) },
                                         )
                                     }
                                 }
-
-                                if (isCurrent) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
-                                        contentDescription = "Sedang diputar",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .padding(end = AstralSpacing.Xs)
-                                            .size(18.dp),
-                                    )
-                                }
-
-                                AstralIconButton(
-                                    icon = Icons.Rounded.Close,
-                                    contentDescription = "Hapus ${entry.track.title} dari antrean",
-                                    tint = AstralColors.TextSecondary,
-                                    onClick = { onRemoveEntry(entry.entryId) },
-                                )
                             }
                         }
                     }
@@ -405,4 +473,140 @@ fun QueueSheet(
             }
         }
     }
+}
+
+@Composable
+private fun QueueSectionHeader(
+    title: String,
+    countLabel: String?,
+    showDividerAbove: Boolean,
+    isLiquid: Boolean,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (showDividerAbove) {
+            HorizontalDivider(
+                modifier = Modifier.padding(
+                    horizontal = AstralSpacing.ScreenHorizontal,
+                    vertical = AstralSpacing.Xs,
+                ),
+                thickness = AstralShapeTokens.HairlineStroke,
+                color = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = AstralSpacing.ScreenHorizontal,
+                    vertical = AstralSpacing.Xs,
+                ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = AstralTypography.TechBadgeMono.copy(
+                    color = MaterialTheme.colorScheme.primary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (!countLabel.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(AstralSpacing.Sm))
+                Text(
+                    text = countLabel,
+                    style = AstralTypography.TechBadgeMono,
+                )
+            }
+        }
+    }
+}
+
+private fun canSwapQueueNeighbors(
+    queue: List<QueueEntry>,
+    idxA: Int,
+    idxB: Int,
+    activeIdx: Int,
+): Boolean {
+    val a = queue.getOrNull(idxA) ?: return false
+    val b = queue.getOrNull(idxB) ?: return false
+    if (idxA == activeIdx || idxB == activeIdx) return false
+    if (activeIdx >= 0 && (idxA > activeIdx) != (idxB > activeIdx)) return false
+    return a.tier == b.tier
+}
+
+private fun buildQueueDisplayRows(
+    queue: List<QueueEntry>,
+    activeEntryId: String?,
+    sourceLabel: String,
+): List<QueueDisplayRow> {
+    if (queue.isEmpty()) return emptyList()
+    val rows = ArrayList<QueueDisplayRow>(queue.size + 6)
+    val activeIdx = activeEntryId?.let { id ->
+        queue.indexOfFirst { it.entryId == id }
+    } ?: -1
+
+    var hasSectionAbove = false
+
+    if (activeIdx > 0) {
+        rows.add(
+            QueueDisplayRow.SectionHeader(
+                key = "header_history",
+                title = "RIWAYAT",
+                countLabel = "$activeIdx LAGU",
+                showDividerAbove = false,
+            ),
+        )
+        for (i in 0 until activeIdx) {
+            rows.add(QueueDisplayRow.EntryRow(queueIndex = i, entry = queue[i], isCurrent = false))
+        }
+        hasSectionAbove = true
+    }
+
+    if (activeIdx in queue.indices) {
+        rows.add(
+            QueueDisplayRow.SectionHeader(
+                key = "header_now_playing",
+                title = "SEDANG DIPUTAR",
+                showDividerAbove = hasSectionAbove,
+            ),
+        )
+        rows.add(QueueDisplayRow.EntryRow(queueIndex = activeIdx, entry = queue[activeIdx], isCurrent = true))
+        hasSectionAbove = true
+    }
+
+    val upcomingStart = if (activeIdx >= 0) activeIdx + 1 else 0
+    if (upcomingStart < queue.size) {
+        var cursor = upcomingStart
+        var runOrdinal = 0
+        while (cursor < queue.size) {
+            val tier = queue[cursor].tier
+            val runStart = cursor
+            while (cursor < queue.size && queue[cursor].tier == tier) {
+                cursor++
+            }
+            val runCount = cursor - runStart
+            val title = when (tier) {
+                QueueTier.USER_QUEUE -> "ANTREAN ANDA"
+                QueueTier.CONTEXT -> "BERIKUTNYA · ${sourceLabel.uppercase(Locale.US)}"
+                QueueTier.AUTOPLAY -> "AUTOPLAY / RADIO"
+            }
+            rows.add(
+                QueueDisplayRow.SectionHeader(
+                    key = "header_${tier.name}_$runOrdinal",
+                    title = title,
+                    countLabel = "$runCount LAGU",
+                    showDividerAbove = hasSectionAbove,
+                ),
+            )
+            for (i in runStart until cursor) {
+                rows.add(QueueDisplayRow.EntryRow(queueIndex = i, entry = queue[i], isCurrent = false))
+            }
+            hasSectionAbove = true
+            runOrdinal++
+        }
+    }
+
+    return rows
 }

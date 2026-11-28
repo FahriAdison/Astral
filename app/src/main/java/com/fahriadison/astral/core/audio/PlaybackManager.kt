@@ -22,7 +22,9 @@ import com.fahriadison.astral.core.model.AudioSpec
 import com.fahriadison.astral.core.model.LyricsResult
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.QueueEntry
+import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
+import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.Track
@@ -54,6 +56,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
@@ -69,6 +72,7 @@ class PlaybackManager(
     private val waveformExtractor: WaveformExtractor,
     private val artworkAccentExtractor: ArtworkAccentExtractor,
     private val localLyricsLoader: LocalLyricsLoader,
+    private val equalizerController: AstralEqualizerController,
 ) {
     private val appContext = context.applicationContext
     private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
@@ -98,6 +102,7 @@ class PlaybackManager(
     private var waveformJob: Job? = null
     private var accentJob: Job? = null
     private var lyricsJob: Job? = null
+    private var replayGainJob: Job? = null
 
     @Volatile
     private var dynamicAccentEnabled: Boolean = true
@@ -107,6 +112,12 @@ class PlaybackManager(
 
     @Volatile
     private var onlineLyricsEnabled: Boolean = true
+
+    @Volatile
+    private var replayGainEnabled: Boolean = false
+
+    @Volatile
+    private var replayGainMode: ReplayGainMode = ReplayGainMode.TRACK
 
     private var restoredStartPositionMs: Long = 0L
     private var lastRecordedTrackId: String? = null
@@ -142,11 +153,12 @@ class PlaybackManager(
         startIndex: Int,
         sourceLabel: String = "LIBRARY",
         shuffle: Boolean? = null,
+        autoplayTracks: List<Track> = emptyList(),
     ) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty() && autoplayTracks.isEmpty()) return
         mainScope.launch {
             playbackMutex.withLock {
-                playTracksLocked(tracks, startIndex, sourceLabel, shuffle)
+                playTracksLocked(tracks, startIndex, sourceLabel, shuffle, autoplayTracks)
             }
         }
     }
@@ -156,11 +168,18 @@ class PlaybackManager(
         startIndex: Int,
         sourceLabel: String,
         shuffle: Boolean?,
+        autoplayTracks: List<Track> = emptyList(),
     ) {
         restoredStartPositionMs = 0L
         lastRecordedTrackId = null
-        cacheYouTubeTracksSerialized(tracks)
-        val snapshot = queueEngine.setQueue(tracks, startIndex, sourceLabel, shuffle = shuffle)
+        cacheYouTubeTracksSerialized(tracks + autoplayTracks)
+        val snapshot = queueEngine.setQueue(
+            tracks = tracks,
+            startIndex = startIndex,
+            sourceLabel = sourceLabel,
+            shuffle = shuffle,
+            autoplayTracks = autoplayTracks,
+        )
         val activeTrack = snapshot.currentEntry?.track
         publishQueueSnapshot(snapshot, positionMs = 0L)
 
@@ -184,20 +203,26 @@ class PlaybackManager(
                     return@withLock
                 }
                 cacheYouTubeTracksSerialized(tracks)
-                val snapshot = queueEngine.playNext(tracks)
+                val mutation = queueEngine.playNextWithInsertion(tracks)
+                val snapshot = mutation.snapshot
                 publishQueueSnapshot(snapshot)
 
                 val mc = activeConnectedController()
-                if (mc != null && mc.mediaItemCount > 0) {
-                    val insertAt = (snapshot.currentIndex + 1).coerceIn(0, mc.mediaItemCount)
-                    val insertedEnd = (insertAt + tracks.size).coerceAtMost(snapshot.activeQueue.size)
-                    val insertedEntries = if (insertAt < insertedEnd) {
-                        snapshot.activeQueue.subList(insertAt, insertedEnd)
+                if (mc != null && mc.mediaItemCount > 0 && mutation.insertedCount > 0) {
+                    if (mc.mediaItemCount != snapshot.activeQueue.size) {
+                        // Timeline drift: partial insertion would land at a wrong tier boundary.
+                        syncAroundActiveItem(mc, snapshot)
                     } else {
-                        emptyList()
-                    }
-                    if (insertedEntries.isNotEmpty()) {
-                        mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
+                        val insertAt = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
+                        val insertedEnd = (insertAt + mutation.insertedCount).coerceAtMost(mc.mediaItemCount)
+                        val insertedEntries = if (insertAt < insertedEnd) {
+                            snapshot.activeQueue.subList(insertAt, insertedEnd)
+                        } else {
+                            emptyList()
+                        }
+                        if (insertedEntries.isNotEmpty()) {
+                            mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
+                        }
                     }
                 }
                 persistSessionNow()
@@ -212,7 +237,8 @@ class PlaybackManager(
                 cacheYouTubeTracksSerialized(tracks)
                 val snapshotBefore = queueEngine.currentSnapshot()
                 val wasEmpty = snapshotBefore.activeQueue.isEmpty()
-                val snapshot = queueEngine.addToQueue(tracks)
+                val mutation = queueEngine.addToQueueWithInsertion(tracks)
+                val snapshot = mutation.snapshot
                 publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackState.value.positionMs)
 
                 if (wasEmpty) {
@@ -231,10 +257,71 @@ class PlaybackManager(
                     triggerActiveTrackEnrichment(latest.currentEntry?.track, playerFormat = null)
                 } else {
                     val mc = activeConnectedController()
-                    if (mc != null && mc.mediaItemCount > 0) {
-                        val appendedEntries = snapshot.activeQueue.takeLast(tracks.size)
-                        if (appendedEntries.isNotEmpty()) {
-                            mc.addMediaItems(appendedEntries.map(::toMediaItem))
+                    if (mc != null && mc.mediaItemCount > 0 && mutation.insertedCount > 0) {
+                        if (mc.mediaItemCount != snapshot.activeQueue.size) {
+                            // Timeline drift: partial insertion would land at a wrong tier boundary.
+                            syncAroundActiveItem(mc, snapshot)
+                        } else {
+                            val insertAt = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
+                            val insertedEnd = (insertAt + mutation.insertedCount).coerceAtMost(mc.mediaItemCount)
+                            val insertedEntries = if (insertAt < insertedEnd) {
+                                snapshot.activeQueue.subList(insertAt, insertedEnd)
+                            } else {
+                                emptyList()
+                            }
+                            if (insertedEntries.isNotEmpty()) {
+                                mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
+                            }
+                        }
+                    }
+                }
+                persistSessionNow()
+            }
+        }
+    }
+
+    fun appendAutoplayTracks(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        mainScope.launch {
+            playbackMutex.withLock {
+                cacheYouTubeTracksSerialized(tracks)
+                val wasEmpty = queueEngine.currentSnapshot().activeQueue.isEmpty()
+                val mutation = queueEngine.appendAutoplayWithInsertion(tracks)
+                if (mutation.insertedCount <= 0 && !wasEmpty) return@withLock
+                val snapshot = mutation.snapshot
+                publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackState.value.positionMs)
+
+                if (wasEmpty) {
+                    restoredStartPositionMs = 0L
+                    lastRecordedTrackId = null
+                    val mc = awaitController() ?: return@withLock
+                    val latest = queueEngine.currentSnapshot()
+                    if (latest.activeQueue.isEmpty()) return@withLock
+                    mc.repeatMode = toExoRepeatMode(latest.repeatMode)
+                    mc.setMediaItems(
+                        latest.activeQueue.map(::toMediaItem),
+                        latest.currentIndex.coerceAtLeast(0),
+                        0L,
+                    )
+                    mc.prepare()
+                    triggerActiveTrackEnrichment(latest.currentEntry?.track, playerFormat = null)
+                } else {
+                    val mc = activeConnectedController()
+                    if (mc != null && mc.mediaItemCount > 0 && mutation.insertedCount > 0) {
+                        if (mc.mediaItemCount != snapshot.activeQueue.size) {
+                            // Timeline drift: partial insertion would land at a wrong tier boundary.
+                            syncAroundActiveItem(mc, snapshot)
+                        } else {
+                            val insertAt = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
+                            val insertedEnd = (insertAt + mutation.insertedCount).coerceAtMost(mc.mediaItemCount)
+                            val insertedEntries = if (insertAt < insertedEnd) {
+                                snapshot.activeQueue.subList(insertAt, insertedEnd)
+                            } else {
+                                emptyList()
+                            }
+                            if (insertedEntries.isNotEmpty()) {
+                                mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
+                            }
                         }
                     }
                 }
@@ -328,6 +415,8 @@ class PlaybackManager(
         waveformJob?.cancel()
         accentJob?.cancel()
         lyricsJob?.cancel()
+        replayGainJob?.cancel()
+        equalizerController.setReplayGain(enabled = false, gainDb = 0f)
         cancelSleepTimer()
         _lyricsResult.value = LyricsResult()
         _playbackState.value = PlaybackState(
@@ -543,6 +632,40 @@ class PlaybackManager(
         triggerAudioSpecOnly(currentTrack, format)
     }
 
+    fun onAudioTrackConfigResolved(
+        trackId: String?,
+        sampleRateHz: Int?,
+        channelCount: Int?,
+    ) {
+        if (trackId.isNullOrBlank()) return
+        val validRate = sampleRateHz?.takeIf { it > 0 }
+        val validChannels = channelCount?.takeIf { it > 0 }
+        if (validRate == null && validChannels == null) return
+        val currentTrack = queueEngine.currentSnapshot().currentEntry?.track ?: return
+        if (currentTrack.id != trackId) return
+        _playbackState.update { state ->
+            if (state.currentTrack?.id != trackId) return@update state
+            val cur = state.activeAudioSpec ?: currentTrack.audioSpec ?: AudioSpec(
+                codec = AudioFileFilter.inferCodecLabel(
+                    fileNameOrPath = currentTrack.fileName,
+                    mimeType = currentTrack.mimeType,
+                ),
+            )
+            val nextRate = cur.sampleRateHz ?: validRate
+            val nextChannels = cur.channelCount ?: validChannels
+            if (nextRate == cur.sampleRateHz && nextChannels == cur.channelCount) {
+                state
+            } else {
+                state.copy(
+                    activeAudioSpec = cur.copy(
+                        sampleRateHz = nextRate,
+                        channelCount = nextChannels,
+                    ),
+                )
+            }
+        }
+    }
+
     fun flushSessionBlocking(positionMs: Long) {
         if (_playbackState.value.isPlaying) {
             sampleListenDeltaLocked()
@@ -563,6 +686,8 @@ class PlaybackManager(
                         preferencesRepository.saveLastPlaybackSession(
                             queueTrackIds = snapshot.activeQueue.map { it.track.id },
                             originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
+                            queueTiers = snapshot.activeQueue.map { it.tier },
+                            originalQueueTiers = snapshot.originalOrder.map { it.tier },
                             currentIndex = snapshot.currentIndex.coerceAtLeast(0),
                             trackId = trackId,
                             positionMs = safePos,
@@ -660,9 +785,17 @@ class PlaybackManager(
             var startPos = restoredStartPositionMs
             if (snapshot.activeQueue.isEmpty()) {
                 val prefs = preferencesRepository.preferences.first()
+                replayGainEnabled = prefs.replayGainEnabled
+                replayGainMode = prefs.replayGainMode
                 if (prefs.rememberLastQueue && prefs.lastQueueTrackIds.isNotEmpty()) {
-                    val activeTracks = resolveTracksByIds(prefs.lastQueueTrackIds)
-                    val originalTracks = resolveTracksByIds(prefs.lastOriginalQueueTrackIds)
+                    val (activeTracks, activeTiers) = resolveTracksWithTiers(
+                        prefs.lastQueueTrackIds,
+                        prefs.lastQueueTiers,
+                    )
+                    val (originalTracks, originalTiers) = resolveTracksWithTiers(
+                        prefs.lastOriginalQueueTrackIds,
+                        prefs.lastOriginalQueueTiers,
+                    )
                     if (activeTracks.isNotEmpty()) {
                         val idx = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
                         snapshot = queueEngine.restore(
@@ -672,6 +805,8 @@ class PlaybackManager(
                             isShuffled = prefs.lastShuffleEnabled,
                             repeatMode = prefs.lastRepeatMode,
                             sourceLabel = prefs.lastSourceLabel,
+                            activeTiers = activeTiers,
+                            originalTiers = originalTiers,
                         )
                         val trackChanged = prefs.lastTrackId != null &&
                             activeTracks.none { it.id == prefs.lastTrackId }
@@ -685,6 +820,7 @@ class PlaybackManager(
                         }
                         restoredStartPositionMs = startPos
                         publishQueueSnapshot(snapshot, positionMs = startPos)
+                        applyReplayGainImmediate(snapshot.currentEntry?.track)
                     }
                 }
             }
@@ -704,15 +840,13 @@ class PlaybackManager(
 
     private fun observeLibraryTrackUpdates() {
         mainScope.launch {
-            combine<List<Track>, List<Track>, List<Track>, List<Track>, List<Track>>(
+            combine(
                 libraryRepository.allTracks,
-                onlineSourceRepository.onlineTracks,
                 onlineSourceRepository.youtubeCachedTracks,
                 onlineSourceRepository.favoriteOnlineTracks,
-            ) { localTracks, remoteTracks, ytTracks, favOnline ->
-                val all = ArrayList<Track>(localTracks.size + remoteTracks.size + ytTracks.size + favOnline.size)
+            ) { localTracks, ytTracks, favOnline ->
+                val all = ArrayList<Track>(localTracks.size + ytTracks.size + favOnline.size)
                 all.addAll(localTracks)
-                all.addAll(remoteTracks)
                 all.addAll(ytTracks)
                 all.addAll(favOnline)
                 all
@@ -745,10 +879,13 @@ class PlaybackManager(
                     if (mc != null && (mc.mediaItemCount != updated.activeQueue.size || result.removedActiveTrack)) {
                         syncAroundActiveItem(mc, updated)
                     }
+                    val currentTrack = updated.currentEntry?.track
                     if (result.removedActiveTrack) {
                         restoredStartPositionMs = 0L
                         lastRecordedTrackId = null
-                        triggerActiveTrackEnrichment(updated.currentEntry?.track, playerFormat = null)
+                        triggerActiveTrackEnrichment(currentTrack, playerFormat = null)
+                    } else if (currentTrack != null) {
+                        applyReplayGainImmediate(currentTrack)
                     }
                 }
             }
@@ -759,15 +896,23 @@ class PlaybackManager(
         mainScope.launch {
             try {
                 val prefs = preferencesRepository.preferences.first()
+                replayGainEnabled = prefs.replayGainEnabled
+                replayGainMode = prefs.replayGainMode
                 if (!prefs.rememberLastQueue || prefs.lastQueueTrackIds.isEmpty()) return@launch
                 playbackMutex.withLock {
                     if (queueEngine.currentSnapshot().activeQueue.isNotEmpty()) return@withLock
 
-                    val activeTracks = resolveTracksByIds(prefs.lastQueueTrackIds)
+                    val (activeTracks, activeTiers) = resolveTracksWithTiers(
+                        prefs.lastQueueTrackIds,
+                        prefs.lastQueueTiers,
+                    )
                     if (activeTracks.isEmpty() || queueEngine.currentSnapshot().activeQueue.isNotEmpty()) {
                         return@withLock
                     }
-                    val originalTracks = resolveTracksByIds(prefs.lastOriginalQueueTrackIds)
+                    val (originalTracks, originalTiers) = resolveTracksWithTiers(
+                        prefs.lastOriginalQueueTrackIds,
+                        prefs.lastOriginalQueueTiers,
+                    )
                     val restoredIndex = resolveRestoredIndex(activeTracks, prefs.lastQueueIndex, prefs.lastTrackId)
 
                     val snapshot = queueEngine.restore(
@@ -777,6 +922,8 @@ class PlaybackManager(
                         isShuffled = prefs.lastShuffleEnabled,
                         repeatMode = prefs.lastRepeatMode,
                         sourceLabel = prefs.lastSourceLabel,
+                        activeTiers = activeTiers,
+                        originalTiers = originalTiers,
                     )
                     val trackMissing = prefs.lastTrackId != null &&
                         activeTracks.none { it.id == prefs.lastTrackId }
@@ -1166,12 +1313,17 @@ class PlaybackManager(
         waveformJob?.cancel()
         accentJob?.cancel()
         lyricsJob?.cancel()
-        if (track == null) return
+        replayGainJob?.cancel()
+        if (track == null) {
+            equalizerController.setReplayGain(enabled = false, gainDb = 0f)
+            return
+        }
 
         val gen = extractionGeneration.incrementAndGet()
         triggerAudioSpecOnly(track, playerFormat, gen)
         triggerAccentOnly(track, gen)
         triggerLyricsOnly(track, gen)
+        triggerReplayGainOnly(track, gen)
 
         val isRemote = track.uri.startsWith("astral://", ignoreCase = true)
         if (isRemote) {
@@ -1233,27 +1385,81 @@ class PlaybackManager(
         }
     }
 
+    private fun applyReplayGainImmediate(track: Track?) {
+        val gainDb = ReplayGainAnalyzer.resolveEffectiveGainDb(
+            track = track,
+            enabled = replayGainEnabled,
+            mode = replayGainMode,
+        )
+        equalizerController.setReplayGain(replayGainEnabled, gainDb)
+    }
+
+    private fun triggerReplayGainOnly(track: Track, gen: Long) {
+        replayGainJob?.cancel()
+        applyReplayGainImmediate(track)
+        if (!replayGainEnabled || track.isOnline || track.replayGainTrackDb != null) return
+        replayGainJob = mainScope.launch {
+            val analyzed = try {
+                withContext(Dispatchers.IO) {
+                    libraryRepository.analyzeTrackReplayGainNow(track)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (analyzed != null &&
+                extractionGeneration.get() == gen &&
+                _playbackState.value.currentTrack?.id == track.id &&
+                replayGainEnabled
+            ) {
+                val resolvedGain = ReplayGainAnalyzer.resolveEffectiveGainDb(
+                    track = analyzed,
+                    enabled = true,
+                    mode = replayGainMode,
+                )
+                equalizerController.setReplayGain(enabled = true, gainDb = resolvedGain)
+            }
+        }
+    }
+
+    private data class ObservedPreferenceFlags(
+        val dynamicAccent: Boolean,
+        val rememberLastQueue: Boolean,
+        val onlineLyrics: Boolean,
+        val replayGainEnabled: Boolean,
+        val replayGainMode: ReplayGainMode,
+    )
+
     private fun observePreferenceFlags() {
         mainScope.launch {
             preferencesRepository.preferences
-                .map { Triple(it.dynamicArtworkAccent, it.rememberLastQueue, it.onlineLyricsEnabled) }
+                .map {
+                    ObservedPreferenceFlags(
+                        dynamicAccent = it.dynamicArtworkAccent,
+                        rememberLastQueue = it.rememberLastQueue,
+                        onlineLyrics = it.onlineLyricsEnabled,
+                        replayGainEnabled = it.replayGainEnabled,
+                        replayGainMode = it.replayGainMode,
+                    )
+                }
                 .distinctUntilChanged()
                 .catch { e ->
                     if (e is CancellationException) throw e
                 }
-                .collect { (accentEnabled, rememberQueue, onlineLyrics) ->
-                    rememberLastQueueEnabled = rememberQueue
-                    val onlineToggledOn = !onlineLyricsEnabled && onlineLyrics
-                    onlineLyricsEnabled = onlineLyrics
+                .collect { flags ->
+                    rememberLastQueueEnabled = flags.rememberLastQueue
+                    val onlineToggledOn = !onlineLyricsEnabled && flags.onlineLyrics
+                    onlineLyricsEnabled = flags.onlineLyrics
                     if (onlineToggledOn) {
                         val activeTrack = queueEngine.currentSnapshot().currentEntry?.track
                         if (activeTrack != null && _lyricsResult.value.lines.isEmpty()) {
                             triggerLyricsOnly(activeTrack, extractionGeneration.get())
                         }
                     }
-                    if (dynamicAccentEnabled != accentEnabled) {
-                        dynamicAccentEnabled = accentEnabled
-                        if (!accentEnabled) {
+                    if (dynamicAccentEnabled != flags.dynamicAccent) {
+                        dynamicAccentEnabled = flags.dynamicAccent
+                        if (!flags.dynamicAccent) {
                             _playbackState.update { it.copy(dynamicAccentArgb = null) }
                         } else {
                             val currentTrack = queueEngine.currentSnapshot().currentEntry?.track
@@ -1262,7 +1468,21 @@ class PlaybackManager(
                             }
                         }
                     } else {
-                        dynamicAccentEnabled = accentEnabled
+                        dynamicAccentEnabled = flags.dynamicAccent
+                    }
+
+                    val rgChanged = replayGainEnabled != flags.replayGainEnabled ||
+                        replayGainMode != flags.replayGainMode
+                    replayGainEnabled = flags.replayGainEnabled
+                    replayGainMode = flags.replayGainMode
+                    if (rgChanged) {
+                        val activeTrack = queueEngine.currentSnapshot().currentEntry?.track
+                        if (!flags.replayGainEnabled || activeTrack == null) {
+                            replayGainJob?.cancel()
+                            equalizerController.setReplayGain(enabled = false, gainDb = 0f)
+                        } else {
+                            triggerReplayGainOnly(activeTrack, extractionGeneration.get())
+                        }
                     }
                 }
         }
@@ -1276,33 +1496,50 @@ class PlaybackManager(
         val gen = generationOverride ?: extractionGeneration.get()
         specJob?.cancel()
         if (track.uri.startsWith("astral://", ignoreCase = true)) {
-            if (playerFormat != null) {
-                val base = track.audioSpec ?: AudioSpec(codec = "STREAM")
-                val resolvedCodec = AudioFileFilter.inferCodecLabel(
-                    fileNameOrPath = "",
-                    mimeType = playerFormat.sampleMimeType ?: track.mimeType,
-                ).takeIf { it != "AUDIO" && it.isNotBlank() } ?: base.codec
-                val sampleRate = playerFormat.sampleRate.takeIf { it > 0 } ?: base.sampleRateHz
-                val channels = playerFormat.channelCount.takeIf { it > 0 } ?: base.channelCount
-                val pcmBitDepth = when (playerFormat.pcmEncoding) {
+            val videoId = track.uri
+                .substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
+                .ifBlank { track.id.removePrefix("ytm:") }
+            val cachedStream = videoId.takeIf { it.isNotBlank() }
+                ?.let { ytMusicRepository.peekCachedStream(it) }
+            val base = _playbackState.value.activeAudioSpec?.takeIf {
+                _playbackState.value.currentTrack?.id == track.id
+            } ?: track.audioSpec ?: AudioSpec(codec = cachedStream?.codec ?: "STREAM")
+            val resolvedCodec = AudioFileFilter.inferCodecLabel(
+                fileNameOrPath = "",
+                mimeType = playerFormat?.sampleMimeType ?: cachedStream?.mimeType ?: track.mimeType,
+            ).takeIf { it != "AUDIO" && it.isNotBlank() }
+                ?: cachedStream?.codec?.takeIf { it.isNotBlank() }
+                ?: base.codec
+            val sampleRate = playerFormat?.sampleRate?.takeIf { it > 0 }
+                ?: cachedStream?.sampleRateHz
+                ?: base.sampleRateHz
+            val channels = playerFormat?.channelCount?.takeIf { it > 0 }
+                ?: cachedStream?.channelCount
+                ?: base.channelCount
+            val pcmBitDepth = playerFormat?.let { fmt ->
+                when (fmt.pcmEncoding) {
                     C.ENCODING_PCM_8BIT -> 8
                     C.ENCODING_PCM_16BIT -> 16
                     C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
                     C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
                     else -> null
                 }
-                val rawRate = if (playerFormat.averageBitrate > 0) playerFormat.averageBitrate else playerFormat.bitrate
-                val bitrate = (rawRate / 1000).takeIf { it > 0 } ?: base.bitrateKbps
-                val merged = base.copy(
-                    codec = resolvedCodec,
-                    sampleRateHz = sampleRate,
-                    bitDepth = pcmBitDepth ?: base.bitDepth,
-                    channelCount = channels,
-                    bitrateKbps = bitrate,
-                )
-                if (_playbackState.value.currentTrack?.id == track.id) {
-                    _playbackState.update { it.copy(activeAudioSpec = merged) }
-                }
+            }
+            val rawRate = playerFormat?.let { fmt ->
+                if (fmt.averageBitrate > 0) fmt.averageBitrate else fmt.bitrate
+            } ?: 0
+            val bitrate = (rawRate / 1000).takeIf { it > 0 }
+                ?: cachedStream?.bitrateKbps
+                ?: base.bitrateKbps
+            val merged = base.copy(
+                codec = resolvedCodec,
+                sampleRateHz = sampleRate,
+                bitDepth = pcmBitDepth ?: base.bitDepth,
+                channelCount = channels,
+                bitrateKbps = bitrate,
+            )
+            if (_playbackState.value.currentTrack?.id == track.id) {
+                _playbackState.update { it.copy(activeAudioSpec = merged) }
             }
             return
         }
@@ -1321,8 +1558,11 @@ class PlaybackManager(
         }
     }
 
-    private suspend fun resolveTracksByIds(ids: List<String>): List<Track> {
-        if (ids.isEmpty()) return emptyList()
+    private suspend fun resolveTracksWithTiers(
+        ids: List<String>,
+        tiers: List<QueueTier>,
+    ): Pair<List<Track>, List<QueueTier>> {
+        if (ids.isEmpty()) return emptyList<Track>() to emptyList()
         val local = try {
             libraryRepository.getTracksByIds(ids)
         } catch (e: CancellationException) {
@@ -1330,17 +1570,26 @@ class PlaybackManager(
         } catch (_: Throwable) {
             emptyList()
         }
-        val remote = try {
+        val online = try {
             onlineSourceRepository.getCachedTracksByIds(ids)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             emptyList()
         }
-        val byId = LinkedHashMap<String, Track>(local.size + remote.size)
+        val byId = LinkedHashMap<String, Track>(local.size + online.size)
         local.forEach { byId[it.id] = it }
-        remote.forEach { byId[it.id] = it }
-        return ids.mapNotNull { byId[it] }
+        online.forEach { byId[it.id] = it }
+        val resolvedTracks = ArrayList<Track>(ids.size)
+        val resolvedTiers = ArrayList<QueueTier>(ids.size)
+        ids.forEachIndexed { idx, id ->
+            val track = byId[id]
+            if (track != null) {
+                resolvedTracks.add(track)
+                resolvedTiers.add(tiers.getOrElse(idx) { QueueTier.CONTEXT })
+            }
+        }
+        return resolvedTracks to resolvedTiers
     }
 
     private fun recordActivePlayIfNeeded(track: Track?) {
@@ -1363,6 +1612,8 @@ class PlaybackManager(
                 preferencesRepository.saveLastPlaybackSession(
                     queueTrackIds = snapshot.activeQueue.map { it.track.id },
                     originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
+                    queueTiers = snapshot.activeQueue.map { it.tier },
+                    originalQueueTiers = snapshot.originalOrder.map { it.tier },
                     currentIndex = snapshot.currentIndex.coerceAtLeast(0),
                     trackId = activeId,
                     positionMs = safePos,
@@ -1388,12 +1639,10 @@ class PlaybackManager(
         if (causeMessage != null && causeMessage.contains("YouTube Music", ignoreCase = true)) {
             return causeMessage
         }
-        return when {
-            track?.isYouTubeMusic == true ->
-                causeMessage ?: "Gagal memutar stream YouTube Music (${error.errorCodeName}). Ketuk Putar untuk mencoba lagi."
-            track?.isOnline == true ->
-                causeMessage ?: "Gagal memutar stream server pribadi (${error.errorCodeName})."
-            else -> "Gagal memutar file audio (${error.errorCodeName})."
+        return if (track?.isYouTubeMusic == true) {
+            causeMessage ?: "Gagal memutar stream YouTube Music (${error.errorCodeName}). Ketuk Putar untuk mencoba lagi."
+        } else {
+            "Gagal memutar file audio (${error.errorCodeName})."
         }
     }
 

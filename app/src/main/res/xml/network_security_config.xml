@@ -1,28 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Transport security policy for Astral:
-  - Public internet traffic (e.g. LrcLib API and remote servers) disallows cleartext HTTP globally.
-  - Self-hosted HTTPS servers using custom/homelab CAs trusted by the user are supported via user trust-anchors.
-  - Trade-off: Android's static XML networkSecurityConfig cannot whitelist dynamic user-added origins or
-    RFC1918 CIDR subnets (e.g. 192.168.0.0/16) without restoring global cleartext. Therefore, cleartext HTTP
-    is permitted only for loopback (localhost, 127.0.0.1, 10.0.2.2) and local-network mDNS / LAN suffixes
-    (.local, .lan, .home.arpa, .internal); raw LAN IP servers must use HTTPS or an mDNS .local hostname.
+  All public internet traffic (YouTube Music InnerTube, LrcLib lyrics, GitHub Releases)
+  uses strict HTTPS with system certificate authorities.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
         </trust-anchors>
     </base-config>
-
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">10.0.2.2</domain>
-        <domain includeSubdomains="true">local</domain>
-        <domain includeSubdomains="true">lan</domain>
-        <domain includeSubdomains="true">home.arpa</domain>
-        <domain includeSubdomains="true">internal</domain>
-    </domain-config>
 </network-security-config>

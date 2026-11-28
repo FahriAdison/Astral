@@ -88,8 +88,8 @@ class AudioSpecExtractor(
             ?: playerBitDepth
             ?: track.audioSpec?.bitDepth
 
-        val derivedLosslessBitrate = if (
-            codec in LOSSLESS_CODECS &&
+        val derivedFileBitrate = if (
+            !track.isOnline &&
             track.sizeBytes > 0L &&
             track.durationMs > 0L
         ) {
@@ -107,7 +107,7 @@ class AudioSpecExtractor(
             ?: retrieverInfo?.bitrateKbps
             ?: playerBitrate
             ?: track.audioSpec?.bitrateKbps
-            ?: derivedLosslessBitrate
+            ?: derivedFileBitrate
 
         AudioSpec(
             codec = codec,

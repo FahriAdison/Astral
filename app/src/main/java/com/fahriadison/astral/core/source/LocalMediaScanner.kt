@@ -246,6 +246,9 @@ class LocalMediaScanner(
                             sampleRateHz = if (sameFileBinary) existing?.sampleRateHz else null,
                             bitrateKbps = mediaStoreBitrate ?: if (sameFileBinary) existing?.bitrateKbps else null,
                             channelCount = if (sameFileBinary) existing?.channelCount else null,
+                            replayGainTrackDb = if (sameFileBinary) existing?.replayGainTrackDb else null,
+                            replayGainTrackPeak = if (sameFileBinary) existing?.replayGainTrackPeak else null,
+                            replayGainAlbumDb = if (sameFileBinary) existing?.replayGainAlbumDb else null,
                         ),
                     )
                 }

@@ -3,7 +3,6 @@ package com.fahriadison.astral.core.audio
 import android.content.Context
 import android.util.LruCache
 import androidx.palette.graphics.Palette
-import com.fahriadison.astral.core.source.OnlineSourceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -14,7 +13,6 @@ import kotlin.math.abs
  */
 class ArtworkAccentExtractor(
     private val context: Context,
-    private val onlineSourceRepository: OnlineSourceRepository? = null,
 ) {
     private val cache = LruCache<String, Int>(64)
 
@@ -27,7 +25,6 @@ class ArtworkAccentExtractor(
 
         val bitmap = AstralRemoteArtFetcher.decodeSampledBitmap(
             context = context,
-            onlineSourceRepository = onlineSourceRepository,
             artworkUri = artworkUri,
             targetPx = TARGET_SAMPLE_PX,
             maxRemoteBytes = MAX_REMOTE_ACCENT_BYTES,

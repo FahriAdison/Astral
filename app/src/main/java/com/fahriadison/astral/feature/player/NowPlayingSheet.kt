@@ -146,6 +146,7 @@ fun NowPlayingSheet(
     eqEnabled: Boolean,
     sleepTimerState: SleepTimerState,
     usePureBlack: Boolean,
+    fullScreenArtworkBackdrop: Boolean = true,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -316,10 +317,12 @@ fun NowPlayingSheet(
             shape = RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (!usePureBlack) {
+                if (fullScreenArtworkBackdrop && !usePureBlack && !track.artworkUri.isNullOrBlank()) {
                     ArtworkMeshBackdrop(
                         artworkUri = track.artworkUri,
                         canvasColor = canvasColor,
+                        fullScreenArtworkBackdrop = true,
+                        strongScrim = showFullLyrics,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -502,7 +505,7 @@ fun NowPlayingSheet(
                                 audioSpec = playbackState.activeAudioSpec ?: track.audioSpec,
                                 fallbackLabel = when {
                                     track.mimeType.isNotBlank() -> track.mimeType.uppercase(Locale.US)
-                                    track.uri.startsWith("astral://") -> "REMOTE STREAM"
+                                    track.uri.startsWith("astral://") -> "YT STREAM"
                                     else -> "LOCAL AUDIO"
                                 },
                                 isBitPerfect = usbDacStatus.isBitPerfectActive,

@@ -363,14 +363,12 @@ fun HomeScreen(
         uiState.allTracks,
         uiState.favoriteTracks,
         uiState.recentlyPlayed,
-        uiState.allOnlineTracks,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
             val found = uiState.allTracks.find { it.id == id }
                 ?: uiState.favoriteTracks.find { it.id == id }
                 ?: uiState.recentlyPlayed.find { it.id == id }
-                ?: uiState.allOnlineTracks.find { it.id == id }
             found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
         }
     }

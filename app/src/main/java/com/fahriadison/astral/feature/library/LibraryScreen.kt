@@ -33,11 +33,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -83,18 +81,11 @@ import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
-import com.fahriadison.astral.core.model.OnlineBrowseSource
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.feature.playlists.PlaylistsScreen
 import kotlinx.coroutines.delay
-
-private val OnlineLibraryTabs = listOf(
-    LibraryTab.TRACKS,
-    LibraryTab.ALBUMS,
-    LibraryTab.ARTISTS,
-)
 
 @Composable
 fun LibraryScreen(
@@ -113,17 +104,11 @@ fun LibraryScreen(
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectedYtTrack by remember { mutableStateOf<Track?>(null) }
-    val onlineServers by viewModel.onlineServers.collectAsStateWithLifecycle()
-    val isSyncingOnline by viewModel.isSyncingOnline.collectAsStateWithLifecycle()
-    val onlineSyncError by viewModel.onlineSyncError.collectAsStateWithLifecycle()
-    val onlineBrowseSource by viewModel.onlineBrowseSource.collectAsStateWithLifecycle()
     val ytHomeFeed by viewModel.ytHomeFeed.collectAsStateWithLifecycle()
     val isStartingYtRadio by viewModel.isStartingRadio.collectAsStateWithLifecycle()
     val ytActionError by viewModel.ytActionError.collectAsStateWithLifecycle()
     val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
     val isOnlineMode = uiState.librarySourceMode == LibrarySourceMode.ONLINE
-    val isYtBrowse = isOnlineMode && onlineBrowseSource == OnlineBrowseSource.YOUTUBE_MUSIC
-    val enabledServerCount = remember(onlineServers) { onlineServers.count { it.config.enabled } }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -144,23 +129,11 @@ fun LibraryScreen(
                     style = AstralTypography.DisplayTitle,
                     maxLines = 1,
                 )
-                if (isYtBrowse) {
+                if (isOnlineMode) {
                     val subtitle = when {
                         !uiState.preferences.ytMusicEnabled -> "YOUTUBE MUSIC NONAKTIF"
                         ytHomeFeed.isLoading -> "MEMUAT BERANDA YOUTUBE MUSIC"
                         else -> "YOUTUBE MUSIC TERINTEGRASI"
-                    }
-                    Text(
-                        text = subtitle,
-                        style = AstralTypography.TechBadgeMono,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else if (isOnlineMode) {
-                    val subtitle = if (isSyncingOnline) {
-                        "MENYINKRONKAN KATALOG ONLINE"
-                    } else {
-                        "${uiState.allOnlineTracks.size} LAGU · ${uiState.onlineAlbums.size} ALBUM · $enabledServerCount SERVER"
                     }
                     Text(
                         text = subtitle,
@@ -185,25 +158,16 @@ fun LibraryScreen(
             if (isOnlineMode) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AstralIconButton(
-                        icon = Icons.Rounded.Dns,
-                        contentDescription = "Kelola sumber online",
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Pengaturan YouTube Music",
                         onClick = onOpenSettingsTab,
                     )
-                    if (isYtBrowse) {
-                        AstralIconButton(
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = "Muat ulang YouTube Music",
-                            enabled = uiState.preferences.ytMusicEnabled && !ytHomeFeed.isLoading,
-                            onClick = { viewModel.refreshYtMusicHome() },
-                        )
-                    } else {
-                        AstralIconButton(
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = "Sinkronkan server online",
-                            enabled = !isSyncingOnline && enabledServerCount > 0,
-                            onClick = { viewModel.syncOnlineServers() },
-                        )
-                    }
+                    AstralIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Muat ulang YouTube Music",
+                        enabled = uiState.preferences.ytMusicEnabled && !ytHomeFeed.isLoading,
+                        onClick = { viewModel.refreshYtMusicHome() },
+                    )
                 }
             } else if (uiState.hasAudioPermission) {
                 AstralIconButton(
@@ -222,14 +186,7 @@ fun LibraryScreen(
 
         if (isOnlineMode) {
             OnlineLibraryPane(
-                onlineTracks = uiState.allOnlineTracks,
-                servers = onlineServers,
-                isSyncing = isSyncingOnline,
-                syncError = onlineSyncError,
-                onSyncServers = { viewModel.syncOnlineServers() },
-                onOpenServerSettings = onOpenSettingsTab,
-                selectedBrowseSource = onlineBrowseSource,
-                onSelectBrowseSource = viewModel::selectOnlineBrowseSource,
+                onOpenSettings = onOpenSettingsTab,
                 ytMusicEnabled = uiState.preferences.ytMusicEnabled,
                 ytHomeFeed = ytHomeFeed,
                 activeTrackId = activeTrackId,
@@ -243,64 +200,7 @@ fun LibraryScreen(
                 onOpenYtBrowse = onOpenYtBrowse,
                 onToggleFavorite = viewModel::toggleFavorite,
                 onInspectTrack = { inspectedYtTrack = it },
-            ) {
-                val onlineTab = if (uiState.selectedLibraryTab == LibraryTab.PLAYLISTS) {
-                    LibraryTab.TRACKS
-                } else {
-                    uiState.selectedLibraryTab
-                }
-                LibrarySegmentedTabs(
-                    tabs = OnlineLibraryTabs,
-                    selectedTab = onlineTab,
-                    onSelectTab = { viewModel.selectLibraryTab(it) },
-                )
-                when (onlineTab) {
-                    LibraryTab.TRACKS -> {
-                        TracksTabContent(
-                            tracks = uiState.onlineTracks,
-                            searchQuery = uiState.searchQuery,
-                            sortOrder = uiState.sortOrder,
-                            activeTrackId = activeTrackId,
-                            sourceLabel = "ONLINE",
-                            emptyTitle = "Belum ada lagu online",
-                            emptyReason = "Sinkronkan server online untuk mengisi katalog lagu.",
-                            retryLabel = "Sinkronkan",
-                            onSearchQueryChange = viewModel::updateSearchQuery,
-                            onSortOrderChange = viewModel::updateSortOrder,
-                            onPlayTracks = { list, idx -> viewModel.playTracks(list, idx, "ONLINE") },
-                            onToggleFavorite = viewModel::toggleFavorite,
-                            onRetry = viewModel::syncOnlineServers,
-                            onOpenSettingsTab = onOpenSettingsTab,
-                            onInspectTrack = { selectedTrackId = it },
-                        )
-                    }
-                    LibraryTab.ALBUMS -> {
-                        AlbumsTabContent(
-                            albums = uiState.onlineAlbums,
-                            sortOrder = uiState.albumSortOrder,
-                            emptyReason = "Sinkronkan server atau ubah pengaturan sumber online.",
-                            retryLabel = "Sinkronkan",
-                            onSortOrderChange = viewModel::updateAlbumSortOrder,
-                            onOpenAlbum = onOpenAlbum,
-                            onRetry = viewModel::syncOnlineServers,
-                            onOpenSettingsTab = onOpenSettingsTab,
-                        )
-                    }
-                    LibraryTab.ARTISTS -> {
-                        ArtistsTabContent(
-                            artists = uiState.onlineArtists,
-                            sortOrder = uiState.artistSortOrder,
-                            emptyReason = "Sinkronkan server online untuk memuat daftar artis.",
-                            retryLabel = "Sinkronkan",
-                            onSortOrderChange = viewModel::updateArtistSortOrder,
-                            onOpenArtist = onOpenArtist,
-                            onRetry = viewModel::syncOnlineServers,
-                            onOpenSettingsTab = onOpenSettingsTab,
-                        )
-                    }
-                    LibraryTab.PLAYLISTS -> Unit
-                }
-            }
+            )
         } else {
             if (uiState.isScanning && uiState.allTracks.isNotEmpty()) {
                 LinearProgressIndicator(
@@ -413,27 +313,17 @@ fun LibraryScreen(
         selectedTrackId,
         uiState.tracks,
         uiState.allTracks,
-        uiState.onlineTracks,
-        uiState.allOnlineTracks,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
             val found = uiState.tracks.find { it.id == id }
-                ?: uiState.onlineTracks.find { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
-                ?: uiState.allOnlineTracks.find { it.id == id }
             found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
         }
     }
     if (selectedTrack != null) {
-        val isOnlineTrack = selectedTrack.uri.startsWith("astral://")
-        val list = if (isOnlineTrack) {
-            uiState.onlineTracks.takeIf { tracks -> tracks.any { it.id == selectedTrack.id } }
-                ?: uiState.allOnlineTracks
-        } else {
-            uiState.tracks.takeIf { tracks -> tracks.any { it.id == selectedTrack.id } }
-                ?: uiState.allTracks
-        }
+        val list = uiState.tracks.takeIf { tracks -> tracks.any { it.id == selectedTrack.id } }
+            ?: uiState.allTracks
         val selectedIndex = list.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
             track = selectedTrack,
@@ -443,7 +333,7 @@ fun LibraryScreen(
                 viewModel.playTracks(
                     list,
                     selectedIndex,
-                    if (isOnlineTrack) "ONLINE" else "LIBRARY",
+                    "LIBRARY",
                 )
             },
             onPlayNext = { viewModel.playNext(listOf(selectedTrack)) },

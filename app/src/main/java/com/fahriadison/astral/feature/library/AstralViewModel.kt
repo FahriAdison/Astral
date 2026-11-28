@@ -27,12 +27,9 @@ import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.LyricsResult
-import com.fahriadison.astral.core.model.OnlineBrowseSource
-import com.fahriadison.astral.core.model.OnlineServerConfig
-import com.fahriadison.astral.core.model.OnlineServerType
-import com.fahriadison.astral.core.model.OnlineServerUiItem
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.Playlist
+import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.SearchResults
 import com.fahriadison.astral.core.model.SleepTimerState
@@ -106,10 +103,6 @@ data class AstralUiState(
     val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
     val preferences: UserPreferences = UserPreferences(),
     val librarySourceMode: LibrarySourceMode = LibrarySourceMode.LOCAL,
-    val allOnlineTracks: List<Track> = emptyList(),
-    val onlineTracks: List<Track> = emptyList(),
-    val onlineAlbums: List<AlbumSummary> = emptyList(),
-    val onlineArtists: List<ArtistSummary> = emptyList(),
 )
 
 private data class LocalUiControls(
@@ -190,18 +183,6 @@ class AstralViewModel(
     val usbDacStatus: StateFlow<UsbDacRuntimeStatus> = usbDacStatusMutableFlow.asStateFlow()
     val audioPipelineStatus: StateFlow<AudioPipelineStatus> = audioPipelineStatusMutableFlow.asStateFlow()
     val appUpdateState: StateFlow<AppUpdaterUiState> = appUpdater.state
-    val onlineServers: StateFlow<List<OnlineServerUiItem>> = onlineSourceRepository.serverUiItems
-        .catch { e ->
-            if (e is CancellationException) throw e
-            emit(emptyList())
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = emptyList(),
-        )
-    val isSyncingOnline: StateFlow<Boolean> = onlineSourceRepository.isSyncing
-    val onlineSyncError: StateFlow<String?> = onlineSourceRepository.syncError
     val ytHomeFeed: StateFlow<YtHomeFeedState> = ytMusicRepository.homeFeed
 
     val totalListenedMinutes: StateFlow<Long> = libraryRepository.totalListenedMsFlow
@@ -219,9 +200,6 @@ class AstralViewModel(
 
     private val _tagEditorState = MutableStateFlow(TagEditorUiState())
     val tagEditorState: StateFlow<TagEditorUiState> = _tagEditorState.asStateFlow()
-
-    private val _onlineBrowseSource = MutableStateFlow(OnlineBrowseSource.YOUTUBE_MUSIC)
-    val onlineBrowseSource: StateFlow<OnlineBrowseSource> = _onlineBrowseSource.asStateFlow()
 
     private val _ytSearchFilter = MutableStateFlow(YtSearchFilter.ALL)
     val ytSearchFilter: StateFlow<YtSearchFilter> = _ytSearchFilter.asStateFlow()
@@ -280,6 +258,7 @@ class AstralViewModel(
             old.visualStyle == new.visualStyle &&
                 old.usePureBlack == new.usePureBlack &&
                 old.dynamicArtworkAccent == new.dynamicArtworkAccent &&
+                old.fullScreenArtworkBackdrop == new.fullScreenArtworkBackdrop &&
                 old.hasRequestedAudioPermission == new.hasRequestedAudioPermission &&
                 old.minDurationSeconds == new.minDurationSeconds &&
                 old.includedFolders == new.includedFolders &&
@@ -287,12 +266,13 @@ class AstralViewModel(
                 old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
                 old.rememberLastQueue == new.rememberLastQueue &&
                 old.lastScanEpochMs == new.lastScanEpochMs &&
+                old.replayGainEnabled == new.replayGainEnabled &&
+                old.replayGainMode == new.replayGainMode &&
                 old.usbDacBitPerfectEnabled == new.usbDacBitPerfectEnabled &&
                 old.onlineLyricsEnabled == new.onlineLyricsEnabled &&
                 old.ytMusicEnabled == new.ytMusicEnabled &&
                 old.ytAudioQualityWifi == new.ytAudioQualityWifi &&
                 old.ytAudioQualityCellular == new.ytAudioQualityCellular &&
-                old.onlineServers == new.onlineServers &&
                 old.ignoredUpdateVersion == new.ignoredUpdateVersion
         }
 
@@ -370,15 +350,13 @@ class AstralViewModel(
     private val fuzzySearchFlow: Flow<Pair<String, SearchResults>> = combine(
         instantSearchQueryFlow,
         libraryRepository.allTracks,
-        onlineSourceRepository.onlineTracks,
-    ) { query, allTracks, remoteTracks ->
+    ) { query, allTracks ->
         if (query.isBlank()) {
             query to SearchResults()
         } else {
-            val combined = allTracks + remoteTracks
-            val albums = LibraryGrouping.groupAlbums(combined, AlbumSortOrder.TITLE_ASC)
-            val artists = LibraryGrouping.groupArtists(combined, ArtistSortOrder.NAME_ASC)
-            query to FuzzyMatcher.search(query, combined, albums, artists)
+            val albums = LibraryGrouping.groupAlbums(allTracks, AlbumSortOrder.TITLE_ASC)
+            val artists = LibraryGrouping.groupArtists(allTracks, ArtistSortOrder.NAME_ASC)
+            query to FuzzyMatcher.search(query, allTracks, albums, artists)
         }
     }.flowOn(Dispatchers.Default)
 
@@ -387,8 +365,7 @@ class AstralViewModel(
         librarySnapshotFlow,
         uiPreferencesFlow,
         fuzzySearchFlow,
-        onlineSourceRepository.onlineTracks,
-    ) { ctrl, lib, prefs, (instantQuery, searchResults), remoteTracks ->
+    ) { ctrl, lib, prefs, (instantQuery, searchResults) ->
         val filteredTracks = filterAndSortTracks(
             tracks = lib.allTracks,
             query = ctrl.searchQuery,
@@ -396,13 +373,6 @@ class AstralViewModel(
         )
         val albums = LibraryGrouping.groupAlbums(lib.allTracks, ctrl.albumSortOrder)
         val artists = LibraryGrouping.groupArtists(lib.allTracks, ctrl.artistSortOrder)
-        val filteredOnlineTracks = filterAndSortTracks(
-            tracks = remoteTracks,
-            query = ctrl.searchQuery,
-            sortOrder = ctrl.sortOrder,
-        )
-        val onlineAlbums = LibraryGrouping.groupAlbums(remoteTracks, ctrl.albumSortOrder)
-        val onlineArtists = LibraryGrouping.groupArtists(remoteTracks, ctrl.artistSortOrder)
         val sortedByAdded = lib.allTracks.sortedByDescending { it.dateAddedEpochSec }
         val newestTracks = sortedByAdded.take(8)
         val recentAlbums = sortedByAdded
@@ -446,10 +416,6 @@ class AstralViewModel(
             artistSortOrder = ctrl.artistSortOrder,
             preferences = prefs,
             librarySourceMode = ctrl.librarySourceMode,
-            allOnlineTracks = remoteTracks,
-            onlineTracks = filteredOnlineTracks,
-            onlineAlbums = onlineAlbums,
-            onlineArtists = onlineArtists,
         )
     }
         .flowOn(Dispatchers.Default)
@@ -480,12 +446,9 @@ class AstralViewModel(
         viewModelScope.launch {
             combine(
                 controls.map { it.librarySourceMode }.distinctUntilChanged(),
-                _onlineBrowseSource,
                 uiPreferencesFlow.map { it.ytMusicEnabled }.distinctUntilChanged(),
-            ) { mode, browseSource, ytEnabled ->
-                mode == LibrarySourceMode.ONLINE &&
-                    browseSource == OnlineBrowseSource.YOUTUBE_MUSIC &&
-                    ytEnabled
+            ) { mode, ytEnabled ->
+                mode == LibrarySourceMode.ONLINE && ytEnabled
             }
                 .distinctUntilChanged()
                 .catch { e ->
@@ -1006,10 +969,6 @@ class AstralViewModel(
         controls.update { it.copy(librarySourceMode = mode) }
     }
 
-    fun selectOnlineBrowseSource(source: OnlineBrowseSource) {
-        _onlineBrowseSource.value = source
-    }
-
     fun refreshYtMusicHome() {
         if (!uiState.value.preferences.ytMusicEnabled) return
         viewModelScope.launch {
@@ -1060,13 +1019,19 @@ class AstralViewModel(
                 val result = ytMusicRepository.fetchRadioQueue(cleanVideoId, cleanPlaylistId)
                 result.fold(
                     onSuccess = { radioTracks ->
-                        val merged = if (fallbackTrack != null && radioTracks.none { it.id == fallbackTrack.id }) {
-                            listOf(fallbackTrack) + radioTracks
+                        val seedTrack = fallbackTrack ?: radioTracks.firstOrNull()
+                        val autoplayTracks = if (seedTrack != null) {
+                            radioTracks.filterNot { it.id == seedTrack.id }
                         } else {
-                            radioTracks
+                            emptyList()
                         }
-                        if (merged.isNotEmpty()) {
-                            playbackManager.playTracks(merged, 0, sourceLabel)
+                        if (seedTrack != null) {
+                            playbackManager.playTracks(
+                                tracks = listOf(seedTrack),
+                                startIndex = 0,
+                                sourceLabel = sourceLabel,
+                                autoplayTracks = autoplayTracks,
+                            )
                         } else {
                             _ytActionError.value = "Antrean radio tidak tersedia"
                         }
@@ -1286,59 +1251,21 @@ class AstralViewModel(
         }
     }
 
-    suspend fun testOnlineServerConnection(
-        type: OnlineServerType,
-        baseUrl: String,
-        username: String,
-        password: String,
-    ): Result<String> {
-        return onlineSourceRepository.testConnectionDraft(
-            type = type,
-            baseUrl = baseUrl,
-            username = username,
-            password = password,
-        )
-    }
-
-    suspend fun saveOnlineServer(
-        existingId: String?,
-        type: OnlineServerType,
-        name: String,
-        baseUrl: String,
-        username: String,
-        password: String,
-    ): Result<OnlineServerConfig> {
-        return onlineSourceRepository.saveServer(
-            existingId = existingId,
-            type = type,
-            name = name,
-            baseUrl = baseUrl,
-            username = username,
-            password = password,
-        )
-    }
-
-    fun testSavedOnlineServer(serverId: String) {
+    fun setFullScreenArtworkBackdrop(enabled: Boolean) {
         viewModelScope.launch {
-            onlineSourceRepository.testExistingServer(serverId)
+            preferencesRepository.setFullScreenArtworkBackdrop(enabled)
         }
     }
 
-    fun setOnlineServerEnabled(serverId: String, enabled: Boolean) {
+    fun setReplayGainEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            onlineSourceRepository.setServerEnabled(serverId, enabled)
+            preferencesRepository.setReplayGainEnabled(enabled)
         }
     }
 
-    fun removeOnlineServer(serverId: String) {
+    fun setReplayGainMode(mode: ReplayGainMode) {
         viewModelScope.launch {
-            onlineSourceRepository.removeServer(serverId)
-        }
-    }
-
-    fun syncOnlineServers() {
-        viewModelScope.launch {
-            onlineSourceRepository.syncAllEnabledServers()
+            preferencesRepository.setReplayGainMode(mode)
         }
     }
 
