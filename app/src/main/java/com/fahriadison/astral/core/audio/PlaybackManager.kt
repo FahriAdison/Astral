@@ -1430,6 +1430,9 @@ class PlaybackManager(
         val onlineLyrics: Boolean,
         val replayGainEnabled: Boolean,
         val replayGainMode: ReplayGainMode,
+        val playbackSpeed: Float,
+        val preservePitch: Boolean,
+        val skipSilenceEnabled: Boolean,
     )
 
     private fun observePreferenceFlags() {
@@ -1442,6 +1445,9 @@ class PlaybackManager(
                         onlineLyrics = it.onlineLyricsEnabled,
                         replayGainEnabled = it.replayGainEnabled,
                         replayGainMode = it.replayGainMode,
+                        playbackSpeed = UserPreferencesRepository.snapPlaybackSpeed(it.playbackSpeed),
+                        preservePitch = it.preservePitch,
+                        skipSilenceEnabled = it.skipSilenceEnabled,
                     )
                 }
                 .distinctUntilChanged()
@@ -1450,6 +1456,20 @@ class PlaybackManager(
                 }
                 .collect { flags ->
                     rememberLastQueueEnabled = flags.rememberLastQueue
+                    _playbackState.update { cur ->
+                        if (cur.playbackSpeed == flags.playbackSpeed &&
+                            cur.preservePitch == flags.preservePitch &&
+                            cur.skipSilenceEnabled == flags.skipSilenceEnabled
+                        ) {
+                            cur
+                        } else {
+                            cur.copy(
+                                playbackSpeed = flags.playbackSpeed,
+                                preservePitch = flags.preservePitch,
+                                skipSilenceEnabled = flags.skipSilenceEnabled,
+                            )
+                        }
+                    }
                     val onlineToggledOn = !onlineLyricsEnabled && flags.onlineLyrics
                     onlineLyricsEnabled = flags.onlineLyrics
                     if (onlineToggledOn) {

@@ -2,6 +2,7 @@ package com.fahriadison.astral.core.model
 
 import android.content.IntentSender
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 
 enum class LyricsSource(val attribution: String) {
@@ -21,6 +22,7 @@ data class LyricsResult(
 )
 
 @Immutable
+@Serializable
 data class EqPreset(
     val id: String,
     val name: String,

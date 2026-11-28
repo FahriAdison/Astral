@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
+import com.fahriadison.astral.core.model.EqPreset
 import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
@@ -36,9 +37,13 @@ data class UserPreferences(
     val lastSourceLabel: String = "LIBRARY",
     val lastScanEpochMs: Long = 0L,
     val eqConfig: EqConfig = EqConfig(),
+    val customEqPresets: List<EqPreset> = emptyList(),
     val audioBoostPercent: Int = 100,
     val replayGainEnabled: Boolean = false,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
+    val playbackSpeed: Float = 1.0f,
+    val preservePitch: Boolean = true,
+    val skipSilenceEnabled: Boolean = false,
     val totalListenedMs: Long = 0L,
     val usbDacBitPerfectEnabled: Boolean = false,
     val onlineLyricsEnabled: Boolean = true,

@@ -47,6 +47,7 @@ enum class AstralGlassTier {
     DockBar,
     SheetHeader,
     ElevatedSurface,
+    TranslucentFrost,
 }
 
 @Composable
@@ -122,6 +123,11 @@ fun astralFrostedJellyBrush(
             0.50f to tint(AstralGlassTokens.PanelSurface, 0.07f),
             1.0f to tint(AstralGlassTokens.DockFallbackTint, 0.05f),
         )
+        AstralGlassTier.TranslucentFrost -> Brush.verticalGradient(
+            0.0f to tint(AstralGlassTokens.FrostFallbackTop, 0.09f),
+            0.55f to tint(AstralGlassTokens.FrostLiveTint, 0.07f),
+            1.0f to tint(AstralGlassTokens.FrostFallbackBottom, 0.06f),
+        )
     }
 }
 
@@ -153,16 +159,19 @@ fun AstralGlassSurface(
         .let { base ->
             when {
                 isLiquid && hazeState != null && capabilities.blurSupported -> {
+                    val isLightFrost = tier == AstralGlassTier.TranslucentFrost
                     val chromaWash = HazeTint(
-                        color = accentTint.copy(alpha = 0.09f),
+                        color = accentTint.copy(alpha = if (isLightFrost) 0.06f else 0.09f),
                         blendMode = BlendMode.SrcOver,
                     )
+                    val baseLive = if (isLightFrost) AstralGlassTokens.FrostLiveTint else AstralGlassTokens.DockBackdropTint
+                    val baseFallback = if (isLightFrost) AstralGlassTokens.FrostFallbackBottom else AstralGlassTokens.DockFallbackTint
                     val liveTint = HazeTint(
-                        color = lerp(AstralGlassTokens.DockBackdropTint, accentTint, 0.07f),
+                        color = lerp(baseLive, accentTint, 0.07f),
                         blendMode = BlendMode.SrcOver,
                     )
                     val fallbackGlassTint = HazeTint(
-                        color = lerp(AstralGlassTokens.DockFallbackTint, accentTint, 0.08f),
+                        color = lerp(baseFallback, accentTint, 0.08f),
                         blendMode = BlendMode.SrcOver,
                     )
                     base.hazeEffect(state = hazeState) {
@@ -170,7 +179,7 @@ fun AstralGlassSurface(
                         blurRadius = AstralGlassTokens.BlurRadius
                         inputScale = HazeInputScale.Fixed(AstralGlassTokens.HazeInputScaleFactor)
                         noiseFactor = 0f
-                        backgroundColor = AstralColors.Void
+                        backgroundColor = if (isLightFrost) Color.Transparent else AstralColors.Void
                         tints = listOf(chromaWash, liveTint)
                         fallbackTint = fallbackGlassTint
                     }

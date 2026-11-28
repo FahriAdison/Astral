@@ -217,6 +217,9 @@ class AstralViewModel(
     private val _ytActionError = MutableStateFlow<String?>(null)
     val ytActionError: StateFlow<String?> = _ytActionError.asStateFlow()
 
+    private val _dataTransferNotice = MutableStateFlow<String?>(null)
+    val dataTransferNotice: StateFlow<String?> = _dataTransferNotice.asStateFlow()
+
     private var ytRadioJob: Job? = null
 
     private val controls = MutableStateFlow(
@@ -271,9 +274,13 @@ class AstralViewModel(
                 old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
                 old.rememberLastQueue == new.rememberLastQueue &&
                 old.lastScanEpochMs == new.lastScanEpochMs &&
+                old.customEqPresets == new.customEqPresets &&
                 old.audioBoostPercent == new.audioBoostPercent &&
                 old.replayGainEnabled == new.replayGainEnabled &&
                 old.replayGainMode == new.replayGainMode &&
+                old.playbackSpeed == new.playbackSpeed &&
+                old.preservePitch == new.preservePitch &&
+                old.skipSilenceEnabled == new.skipSilenceEnabled &&
                 old.usbDacBitPerfectEnabled == new.usbDacBitPerfectEnabled &&
                 old.onlineLyricsEnabled == new.onlineLyricsEnabled &&
                 old.ytMusicEnabled == new.ytMusicEnabled &&
@@ -1306,6 +1313,100 @@ class AstralViewModel(
         viewModelScope.launch {
             preferencesRepository.setReplayGainMode(mode)
         }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        viewModelScope.launch {
+            preferencesRepository.setPlaybackSpeed(speed)
+        }
+    }
+
+    fun setPreservePitch(preserve: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setPreservePitch(preserve)
+        }
+    }
+
+    fun setSkipSilenceEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSkipSilenceEnabled(enabled)
+        }
+    }
+
+    fun saveCustomEqPreset(name: String, config: EqConfig) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val id = "custom_${cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "_")}_${System.currentTimeMillis()}"
+        val preset = EqPreset(
+            id = id,
+            name = cleanName,
+            bandGainsDb = config.bandGainsDb,
+            preampDb = config.preampDb,
+        )
+        viewModelScope.launch {
+            preferencesRepository.saveCustomEqPreset(preset)
+            selectEqPreset(preset)
+        }
+    }
+
+    fun deleteCustomEqPreset(presetId: String) {
+        viewModelScope.launch {
+            preferencesRepository.deleteCustomEqPreset(presetId)
+        }
+    }
+
+    fun exportPlaylistM3u8(
+        context: Context,
+        playlistName: String,
+        tracks: List<Track>,
+        targetUri: Uri,
+    ) {
+        viewModelScope.launch {
+            val result = libraryRepository.exportPlaylistM3u8(
+                resolver = context.applicationContext.contentResolver,
+                targetUri = targetUri,
+                playlistName = playlistName,
+                tracks = tracks,
+            )
+            _dataTransferNotice.value = result.fold(
+                onSuccess = { count -> "Playlist '$playlistName' ($count lagu) diekspor ke .m3u8." },
+                onFailure = { err -> "Gagal ekspor playlist: ${err.message ?: "kesalahan I/O"}" },
+            )
+        }
+    }
+
+    fun exportBackupJson(context: Context, targetUri: Uri) {
+        viewModelScope.launch {
+            val result = libraryRepository.exportBackupJson(
+                resolver = context.applicationContext.contentResolver,
+                targetUri = targetUri,
+            )
+            _dataTransferNotice.value = result.fold(
+                onSuccess = { s ->
+                    "Backup diekspor: ${s.playlistsRestored} playlist, ${s.favoritesRestored} favorit, ${s.customPresetsRestored} preset EQ kustom."
+                },
+                onFailure = { err -> "Gagal ekspor backup: ${err.message ?: "kesalahan I/O"}" },
+            )
+        }
+    }
+
+    fun restoreBackupJson(context: Context, sourceUri: Uri) {
+        viewModelScope.launch {
+            val result = libraryRepository.restoreBackupJson(
+                resolver = context.applicationContext.contentResolver,
+                sourceUri = sourceUri,
+            )
+            _dataTransferNotice.value = result.fold(
+                onSuccess = { s ->
+                    "Dipulihkan: ${s.playlistsRestored} playlist, ${s.favoritesRestored} favorit, ${s.customPresetsRestored} preset EQ kustom."
+                },
+                onFailure = { err -> "Gagal memulihkan backup: ${err.message ?: "format tidak dikenali"}" },
+            )
+        }
+    }
+
+    fun clearDataTransferNotice() {
+        _dataTransferNotice.value = null
     }
 
     private fun filterAndSortTracks(

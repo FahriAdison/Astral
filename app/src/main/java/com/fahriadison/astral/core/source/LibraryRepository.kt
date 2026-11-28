@@ -1,5 +1,9 @@
 package com.fahriadison.astral.core.source
 
+import android.content.ContentResolver
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import androidx.room.withTransaction
 import com.fahriadison.astral.core.audio.ReplayGainAnalyzer
 import com.fahriadison.astral.core.database.AstralDatabase
@@ -32,6 +36,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
@@ -306,5 +312,178 @@ class LibraryRepository(
                 ),
             )
         }
+    }
+
+    suspend fun exportPlaylistM3u8(
+        resolver: ContentResolver,
+        targetUri: Uri,
+        playlistName: String,
+        tracks: List<Track>,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val entries = tracks.map { track ->
+                val relPath = if (track.isOnline) null else queryStorageRelativePath(resolver, track)
+                M3u8TrackEntry(track = track, storageRelativePath = relPath)
+            }
+            val targetDir = PlaylistM3u8Serializer.extractPrimaryDirFromSafUri(targetUri.toString())
+            val content = PlaylistM3u8Serializer.buildM3u8Content(
+                playlistName = playlistName,
+                entries = entries,
+                targetDirRelativePath = targetDir,
+            )
+            resolver.openOutputStream(targetUri, "wt")?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: throw IOException("Gagal membuka berkas tujuan .m3u8")
+            content.lineSequence().count { it.startsWith("#EXTINF") }
+        }
+    }
+
+    suspend fun exportBackupJson(
+        resolver: ContentResolver,
+        targetUri: Uri,
+    ): Result<AstralRestoreSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val prefs = preferences.first()
+            val favorites = favoriteTracks.first()
+            val allPlaylists = playlists.first()
+            val playlistsWithTracks = allPlaylists.map { pl ->
+                val plTracks = playlistDao.observeTracksForPlaylist(pl.id).first().map { it.toDomain() }
+                pl to plTracks
+            }
+            val payload = AstralBackupManager.buildPayload(
+                preferences = prefs,
+                favoriteTracks = favorites,
+                playlistsWithTracks = playlistsWithTracks,
+            )
+            val jsonText = AstralBackupManager.encodeJson(payload)
+            resolver.openOutputStream(targetUri, "wt")?.use { out ->
+                out.write(jsonText.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: throw IOException("Gagal membuka berkas backup JSON")
+            AstralRestoreSummary(
+                playlistsRestored = playlistsWithTracks.size,
+                favoritesRestored = favorites.size,
+                customPresetsRestored = prefs.customEqPresets.size,
+            )
+        }
+    }
+
+    suspend fun restoreBackupJson(
+        resolver: ContentResolver,
+        sourceUri: Uri,
+    ): Result<AstralRestoreSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawJson = resolver.openInputStream(sourceUri)?.use { input ->
+                val buffer = ByteArray(16384)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > 5 * 1024 * 1024) {
+                        throw IOException("File backup melebihi batas 5 MB")
+                    }
+                    out.write(buffer, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            } ?: throw IOException("Gagal membaca file backup")
+
+            val payload = AstralBackupManager.decodeJson(rawJson)
+                ?: throw IOException("Format backup JSON Astral tidak valid")
+
+            var favCount = 0
+            var playlistCount = 0
+            val libraryTracks = allTracks.first()
+            val index = AstralBackupManager.buildTrackLookupIndex(libraryTracks)
+            val existingPlaylists = playlists.first()
+
+            database.withTransaction {
+                payload.favoriteTracks.forEach { ref ->
+                    val matchedId = index.findMatch(ref)
+                    if (matchedId != null) {
+                        trackDao.setFavorite(matchedId, true)
+                        favCount++
+                    }
+                }
+                val now = System.currentTimeMillis()
+                payload.playlists.forEach { backupPl ->
+                    val cleanName = backupPl.name.trim()
+                    if (cleanName.isNotEmpty()) {
+                        val existing = existingPlaylists.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+                        val targetPlaylistId = existing?.id ?: playlistDao.insertPlaylist(
+                            PlaylistEntity(
+                                name = cleanName,
+                                createdAtEpochMs = backupPl.createdAtEpochMs.takeIf { it > 0L } ?: now,
+                            ),
+                        )
+                        var nextPos = playlistDao.getMaxPosition(targetPlaylistId) + 1
+                        backupPl.tracks.forEach { ref ->
+                            val matchedId = index.findMatch(ref)
+                            if (matchedId != null) {
+                                playlistDao.addTrackToPlaylist(
+                                    PlaylistTrackCrossRef(
+                                        playlistId = targetPlaylistId,
+                                        trackId = matchedId,
+                                        position = nextPos,
+                                        addedAtEpochMs = now,
+                                    ),
+                                )
+                                nextPos++
+                            }
+                        }
+                        playlistCount++
+                    }
+                }
+            }
+
+            // Prefs are restored only AFTER the DB transaction succeeded, so a
+            // failed DB write can never leave user preferences half-overwritten.
+            val presetsCount = preferencesRepository.restoreFromBackup(
+                backupPrefs = payload.preferences,
+                eqConfig = AstralBackupManager.toEqConfig(payload.eqConfig),
+                customEqPresets = payload.customEqPresets,
+            )
+
+            AstralRestoreSummary(
+                playlistsRestored = playlistCount,
+                favoritesRestored = favCount,
+                customPresetsRestored = presetsCount,
+            )
+        }
+    }
+
+    private fun queryStorageRelativePath(
+        resolver: ContentResolver,
+        track: Track,
+    ): String? {
+        val uri = runCatching { Uri.parse(track.uri) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("content", ignoreCase = true)) return track.uri
+        val projection = buildList {
+            add(MediaStore.Audio.Media.DATA)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            }
+        }.toTypedArray()
+        return runCatching {
+            resolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                if (!dataPath.isNullOrBlank()) return@use dataPath
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val relIdx = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                    val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                    val rel = if (relIdx >= 0) cursor.getString(relIdx) else null
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    if (!rel.isNullOrBlank() && !name.isNullOrBlank()) {
+                        return@use "${rel.trimEnd('/')}/$name"
+                    }
+                }
+                null
+            }
+        }.getOrNull()
     }
 }

@@ -23,6 +23,9 @@ import com.fahriadison.astral.core.model.UsbDacDeviceSummary
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.model.UsbDacTransportMode
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.log10
+import kotlin.math.sqrt
 
 @OptIn(UnstableApi::class)
 class BitPerfectRoutingSink(
@@ -33,6 +36,7 @@ class BitPerfectRoutingSink(
     private val onBitPerfectBypassChanged: (Boolean) -> Unit,
     private val bluetoothMonitor: BluetoothAudioMonitor? = null,
     private val onSinkConfigChanged: ((bufferSizeBytes: Int, sampleRateHz: Int?, bitDepth: Int?, channelCount: Int?, resamplerLabel: String) -> Unit)? = null,
+    private val onSilenceStateChanged: ((Boolean) -> Unit)? = null,
 ) : ForwardingAudioSink(normalSink) {
 
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -93,6 +97,20 @@ class BitPerfectRoutingSink(
     private var nativeEnded: Boolean = false
     private var basePresentationUs: Long = C.TIME_UNSET
     private var lastPositionUs: Long = 0L
+
+    @Volatile
+    var skipSilenceMonitorEnabled: Boolean = false
+        set(value) {
+            field = value
+            if (!value) {
+                resetSilenceTracker()
+            }
+        }
+
+    private var silentStartPresentationUs: Long = C.TIME_UNSET
+    private var lastMeasuredPresentationUs: Long = C.TIME_UNSET
+    @Volatile
+    private var isSilenceReported: Boolean = false
 
     private var pendingNativeClose: Boolean = false
     private var pendingNormalSinkFallback: Boolean = false
@@ -440,6 +458,7 @@ class BitPerfectRoutingSink(
     }
 
     override fun handleDiscontinuity() {
+        resetSilenceTracker()
         val useNative = synchronized(stateLock) {
             if (usingNativeAAudio) {
                 basePresentationUs = C.TIME_UNSET
@@ -460,17 +479,29 @@ class BitPerfectRoutingSink(
         reconcilePendingDisconnectOnPlaybackThread(fromHandleBuffer = true)
 
         var useNative: Boolean
+        var bitPerfectMixerActive = false
+        var pcmEncoding = C.ENCODING_INVALID
         var needStart = false
         var needBaseTime = false
         synchronized(stateLock) {
             useNative = usingNativeAAudio
+            bitPerfectMixerActive = activeTransportMode == UsbDacTransportMode.BIT_PERFECT_MIXER
+            pcmEncoding = lastInputFormat?.pcmEncoding ?: C.ENCODING_INVALID
             if (useNative) {
                 needBaseTime = basePresentationUs == C.TIME_UNSET
                 needStart = !nativeStreamStarted
             }
         }
         if (!useNative) {
+            if (skipSilenceMonitorEnabled && !bitPerfectMixerActive) {
+                evaluateSilenceFromPcm(buffer, pcmEncoding, presentationTimeUs)
+            } else if (isSilenceReported) {
+                resetSilenceTracker()
+            }
             return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        }
+        if (isSilenceReported) {
+            resetSilenceTracker()
         }
 
         if (needBaseTime) {
@@ -651,6 +682,7 @@ class BitPerfectRoutingSink(
     }
 
     override fun flush() {
+        resetSilenceTracker()
         val useNative = synchronized(stateLock) {
             if (usingNativeAAudio) {
                 nativeStreamStarted = false
@@ -669,12 +701,14 @@ class BitPerfectRoutingSink(
     }
 
     override fun reset() {
+        resetSilenceTracker()
         releaseExclusiveResourcesOnly()
         super.reset()
         refreshIdleStatus()
     }
 
     override fun release() {
+        resetSilenceTracker()
         releaseExclusiveResourcesOnly()
         deviceMonitor.onUsbDeviceDisconnected = null
         deviceMonitor.onTopologyChanged = null
@@ -1034,6 +1068,44 @@ class BitPerfectRoutingSink(
         }
     }
 
+    private fun resetSilenceTracker() {
+        silentStartPresentationUs = C.TIME_UNSET
+        lastMeasuredPresentationUs = C.TIME_UNSET
+        if (isSilenceReported) {
+            isSilenceReported = false
+            onSilenceStateChanged?.invoke(false)
+        }
+    }
+
+    private fun evaluateSilenceFromPcm(
+        buffer: ByteBuffer,
+        pcmEncoding: Int,
+        presentationTimeUs: Long,
+    ) {
+        if (!buffer.hasRemaining()) return
+        if (presentationTimeUs != C.TIME_UNSET && presentationTimeUs == lastMeasuredPresentationUs) {
+            return
+        }
+        lastMeasuredPresentationUs = presentationTimeUs
+        val levelDb = computeBufferRmsDbfs(buffer, pcmEncoding) ?: return
+        if (levelDb < SILENCE_ENTER_THRESHOLD_DBFS) {
+            if (silentStartPresentationUs == C.TIME_UNSET || presentationTimeUs < silentStartPresentationUs) {
+                silentStartPresentationUs = presentationTimeUs
+            } else if (presentationTimeUs - silentStartPresentationUs >= SILENCE_MIN_HOLD_US) {
+                if (!isSilenceReported) {
+                    isSilenceReported = true
+                    onSilenceStateChanged?.invoke(true)
+                }
+            }
+        } else if (levelDb >= SILENCE_EXIT_THRESHOLD_DBFS) {
+            silentStartPresentationUs = C.TIME_UNSET
+            if (isSilenceReported) {
+                isSilenceReported = false
+                onSilenceStateChanged?.invoke(false)
+            }
+        }
+    }
+
     private fun pcmEncodingToBitDepth(pcmEncoding: Int): Int? {
         return when (pcmEncoding) {
             C.ENCODING_PCM_8BIT -> 8
@@ -1041,6 +1113,54 @@ class BitPerfectRoutingSink(
             C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
             C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> 32
             else -> null
+        }
+    }
+
+    companion object {
+        const val SILENCE_ENTER_THRESHOLD_DBFS = -45.0f
+        const val SILENCE_EXIT_THRESHOLD_DBFS = -43.5f
+        private const val SILENCE_MIN_HOLD_US = 180_000L
+
+        internal fun computeBufferRmsDbfs(buffer: ByteBuffer, pcmEncoding: Int): Float? {
+            val dup = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            val start = dup.position()
+            val remaining = dup.remaining()
+            if (remaining <= 0) return null
+
+            val sampleBytes = when (pcmEncoding) {
+                C.ENCODING_PCM_16BIT -> 2
+                C.ENCODING_PCM_FLOAT, C.ENCODING_PCM_32BIT -> 4
+                C.ENCODING_PCM_24BIT -> 3
+                else -> return null
+            }
+            val totalSamples = remaining / sampleBytes
+            if (totalSamples <= 0) return null
+
+            val stepSamples = (totalSamples / 192).coerceAtLeast(1)
+            var sumSq = 0.0
+            var count = 0
+            var sampleIndex = 0
+            while (sampleIndex < totalSamples) {
+                val byteIdx = start + sampleIndex * sampleBytes
+                val normalized = when (pcmEncoding) {
+                    C.ENCODING_PCM_16BIT -> dup.getShort(byteIdx).toDouble() / 32768.0
+                    C.ENCODING_PCM_FLOAT -> dup.getFloat(byteIdx).toDouble().coerceIn(-1.0, 1.0)
+                    C.ENCODING_PCM_32BIT -> dup.getInt(byteIdx).toDouble() / 2147483648.0
+                    C.ENCODING_PCM_24BIT -> {
+                        val b0 = dup.get(byteIdx).toInt() and 0xFF
+                        val b1 = (dup.get(byteIdx + 1).toInt() and 0xFF) shl 8
+                        val b2 = dup.get(byteIdx + 2).toInt() shl 16
+                        (b0 or b1 or b2).toDouble() / 8388608.0
+                    }
+                    else -> 0.0
+                }
+                sumSq += normalized * normalized
+                count++
+                sampleIndex += stepSamples
+            }
+            if (count == 0) return null
+            val rms = sqrt(sumSq / count)
+            return if (rms <= 1e-7) -120f else (20.0 * log10(rms)).toFloat()
         }
     }
 }

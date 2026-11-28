@@ -1,5 +1,7 @@
 package com.fahriadison.astral.feature.playlists
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -40,10 +44,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,11 +65,14 @@ import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.source.PlaylistM3u8Serializer
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import com.fahriadison.astral.feature.library.TrackDetailSheet
 import com.fahriadison.astral.feature.library.TrackRow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 
 private const val FAVORITES_SELECTION = -1L
 
@@ -82,6 +91,36 @@ fun PlaylistsScreen(
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var renameTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExportName by remember { mutableStateOf<String?>(null) }
+    var pendingExportTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val dataTransferNotice by viewModel.dataTransferNotice.collectAsStateWithLifecycle()
+
+    val exportM3u8Launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
+    ) { targetUri ->
+        val name = pendingExportName
+        val tracksToExport = pendingExportTracks
+        pendingExportName = null
+        pendingExportTracks = emptyList()
+        if (targetUri != null && name != null && tracksToExport.isNotEmpty()) {
+            viewModel.exportPlaylistM3u8(
+                context = context,
+                playlistName = name,
+                tracks = tracksToExport,
+                targetUri = targetUri,
+            )
+        }
+    }
+
+    fun launchM3u8Export(playlistName: String, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        pendingExportName = playlistName
+        pendingExportTracks = tracks
+        exportM3u8Launcher.launch(PlaylistM3u8Serializer.sanitizePlaylistFileName(playlistName))
+    }
 
     LaunchedEffect(openFavoritesSignal) {
         if (openFavoritesSignal > 0) {
@@ -163,6 +202,16 @@ fun PlaylistsScreen(
                         contentDescription = "Buat playlist baru",
                         onClick = { showCreateDialog = true },
                     )
+                } else if (activeDetailTracks.isNotEmpty()) {
+                    val exportName = when (selectedPlaylistId) {
+                        FAVORITES_SELECTION -> "Favorites"
+                        else -> selectedUserPlaylist?.name ?: "Playlist"
+                    }
+                    AstralIconButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = "Ekspor playlist ke .m3u8",
+                        onClick = { launchM3u8Export(exportName, activeDetailTracks) },
+                    )
                 }
             }
         } else {
@@ -186,6 +235,27 @@ fun PlaylistsScreen(
                     icon = Icons.Rounded.Add,
                     contentDescription = "Buat playlist baru",
                     onClick = { showCreateDialog = true },
+                )
+            }
+        }
+
+        dataTransferNotice?.let { notice ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = notice,
+                    style = AstralTypography.SubtitleMeta.copy(color = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.weight(1f),
+                )
+                AstralIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Tutup pesan",
+                    onClick = viewModel::clearDataTransferNotice,
                 )
             }
         }
@@ -249,6 +319,12 @@ fun PlaylistsScreen(
                         playlist = playlist,
                         onOpen = { selectedPlaylistId = playlist.id },
                         onRename = { renameTargetId = playlist.id },
+                        onExport = {
+                            coroutineScope.launch {
+                                val tracks = viewModel.observeTracksInPlaylist(playlist.id).first()
+                                launchM3u8Export(playlist.name, tracks)
+                            }
+                        },
                         onDelete = { viewModel.deletePlaylist(playlist.id) },
                     )
                 }
@@ -401,6 +477,7 @@ private fun PlaylistRow(
     playlist: Playlist,
     onOpen: () -> Unit,
     onRename: () -> Unit,
+    onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -444,6 +521,15 @@ private fun PlaylistRow(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
+                    if (playlist.trackCount > 0) {
+                        DropdownMenuItem(
+                            text = { Text("Ekspor .m3u8") },
+                            onClick = {
+                                menuExpanded = false
+                                onExport()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Ganti nama") },
                         onClick = {

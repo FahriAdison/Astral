@@ -119,8 +119,8 @@ fun ArtworkMeshBackdrop(
                 }
                 val imageAlpha = when {
                     scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> 0.94f
-                    strongScrim -> 0.44f
-                    else -> 0.95f
+                    strongScrim -> 0.80f
+                    else -> 0.98f
                 }
                 drawImage(
                     image = bmp,
@@ -138,17 +138,23 @@ fun ArtworkMeshBackdrop(
                     1.0f to canvasColor.copy(alpha = 0.76f),
                 )
                 strongScrim -> Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.72f),
-                    0.50f to canvasColor.copy(alpha = 0.82f),
-                    1.0f to canvasColor.copy(alpha = 0.96f),
+                    0.00f to canvasColor.copy(alpha = 0.42f),
+                    0.22f to canvasColor.copy(alpha = 0.28f),
+                    0.48f to canvasColor.copy(alpha = 0.36f),
+                    0.70f to canvasColor.copy(alpha = 0.58f),
+                    0.88f to canvasColor.copy(alpha = 0.82f),
+                    1.00f to canvasColor.copy(alpha = 0.96f),
                 )
                 else -> Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.42f),
-                    0.18f to canvasColor.copy(alpha = 0.12f),
-                    0.46f to canvasColor.copy(alpha = 0.22f),
-                    0.62f to canvasColor.copy(alpha = 0.62f),
-                    0.80f to canvasColor.copy(alpha = 0.84f),
-                    1.0f to canvasColor.copy(alpha = 1.0f),
+                    0.00f to canvasColor.copy(alpha = 0.34f),
+                    0.12f to canvasColor.copy(alpha = 0.08f),
+                    0.28f to canvasColor.copy(alpha = 0.04f),
+                    0.44f to canvasColor.copy(alpha = 0.12f),
+                    0.58f to canvasColor.copy(alpha = 0.30f),
+                    0.72f to canvasColor.copy(alpha = 0.56f),
+                    0.85f to canvasColor.copy(alpha = 0.80f),
+                    0.94f to canvasColor.copy(alpha = 0.94f),
+                    1.00f to canvasColor.copy(alpha = 1.00f),
                 )
             }
             drawRect(brush = scrim)
@@ -165,14 +171,14 @@ private fun buildFullBleedBackdropBitmap(
     val decoded = AstralRemoteArtFetcher.decodeSampledBitmap(
         context = context,
         artworkUri = primaryUri,
-        targetPx = 224,
+        targetPx = 360,
         maxRemoteBytes = 4 * 1024 * 1024,
         fallbackMediaUri = fallbackMediaUri,
     ) ?: return null
 
     var scaled: Bitmap? = null
     return try {
-        val maxSide = 160
+        val maxSide = 220
         val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
         val targetW = ((decoded.width.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
         val targetH = ((decoded.height.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
@@ -196,16 +202,14 @@ private fun buildFullBleedBackdropBitmap(
                 hsl[1] = (hsl[1] * 1.05f).coerceIn(0f, 0.85f)
                 hsl[2] = (hsl[2] * 0.58f + 0.12f).coerceIn(0.18f, 0.52f)
             } else {
-                hsl[1] = (hsl[1] * 1.28f).coerceIn(0f, 0.90f)
-                hsl[2] = (hsl[2] * 0.56f + 0.18f).coerceIn(0.20f, 0.54f)
+                hsl[1] = (hsl[1] * 1.18f).coerceIn(0f, 0.92f)
+                hsl[2] = (hsl[2] * 0.78f + 0.08f).coerceIn(0.18f, 0.72f)
             }
             pixels[i] = hslToRgb(hsl)
         }
 
-        // Two passes of light separable box-blur for APP_WALLPAPER keeps photo clarity,
-        // while PLAYER profile uses three passes for smooth abstract mesh.
         val passes = if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) 2 else 3
-        val blurRadius = if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) 6 else 10
+        val blurRadius = if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) 6 else 11
         repeat(passes) {
             boxBlurHorizontal(pixels, scratch, w, h, radius = blurRadius)
             boxBlurVertical(scratch, pixels, w, h, radius = blurRadius)

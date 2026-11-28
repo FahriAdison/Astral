@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,12 +64,18 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,7 +95,6 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -107,18 +114,22 @@ import coil3.compose.AsyncImage
 import com.fahriadison.astral.core.audio.LrcParser
 import com.fahriadison.astral.core.designsystem.ArtworkMeshBackdrop
 import com.fahriadison.astral.core.designsystem.AstralColors
+import com.fahriadison.astral.core.designsystem.AstralFilterChip
 import com.fahriadison.astral.core.designsystem.AstralGlassSurface
 import com.fahriadison.astral.core.designsystem.AstralGlassTier
 import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
+import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
 import com.fahriadison.astral.core.designsystem.BackdropScrimProfile
 import com.fahriadison.astral.core.designsystem.HairlineWaveform
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.LyricsResult
 import com.fahriadison.astral.core.model.LyricsSource
@@ -162,6 +173,8 @@ fun NowPlayingSheet(
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onEditTags: (Track) -> Unit,
+    onSetPlaybackSpeed: (Float) -> Unit = {},
+    onSetPreservePitch: (Boolean) -> Unit = {},
     usbDacStatus: UsbDacRuntimeStatus = UsbDacRuntimeStatus(),
     audioPipelineStatus: AudioPipelineStatus = AudioPipelineStatus(),
 ) {
@@ -172,6 +185,7 @@ fun NowPlayingSheet(
 
     var showAudioInfo by rememberSaveable { mutableStateOf(false) }
     var showFullLyrics by rememberSaveable { mutableStateOf(false) }
+    var showSpeedSheet by rememberSaveable { mutableStateOf(false) }
     var scrubFraction by remember(track.id) { mutableStateOf<Float?>(null) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -318,6 +332,7 @@ fun NowPlayingSheet(
             contentColor = AstralColors.TextPrimary,
             shape = RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner),
         ) {
+            val sheetHazeState = remember { HazeState() }
             Box(modifier = Modifier.fillMaxSize()) {
                 val customBackdrop = customPlayerBackdropUri?.takeIf { it.isNotBlank() }
                 val backdropPrimary = customBackdrop ?: track.artworkUri
@@ -330,18 +345,25 @@ fun NowPlayingSheet(
                     // Only local media URIs; streaming audio URLs would be downloaded as fake artwork.
                     track.uri.takeIf { it.startsWith("content://") || it.startsWith("file://") }
                 }
-                if (fullScreenArtworkBackdrop &&
-                    (!backdropPrimary.isNullOrBlank() || !backdropFallback.isNullOrBlank())
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(canvasColor)
+                        .then(if (isLiquid) Modifier.hazeSource(state = sheetHazeState) else Modifier),
                 ) {
-                    ArtworkMeshBackdrop(
-                        artworkUri = backdropPrimary,
-                        fallbackMediaUri = backdropFallback,
-                        canvasColor = canvasColor,
-                        fullScreenArtworkBackdrop = true,
-                        strongScrim = showFullLyrics,
-                        scrimProfile = BackdropScrimProfile.PLAYER,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    if (fullScreenArtworkBackdrop &&
+                        (!backdropPrimary.isNullOrBlank() || !backdropFallback.isNullOrBlank())
+                    ) {
+                        ArtworkMeshBackdrop(
+                            artworkUri = backdropPrimary,
+                            fallbackMediaUri = backdropFallback,
+                            canvasColor = canvasColor,
+                            fullScreenArtworkBackdrop = true,
+                            strongScrim = showFullLyrics,
+                            scrimProfile = BackdropScrimProfile.PLAYER,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
 
                 Crossfade(
@@ -358,6 +380,7 @@ fun NowPlayingSheet(
                             displayFraction = displayFraction,
                             displayPositionMs = displayPositionMs,
                             isLiquid = isLiquid,
+                            hazeState = sheetHazeState,
                             onCloseLyrics = { showFullLyrics = false },
                             onDismissSheet = { animateClose() },
                             onSeekToPosition = onSeekToPosition,
@@ -405,7 +428,7 @@ fun NowPlayingSheet(
                                         Text(
                                             text = "PLAYING FROM ${playbackState.sourceLabel}",
                                             style = AstralTypography.TechBadgeMono.copy(
-                                                color = AstralColors.TextPrimary.copy(alpha = 0.84f),
+                                                color = AstralColors.TextPrimary.copy(alpha = 0.90f),
                                             ),
                                             textAlign = TextAlign.Center,
                                             maxLines = 1,
@@ -424,7 +447,8 @@ fun NowPlayingSheet(
                                 AstralGlassSurface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
-                                    tier = AstralGlassTier.SheetHeader,
+                                    tier = AstralGlassTier.TranslucentFrost,
+                                    hazeState = sheetHazeState,
                                     contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = 2.dp),
                                 ) {
                                     headerContent()
@@ -433,10 +457,10 @@ fun NowPlayingSheet(
                                 headerContent()
                             }
 
-                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+                            Spacer(modifier = Modifier.height(AstralSpacing.Md))
 
                             val artScale by animateFloatAsState(
-                                targetValue = if (playbackState.isPlaying) 1.0f else 0.90f,
+                                targetValue = if (playbackState.isPlaying) 1.0f else 0.93f,
                                 animationSpec = spring(dampingRatio = 0.78f, stiffness = 240f),
                                 label = "artwork_pause_pose",
                             )
@@ -471,11 +495,11 @@ fun NowPlayingSheet(
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                val artworkShape = RoundedCornerShape(16.dp)
+                                val artworkShape = RoundedCornerShape(22.dp)
                                 Surface(
                                     modifier = Modifier
-                                        .widthIn(max = 336.dp)
-                                        .fillMaxWidth(0.86f)
+                                        .widthIn(max = 396.dp)
+                                        .fillMaxWidth(0.92f)
                                         .aspectRatio(1f)
                                         .graphicsLayer {
                                             scaleX = artScale
@@ -483,12 +507,14 @@ fun NowPlayingSheet(
                                             translationX = (animatedArtDragX * 0.30f).coerceIn(-88f, 88f)
                                         }
                                         .clip(artworkShape),
-                                    color = AstralColors.Surface1,
+                                    color = if (track.artworkUri.isNullOrBlank()) {
+                                        Color(0x38121622)
+                                    } else {
+                                        Color.Transparent
+                                    },
                                     shape = artworkShape,
-                                    border = BorderStroke(
-                                        AstralShapeTokens.HairlineStroke,
-                                        if (isLiquid) astralSpecularRimBrush(emphasized = true) else SolidColor(Color(0x26FFFFFF)),
-                                    ),
+                                    shadowElevation = 28.dp,
+                                    border = null,
                                 ) {
                                     Crossfade(
                                         targetState = track.artworkUri,
@@ -499,13 +525,14 @@ fun NowPlayingSheet(
                                             modifier = Modifier.fillMaxSize(),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.MusicNote,
-                                                contentDescription = null,
-                                                tint = AstralColors.TextSecondary,
-                                                modifier = Modifier.size(56.dp),
-                                            )
-                                            if (!artUri.isNullOrBlank()) {
+                                            if (artUri.isNullOrBlank()) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = AstralColors.TextSecondary,
+                                                    modifier = Modifier.size(64.dp),
+                                                )
+                                            } else {
                                                 AsyncImage(
                                                     model = artUri,
                                                     contentDescription = "${track.album} album artwork",
@@ -520,16 +547,70 @@ fun NowPlayingSheet(
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Lg))
 
-                            AudioTelemetryPill(
-                                audioSpec = playbackState.activeAudioSpec ?: track.audioSpec,
-                                fallbackLabel = when {
-                                    track.mimeType.isNotBlank() -> track.mimeType.uppercase(Locale.US)
-                                    track.uri.startsWith("astral://") -> "YT STREAM"
-                                    else -> "LOCAL AUDIO"
-                                },
-                                isBitPerfect = usbDacStatus.isBitPerfectActive,
-                                onClick = { showAudioInfo = true },
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                            ) {
+                                AudioTelemetryPill(
+                                    audioSpec = playbackState.activeAudioSpec ?: track.audioSpec,
+                                    fallbackLabel = when {
+                                        track.mimeType.isNotBlank() -> track.mimeType.uppercase(Locale.US)
+                                        track.uri.startsWith("astral://") -> "YT STREAM"
+                                        else -> "LOCAL AUDIO"
+                                    },
+                                    isBitPerfect = usbDacStatus.isBitPerfectActive,
+                                    onClick = { showAudioInfo = true },
+                                )
+                                val speedChanged = kotlin.math.abs(playbackState.playbackSpeed - 1.0f) > 0.01f
+                                val speedPillShape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner)
+                                Surface(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+                                        .clip(speedPillShape)
+                                        .clickable(role = Role.Button) { showSpeedSheet = true },
+                                    color = if (speedChanged) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                    } else {
+                                        Color(0x52121622)
+                                    },
+                                    shape = speedPillShape,
+                                    border = BorderStroke(
+                                        AstralShapeTokens.HairlineStroke,
+                                        if (speedChanged) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                        } else {
+                                            AstralColors.BorderSubtle
+                                        },
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Speed,
+                                            contentDescription = "Kecepatan putar",
+                                            tint = if (speedChanged) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                AstralColors.TextPrimary.copy(alpha = 0.88f)
+                                            },
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = formatPlaybackSpeedLabel(playbackState.playbackSpeed),
+                                            style = AstralTypography.TechBadgeMono.copy(
+                                                color = if (speedChanged) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    AstralColors.TextPrimary.copy(alpha = 0.90f)
+                                                },
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Md))
 
@@ -575,24 +656,23 @@ fun NowPlayingSheet(
                             if (lyricsResult.lines.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(AstralSpacing.Sm))
                                 val lyricShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
-                                Surface(
+                                AstralGlassSurface(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
                                         .clip(lyricShape)
                                         .clickable(role = Role.Button) { showFullLyrics = true },
-                                    color = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1,
                                     shape = lyricShape,
-                                    border = BorderStroke(
-                                        AstralShapeTokens.HairlineStroke,
-                                        if (isLiquid) astralSpecularRimBrush() else SolidColor(AstralColors.BorderSubtle),
+                                    tier = AstralGlassTier.TranslucentFrost,
+                                    hazeState = if (isLiquid) sheetHazeState else null,
+                                    solidColor = Color(0x4D090B12),
+                                    contentPadding = PaddingValues(
+                                        horizontal = AstralSpacing.Md,
+                                        vertical = AstralSpacing.Sm,
                                     ),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(
-                                            horizontal = AstralSpacing.Md,
-                                            vertical = AstralSpacing.Sm,
-                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
                                     ) {
@@ -818,7 +898,8 @@ fun NowPlayingSheet(
                                 AstralGlassSurface(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
-                                    tier = AstralGlassTier.SheetHeader,
+                                    tier = AstralGlassTier.TranslucentFrost,
+                                    hazeState = sheetHazeState,
                                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = AstralSpacing.Xs),
                                 ) {
                                     utilityContent()
@@ -883,6 +964,17 @@ fun NowPlayingSheet(
             audioPipelineStatus = audioPipelineStatus,
         )
     }
+
+    if (showSpeedSheet) {
+        SpeedControlSheet(
+            playbackSpeed = playbackState.playbackSpeed,
+            preservePitch = playbackState.preservePitch,
+            isBitPerfectActive = usbDacStatus.isBitPerfectActive,
+            onDismiss = { showSpeedSheet = false },
+            onSelectSpeed = onSetPlaybackSpeed,
+            onTogglePreservePitch = onSetPreservePitch,
+        )
+    }
 }
 
 @Composable
@@ -894,6 +986,7 @@ private fun FullScreenLyricsPane(
     displayFraction: Float,
     displayPositionMs: Long,
     isLiquid: Boolean,
+    hazeState: HazeState,
     onCloseLyrics: () -> Unit,
     onDismissSheet: () -> Unit,
     onSeekToPosition: (Long) -> Unit,
@@ -990,7 +1083,8 @@ private fun FullScreenLyricsPane(
             AstralGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(AstralGlassTokens.CapsuleCorner),
-                tier = AstralGlassTier.SheetHeader,
+                tier = AstralGlassTier.TranslucentFrost,
+                hazeState = hazeState,
                 contentPadding = PaddingValues(horizontal = AstralSpacing.Xs, vertical = 4.dp),
             ) {
                 headerBar()
@@ -1001,10 +1095,16 @@ private fun FullScreenLyricsPane(
 
         Spacer(modifier = Modifier.height(AstralSpacing.Sm))
 
-        Box(
+        AstralGlassSurface(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
+            shape = RoundedCornerShape(AstralGlassTokens.DockCorner),
+            tier = AstralGlassTier.TranslucentFrost,
+            hazeState = if (isLiquid) hazeState else null,
+            solidColor = Color(0x4D090B12),
+            solidBorderColor = Color(0x28FFFFFF),
+            contentPadding = PaddingValues(horizontal = AstralSpacing.Xs),
         ) {
             if (lyricsResult.lines.isEmpty()) {
                 Column(
@@ -1063,7 +1163,7 @@ private fun FullScreenLyricsPane(
                         val isPast = lyricsResult.isSynced && activeLyricIndex >= 0 && index < activeLyricIndex
                         val lineAlpha by animateFloatAsState(
                             targetValue = when {
-                                !lyricsResult.isSynced -> 0.88f
+                                !lyricsResult.isSynced -> 0.90f
                                 isActive -> 1.0f
                                 isPast -> 0.36f
                                 else -> 0.56f
@@ -1077,7 +1177,7 @@ private fun FullScreenLyricsPane(
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
                                 .clip(rowShape)
-                                .background(if (isActive) accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .background(if (isActive) accent.copy(alpha = 0.22f) else Color.Transparent)
                                 .clickable(
                                     enabled = lyricsResult.isSynced && line.timeMs >= 0L,
                                     role = Role.Button,
@@ -1119,9 +1219,9 @@ private fun FullScreenLyricsPane(
                             .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
                             .clip(RoundedCornerShape(AstralShapeTokens.ChipPillCorner))
                             .clickable(role = Role.Button) { isUserScrolling = false },
-                        color = AstralColors.Surface1,
+                        color = Color(0x660E121D),
                         shape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner),
-                        border = BorderStroke(AstralShapeTokens.HairlineStroke, accent.copy(alpha = 0.5f)),
+                        border = BorderStroke(AstralShapeTokens.HairlineStroke, accent.copy(alpha = 0.55f)),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1283,5 +1383,121 @@ private fun formatMillis(ms: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+private fun formatPlaybackSpeedLabel(speed: Float): String {
+    val clean = ((speed.coerceIn(0.5f, 2.0f) * 4f).let { kotlin.math.round(it) } / 4f)
+    return if (clean % 1f == 0f) {
+        "${clean.toInt()}.0x"
+    } else if ((clean * 10f) % 1f == 0f) {
+        String.format(Locale.US, "%.1fx", clean)
+    } else {
+        String.format(Locale.US, "%.2fx", clean)
+    }
+}
+
+private val SPEED_STEPS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SpeedControlSheet(
+    playbackSpeed: Float,
+    preservePitch: Boolean,
+    isBitPerfectActive: Boolean,
+    onDismiss: () -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onTogglePreservePitch: (Boolean) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = AstralColors.Surface1,
+        contentColor = AstralColors.TextPrimary,
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Lg),
+            verticalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Kecepatan Pemutaran",
+                        style = AstralTypography.TrackTitleLarge,
+                    )
+                    Text(
+                        text = if (isBitPerfectActive) {
+                            "USB DAC Bit-Perfect aktif (playback tetap 1.0x)"
+                        } else {
+                            "Langkah 0.25x dari 0.5x hingga 2.0x"
+                        },
+                        style = AstralTypography.SubtitleMeta,
+                    )
+                }
+                Text(
+                    text = formatPlaybackSpeedLabel(playbackSpeed),
+                    style = AstralTypography.TrackTitleLarge.copy(
+                        color = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+            ) {
+                SPEED_STEPS.forEach { step ->
+                    AstralFilterChip(
+                        label = formatPlaybackSpeedLabel(step),
+                        selected = kotlin.math.abs(playbackSpeed - step) < 0.05f,
+                        onClick = { onSelectSpeed(step) },
+                    )
+                }
+            }
+
+            AstralSurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = AstralSpacing.Md),
+                    ) {
+                        Text(
+                            text = "Pertahankan Nada (Pitch)",
+                            style = AstralTypography.TrackTitleList,
+                        )
+                        Text(
+                            text = "Jaga tinggi nada vokal tetap natural saat kecepatan berubah.",
+                            style = AstralTypography.SubtitleMeta,
+                        )
+                    }
+                    Switch(
+                        checked = preservePitch,
+                        onCheckedChange = onTogglePreservePitch,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = AstralColors.TextSecondary,
+                            uncheckedTrackColor = AstralColors.Surface2,
+                            uncheckedBorderColor = AstralColors.BorderSubtle,
+                        ),
+                    )
+                }
+            }
+        }
     }
 }

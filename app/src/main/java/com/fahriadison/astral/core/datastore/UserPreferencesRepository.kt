@@ -21,11 +21,13 @@ import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqConstants
+import com.fahriadison.astral.core.model.EqPreset
 import com.fahriadison.astral.core.model.EqPresets
 import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
+import com.fahriadison.astral.core.source.AstralBackupPreferences
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +40,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.roundToInt
 
 private val Context.astralDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "astral_preferences",
@@ -83,9 +86,13 @@ class UserPreferencesRepository(context: Context) {
                     lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
                     lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
                     eqConfig = decodeEqConfig(prefs),
+                    customEqPresets = decodeCustomEqPresets(prefs[Keys.CUSTOM_EQ_PRESETS_JSON]),
                     audioBoostPercent = (prefs[Keys.AUDIO_BOOST_PERCENT] ?: 100).coerceIn(100, 200),
                     replayGainEnabled = prefs[Keys.REPLAY_GAIN_ENABLED] ?: false,
                     replayGainMode = decodeReplayGainMode(prefs[Keys.REPLAY_GAIN_MODE]),
+                    playbackSpeed = snapPlaybackSpeed(prefs[Keys.PLAYBACK_SPEED] ?: 1.0f),
+                    preservePitch = prefs[Keys.PRESERVE_PITCH] ?: true,
+                    skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED] ?: false,
                     totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
                     usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
                     onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
@@ -355,6 +362,119 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.REPLAY_GAIN_MODE] = mode.name }
     }
 
+    suspend fun setPlaybackSpeed(speed: Float) {
+        dataStore.edit { it[Keys.PLAYBACK_SPEED] = snapPlaybackSpeed(speed) }
+    }
+
+    suspend fun setPreservePitch(preserve: Boolean) {
+        dataStore.edit { it[Keys.PRESERVE_PITCH] = preserve }
+    }
+
+    suspend fun setSkipSilenceEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SKIP_SILENCE_ENABLED] = enabled }
+    }
+
+    suspend fun saveCustomEqPreset(preset: EqPreset) {
+        val cleanName = preset.name.trim()
+        if (cleanName.isEmpty()) return
+        val normalizedBands = List(EqConstants.BAND_COUNT) { idx ->
+            (preset.bandGainsDb.getOrNull(idx) ?: 0f)
+                .coerceIn(EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB)
+        }
+        val cleanPreset = EqPreset(
+            id = preset.id.trim().ifBlank { "custom_${System.currentTimeMillis()}" },
+            name = cleanName,
+            bandGainsDb = normalizedBands,
+            preampDb = preset.preampDb.coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB),
+        )
+        dataStore.edit { prefs ->
+            val current = decodeCustomEqPresets(prefs[Keys.CUSTOM_EQ_PRESETS_JSON])
+                .filterNot { it.id == cleanPreset.id || it.name.equals(cleanPreset.name, ignoreCase = true) }
+            prefs[Keys.CUSTOM_EQ_PRESETS_JSON] = json.encodeToString(current + cleanPreset)
+        }
+    }
+
+    suspend fun deleteCustomEqPreset(presetId: String) {
+        dataStore.edit { prefs ->
+            val updated = decodeCustomEqPresets(prefs[Keys.CUSTOM_EQ_PRESETS_JSON])
+                .filterNot { it.id == presetId }
+            prefs[Keys.CUSTOM_EQ_PRESETS_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun replaceCustomEqPresets(presets: List<EqPreset>) {
+        val cleaned = sanitizeCustomPresets(presets)
+        dataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_EQ_PRESETS_JSON] = json.encodeToString(cleaned)
+        }
+    }
+
+    suspend fun restoreFromBackup(
+        backupPrefs: AstralBackupPreferences,
+        eqConfig: EqConfig,
+        customEqPresets: List<EqPreset>,
+    ): Int {
+        val cleanedPresets = sanitizeCustomPresets(customEqPresets)
+        val clampedBands = List(EqConstants.BAND_COUNT) { idx ->
+            (eqConfig.bandGainsDb.getOrNull(idx) ?: 0f)
+                .coerceIn(EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB)
+        }
+        val included = backupPrefs.includedFolders.mapNotNull(::normalizeFolderPath).toSet()
+        val excluded = backupPrefs.excludedFolders.mapNotNull(::normalizeFolderPath).toSet()
+
+        dataStore.edit { prefs ->
+            prefs[Keys.VISUAL_STYLE] = decodeVisualStyle(backupPrefs.visualStyle).name
+            prefs[Keys.FONT_SCALE] = decodeFontScale(backupPrefs.fontScale).name
+            prefs[Keys.USE_PURE_BLACK] = backupPrefs.usePureBlack
+            prefs[Keys.DYNAMIC_ARTWORK_ACCENT] = backupPrefs.dynamicArtworkAccent
+            prefs[Keys.FULLSCREEN_ARTWORK_BACKDROP] = backupPrefs.fullScreenArtworkBackdrop
+            prefs[Keys.MIN_DURATION_SECONDS] = backupPrefs.minDurationSeconds.coerceAtLeast(0)
+            prefs[Keys.INCLUDED_FOLDERS] = included
+            prefs[Keys.EXCLUDED_FOLDERS] = excluded
+            prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] = backupPrefs.pauseOnHeadsetDisconnect
+            prefs[Keys.REMEMBER_LAST_QUEUE] = backupPrefs.rememberLastQueue
+            prefs[Keys.AUDIO_BOOST_PERCENT] = ((backupPrefs.audioBoostPercent.coerceIn(100, 200) / 5) * 5)
+            prefs[Keys.REPLAY_GAIN_ENABLED] = backupPrefs.replayGainEnabled
+            prefs[Keys.REPLAY_GAIN_MODE] = decodeReplayGainMode(backupPrefs.replayGainMode).name
+            prefs[Keys.PLAYBACK_SPEED] = snapPlaybackSpeed(backupPrefs.playbackSpeed)
+            prefs[Keys.PRESERVE_PITCH] = backupPrefs.preservePitch
+            prefs[Keys.SKIP_SILENCE_ENABLED] = backupPrefs.skipSilenceEnabled
+            prefs[Keys.USB_DAC_BIT_PERFECT] = backupPrefs.usbDacBitPerfectEnabled
+            prefs[Keys.ONLINE_LYRICS_ENABLED] = backupPrefs.onlineLyricsEnabled
+            prefs[Keys.YT_MUSIC_ENABLED] = backupPrefs.ytMusicEnabled
+            prefs[Keys.YT_AUDIO_QUALITY_WIFI] = decodeStreamQuality(backupPrefs.ytAudioQualityWifi, StreamAudioQuality.HIGH).name
+            prefs[Keys.YT_AUDIO_QUALITY_CELLULAR] = decodeStreamQuality(backupPrefs.ytAudioQualityCellular, StreamAudioQuality.MEDIUM).name
+
+            prefs[Keys.EQ_ENABLED] = eqConfig.enabled
+            prefs[Keys.EQ_PRESET_ID] = eqConfig.presetId
+            prefs[Keys.EQ_BANDS_JSON] = json.encodeToString(clampedBands)
+            prefs[Keys.EQ_PREAMP_DB] = eqConfig.preampDb.coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB)
+            prefs[Keys.CUSTOM_EQ_PRESETS_JSON] = json.encodeToString(cleanedPresets)
+        }
+        return cleanedPresets.size
+    }
+
+    private fun sanitizeCustomPresets(presets: List<EqPreset>): List<EqPreset> {
+        return presets.mapNotNull { preset ->
+            val name = preset.name.trim()
+            if (name.isEmpty()) {
+                null
+            } else {
+                EqPreset(
+                    id = "custom_" + preset.id.trim()
+                        .removePrefix("custom_")
+                        .ifBlank { name.hashCode().toString() },
+                    name = name,
+                    bandGainsDb = List(EqConstants.BAND_COUNT) { idx ->
+                        (preset.bandGainsDb.getOrNull(idx) ?: 0f)
+                            .coerceIn(EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB)
+                    },
+                    preampDb = preset.preampDb.coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB),
+                )
+            }
+        }
+    }
+
     suspend fun addListenedMs(deltaMs: Long) {
         if (deltaMs <= 0L) return
         dataStore.edit { prefs ->
@@ -469,6 +589,34 @@ class UserPreferencesRepository(context: Context) {
         return normalized.takeIf { it.isNotEmpty() }
     }
 
+    private fun decodeCustomEqPresets(raw: String?): List<EqPreset> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val decoded = runCatching { json.decodeFromString<List<EqPreset>>(raw) }.getOrNull() ?: return emptyList()
+        return decoded.mapNotNull { preset ->
+            val name = preset.name.trim()
+            if (name.isEmpty()) {
+                null
+            } else {
+                preset.copy(
+                    id = preset.id.trim().ifBlank { "custom_${name.hashCode()}" },
+                    name = name,
+                    bandGainsDb = List(EqConstants.BAND_COUNT) { idx ->
+                        (preset.bandGainsDb.getOrNull(idx) ?: 0f)
+                            .coerceIn(EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB)
+                    },
+                    preampDb = preset.preampDb.coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB),
+                )
+            }
+        }
+    }
+
+    companion object {
+        fun snapPlaybackSpeed(speed: Float): Float {
+            if (!speed.isFinite()) return 1.0f
+            return ((speed.coerceIn(0.5f, 2.0f) * 4f).roundToInt() / 4f).coerceIn(0.5f, 2.0f)
+        }
+    }
+
     private object Keys {
         val VISUAL_STYLE = stringPreferencesKey("visual_style")
         val FONT_SCALE = stringPreferencesKey("font_scale")
@@ -498,9 +646,13 @@ class UserPreferencesRepository(context: Context) {
         val EQ_PRESET_ID = stringPreferencesKey("eq_preset_id")
         val EQ_BANDS_JSON = stringPreferencesKey("eq_bands_json")
         val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
+        val CUSTOM_EQ_PRESETS_JSON = stringPreferencesKey("custom_eq_presets_json")
         val AUDIO_BOOST_PERCENT = intPreferencesKey("audio_boost_percent")
         val REPLAY_GAIN_ENABLED = booleanPreferencesKey("replay_gain_enabled")
         val REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
+        val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val PRESERVE_PITCH = booleanPreferencesKey("preserve_pitch")
+        val SKIP_SILENCE_ENABLED = booleanPreferencesKey("skip_silence_enabled")
         val TOTAL_LISTENED_MS = longPreferencesKey("total_listened_ms")
         val USB_DAC_BIT_PERFECT = booleanPreferencesKey("usb_dac_bit_perfect")
         val ONLINE_LYRICS_ENABLED = booleanPreferencesKey("online_lyrics_enabled")

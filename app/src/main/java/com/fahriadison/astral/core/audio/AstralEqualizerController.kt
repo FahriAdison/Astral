@@ -191,10 +191,15 @@ class AstralEqualizerController(
         }
         val preamp = config.preampDb.coerceIn(EqConstants.MIN_PREAMP_DB, EqConstants.MAX_PREAMP_DB)
         val matchedPreset = EqPresets.matchingPresetId(bands, preamp)
+        val resolvedPresetId = if (matchedPreset == "custom" && config.presetId.startsWith("custom_")) {
+            config.presetId
+        } else {
+            matchedPreset
+        }
         return config.copy(
             bandGainsDb = bands,
             preampDb = preamp,
-            presetId = matchedPreset,
+            presetId = resolvedPresetId,
         )
     }
 

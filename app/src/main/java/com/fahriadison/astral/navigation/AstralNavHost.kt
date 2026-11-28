@@ -484,6 +484,8 @@ fun AstralAppShell(
                 onOpenEqualizer = { showEqualizer = true },
                 onOpenSleepTimer = { showSleepTimer = true },
                 onEditTags = { track -> viewModel.openTagEditor(track) },
+                onSetPlaybackSpeed = { speed -> viewModel.setPlaybackSpeed(speed) },
+                onSetPreservePitch = { preserve -> viewModel.setPreservePitch(preserve) },
                 usbDacStatus = usbDacStatus,
                 audioPipelineStatus = audioPipelineStatus,
             )
@@ -540,9 +542,11 @@ fun AstralAppShell(
             EqualizerSheet(
                 eqConfig = eqConfig,
                 status = eqStatus,
+                customPresets = uiState.preferences.customEqPresets,
                 onDismiss = { showEqualizer = false },
                 onToggleEnabled = viewModel::setEqEnabled,
                 onSelectPreset = viewModel::selectEqPreset,
+                onSaveCustomPreset = viewModel::saveCustomEqPreset,
                 onPreviewBand = viewModel::previewEqBand,
                 onCommitBand = viewModel::commitEqBand,
                 onPreviewPreamp = viewModel::previewEqPreamp,

@@ -34,6 +34,9 @@ object AstralGlassTokens {
     val PanelSurface = Color(0xBD161926)
     val PanelElevated = Color(0xCF1F2435)
     val CapsuleTint = Color(0xBD191E2E)
+    val FrostLiveTint = Color(0x4A0C101B)
+    val FrostFallbackTop = Color(0x5A1A2033)
+    val FrostFallbackBottom = Color(0x700B0E18)
 
     // Multi-stop diagonal specular catchlights matching crystalline edge reflections.
     val SpecularTop = Color(0x52FFFFFF)

@@ -12,6 +12,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -34,6 +35,7 @@ import androidx.media3.session.MediaSessionService
 import com.fahriadison.astral.AstralApp
 import com.fahriadison.astral.MainActivity
 import com.fahriadison.astral.R
+import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.di.AppContainer
 import com.fahriadison.astral.core.model.AudioOutputRouteType
 import com.fahriadison.astral.core.model.EqConfig
@@ -47,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -238,6 +241,7 @@ class AstralPlaybackService : MediaSessionService() {
     }
 
     private var bitPerfectSink: BitPerfectRoutingSink? = null
+    private val silenceActiveFlow = MutableStateFlow(false)
     @Volatile
     private var usbBitPerfectPreferred: Boolean = false
     @Volatile
@@ -380,6 +384,9 @@ class AstralPlaybackService : MediaSessionService() {
                             )
                         }
                     },
+                    onSilenceStateChanged = { silent ->
+                        silenceActiveFlow.value = silent
+                    },
                 ).also { sink ->
                     sink.usbBitPerfectEnabled = usbBitPerfectPreferred
                     bitPerfectSink = sink
@@ -409,6 +416,32 @@ class AstralPlaybackService : MediaSessionService() {
                 .distinctUntilChanged()
                 .collect { pauseOnNoisy ->
                     player.setHandleAudioBecomingNoisy(pauseOnNoisy)
+                }
+        }
+
+        serviceScope.launch {
+            combine(
+                container.preferencesRepository.preferences
+                    .map { Triple(UserPreferencesRepository.snapPlaybackSpeed(it.playbackSpeed), it.preservePitch, it.skipSilenceEnabled) }
+                    .distinctUntilChanged(),
+                silenceActiveFlow,
+                container.usbDacStatus.map { it.isBitPerfectActive }.distinctUntilChanged(),
+            ) { (userSpeed, preservePitch, skipSilence), isSilent, isBitPerfect ->
+                bitPerfectSink?.skipSilenceMonitorEnabled = skipSilence && !isBitPerfect
+                if (isBitPerfect) {
+                    PlaybackParameters.DEFAULT
+                } else {
+                    val effectiveSpeed = if (skipSilence && isSilent) maxOf(userSpeed, 2.0f) else userSpeed
+                    val effectivePitch = if (preservePitch) 1.0f else effectiveSpeed
+                    PlaybackParameters(effectiveSpeed, effectivePitch)
+                }
+            }
+                .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                }
+                .collect { params ->
+                    player.playbackParameters = params
                 }
         }
 

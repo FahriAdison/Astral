@@ -24,22 +24,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,9 +92,11 @@ import kotlin.math.roundToInt
 fun EqualizerSheet(
     eqConfig: EqConfig,
     status: EqualizerRuntimeStatus,
+    customPresets: List<EqPreset> = emptyList(),
     onDismiss: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectPreset: (EqPreset) -> Unit,
+    onSaveCustomPreset: (String, EqConfig) -> Unit = { _, _ -> },
     onPreviewBand: (Int, Float) -> Unit,
     onCommitBand: (Int, Float) -> Unit,
     onPreviewPreamp: (Float) -> Unit,
@@ -96,6 +104,7 @@ fun EqualizerSheet(
     onReset: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showSavePresetDialog by rememberSaveable { mutableStateOf(false) }
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
     val accent = MaterialTheme.colorScheme.primary
@@ -201,7 +210,7 @@ fun EqualizerSheet(
                         style = AstralTypography.TechBadgeMono,
                     )
                     Text(
-                        text = presetLabel(eqConfig),
+                        text = presetLabel(eqConfig, customPresets),
                         style = AstralTypography.TechBadgeMono.copy(color = accent),
                     )
                 }
@@ -218,16 +227,28 @@ fun EqualizerSheet(
 
             // Preset chips
             Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs)) {
-                Text(
-                    text = "Preset",
-                    style = AstralTypography.SubtitleMeta,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Preset",
+                        style = AstralTypography.SubtitleMeta,
+                    )
+                    AstralIconButton(
+                        icon = Icons.Rounded.BookmarkAdd,
+                        contentDescription = "Simpan preset equalizer kustom",
+                        tint = accent,
+                        onClick = { showSavePresetDialog = true },
+                    )
+                }
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
                 ) {
                     items(
-                        items = EqPresets.BUILT_INS,
+                        items = customPresets + EqPresets.BUILT_INS,
                         key = { it.id },
                     ) { preset ->
                         AstralFilterChip(
@@ -329,6 +350,46 @@ fun EqualizerSheet(
                 }
             }
         }
+    }
+
+    if (showSavePresetDialog) {
+        var presetName by rememberSaveable { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSavePresetDialog = false },
+            containerColor = AstralColors.Surface1,
+            titleContentColor = AstralColors.TextPrimary,
+            textContentColor = AstralColors.TextPrimary,
+            title = { Text("Simpan Preset Equalizer", style = AstralTypography.TrackTitleLarge) },
+            text = {
+                OutlinedTextField(
+                    value = presetName,
+                    onValueChange = { presetName = it },
+                    label = { Text("Nama preset kustom") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSaveCustomPreset(presetName, eqConfig)
+                        showSavePresetDialog = false
+                    },
+                    enabled = presetName.isNotBlank(),
+                    modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                ) {
+                    Text("Simpan")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSavePresetDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                ) {
+                    Text("Batal")
+                }
+            },
+        )
     }
 }
 
@@ -570,9 +631,11 @@ private fun snapDb(raw: Float, step: Float): Float {
     )
 }
 
-private fun presetLabel(config: EqConfig): String {
+private fun presetLabel(config: EqConfig, customPresets: List<EqPreset>): String {
     if (!config.enabled) return "BYPASS"
-    val presetName = EqPresets.BUILT_INS.firstOrNull { it.id == config.presetId }?.name ?: "Custom"
+    val presetName = (customPresets + EqPresets.BUILT_INS)
+        .firstOrNull { it.id == config.presetId }
+        ?.name ?: "Custom"
     return presetName.uppercase(Locale.US)
 }
 

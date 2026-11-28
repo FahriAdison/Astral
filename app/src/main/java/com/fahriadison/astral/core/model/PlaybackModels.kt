@@ -39,6 +39,9 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val isShuffled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val playbackSpeed: Float = 1.0f,
+    val preservePitch: Boolean = true,
+    val skipSilenceEnabled: Boolean = false,
     val sourceLabel: String = "LIBRARY",
     val activeAudioSpec: AudioSpec? = null,
     val waveformAmplitudes: FloatArray = FloatArray(0),
@@ -64,6 +67,9 @@ data class PlaybackState(
             durationMs == other.durationMs &&
             isShuffled == other.isShuffled &&
             repeatMode == other.repeatMode &&
+            playbackSpeed == other.playbackSpeed &&
+            preservePitch == other.preservePitch &&
+            skipSilenceEnabled == other.skipSilenceEnabled &&
             sourceLabel == other.sourceLabel &&
             activeAudioSpec == other.activeAudioSpec &&
             waveformAmplitudes.contentEquals(other.waveformAmplitudes) &&
@@ -82,6 +88,9 @@ data class PlaybackState(
         result = 31 * result + durationMs.hashCode()
         result = 31 * result + isShuffled.hashCode()
         result = 31 * result + repeatMode.hashCode()
+        result = 31 * result + playbackSpeed.hashCode()
+        result = 31 * result + preservePitch.hashCode()
+        result = 31 * result + skipSilenceEnabled.hashCode()
         result = 31 * result + sourceLabel.hashCode()
         result = 31 * result + (activeAudioSpec?.hashCode() ?: 0)
         result = 31 * result + waveformAmplitudes.contentHashCode()

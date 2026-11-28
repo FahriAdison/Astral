@@ -128,6 +128,7 @@ fun SettingsScreen(
     val usbDacStatus by viewModel.usbDacStatus.collectAsStateWithLifecycle()
     val audioPipelineStatus by viewModel.audioPipelineStatus.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val dataTransferNotice by viewModel.dataTransferNotice.collectAsStateWithLifecycle()
     val prefs = uiState.preferences
 
     val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
@@ -155,6 +156,22 @@ fun SettingsScreen(
     ) { pickedUri ->
         if (pickedUri != null) {
             viewModel.setCustomAppWallpaperUri(pickedUri)
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { targetUri ->
+        if (targetUri != null) {
+            viewModel.exportBackupJson(context, targetUri)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { sourceUri ->
+        if (sourceUri != null) {
+            viewModel.restoreBackupJson(context, sourceUri)
         }
     }
 
@@ -428,6 +445,17 @@ fun SettingsScreen(
                         ),
                     )
                 }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Lewati Hening (Skip Silence)",
+                    description = "Percepat segmen senyap di bawah -45 dBFS via playbackParameters, otomatis nonaktif pada Bit-Perfect.",
+                    checked = prefs.skipSilenceEnabled,
+                    onCheckedChange = viewModel::setSkipSilenceEnabled,
+                )
             }
         }
 
@@ -737,6 +765,60 @@ fun SettingsScreen(
                         "Integrasi daring ini hanya untuk streaming langsung tanpa fitur unduh atau rip media, dan tidak membuat klaim pemblokiran iklan.",
                     style = AstralTypography.SubtitleMeta,
                 )
+            }
+        }
+
+        item(key = "backup_restore") {
+            SectionTitle(title = "Cadangan & Ekspor Data")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                Text(
+                    text = "Backup & Restore (JSON)",
+                    style = AstralTypography.TrackTitleList,
+                )
+                Text(
+                    text = "Simpan dan pulihkan playlist, favorit, preferensi, serta preset equalizer kustom.",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                ) {
+                    AstralPrimaryButton(
+                        text = "Ekspor JSON",
+                        onClick = {
+                            exportBackupLauncher.launch("astral-backup-${java.time.LocalDate.now()}.json")
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AstralSecondaryButton(
+                        text = "Pulihkan",
+                        onClick = {
+                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                dataTransferNotice?.let { notice ->
+                    Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = notice,
+                            style = AstralTypography.SubtitleMeta.copy(color = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.weight(1f),
+                        )
+                        AstralIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Tutup notifikasi backup",
+                            onClick = viewModel::clearDataTransferNotice,
+                        )
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(AstralSpacing.Lg))
         }
