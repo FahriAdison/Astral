@@ -74,7 +74,7 @@ object PlaylistM3u8Serializer {
         val relFile = decoded.substring(idx + marker.length).substringBefore('?').substringBefore('#')
         val parent = relFile.substringBeforeLast('/', missingDelimiterValue = "")
         val segments = sanitizePosixSegments(parent)
-        return segments.takeIf { it.isNotEmpty() }?.joinToString("/")
+        return segments?.takeIf { it.isNotEmpty() }?.joinToString("/")
     }
 
     internal fun computeSafeRelativePath(
