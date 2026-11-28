@@ -647,7 +647,7 @@ class PlaybackManager(
             if (state.currentTrack?.id != trackId) return@update state
             val cur = state.activeAudioSpec ?: currentTrack.audioSpec ?: AudioSpec(
                 codec = AudioFileFilter.inferCodecLabel(
-                    fileNameOrPath = currentTrack.fileName,
+                    fileNameOrPath = currentTrack.uri,
                     mimeType = currentTrack.mimeType,
                 ),
             )
@@ -845,10 +845,11 @@ class PlaybackManager(
                 onlineSourceRepository.youtubeCachedTracks,
                 onlineSourceRepository.favoriteOnlineTracks,
             ) { localTracks, ytTracks, favOnline ->
-                val all = ArrayList<Track>(localTracks.size + ytTracks.size + favOnline.size)
-                all.addAll(localTracks)
-                all.addAll(ytTracks)
-                all.addAll(favOnline)
+                val all: List<Track> = ArrayList<Track>(localTracks.size + ytTracks.size + favOnline.size).apply {
+                    addAll(localTracks)
+                    addAll(ytTracks)
+                    addAll(favOnline)
+                }
                 all
             }.catch { e ->
                 if (e is CancellationException) throw e
