@@ -250,7 +250,7 @@ class InnerTubeClient {
                 }
 
                 val returnedVideoId = (playerJson["videoDetails"] as? JsonObject)?.str("videoId")
-                if (returnedVideoId.isNotBlank() && returnedVideoId != videoId) {
+                if (returnedVideoId != null && returnedVideoId.isNotBlank() && returnedVideoId != videoId) {
                     lastFailureReason = "Client ${profile.clientName} tidak mengembalikan video yang diminta"
                     continue
                 }

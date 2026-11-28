@@ -777,12 +777,12 @@ private fun AppUpdaterSectionBlock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(AstralShapeTokens.SmallCorner))
+                    .clip(RoundedCornerShape(AstralShapeTokens.SurfaceCorner))
                     .background(AstralColors.Surface2)
                     .border(
                         width = AstralShapeTokens.HairlineStroke,
                         color = AstralColors.BorderSubtle,
-                        shape = RoundedCornerShape(AstralShapeTokens.SmallCorner),
+                        shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner),
                     )
                     .padding(horizontal = AstralSpacing.Md, vertical = AstralSpacing.Sm),
                 verticalAlignment = Alignment.CenterVertically,
@@ -812,12 +812,12 @@ private fun AppUpdaterSectionBlock(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(AstralShapeTokens.SmallCorner))
+                    .clip(RoundedCornerShape(AstralShapeTokens.SurfaceCorner))
                     .background(AstralColors.Surface2)
                     .border(
                         width = AstralShapeTokens.HairlineStroke,
                         color = AstralColors.BorderSubtle,
-                        shape = RoundedCornerShape(AstralShapeTokens.SmallCorner),
+                        shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner),
                     )
                     .padding(AstralSpacing.Md),
                 verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
@@ -855,12 +855,12 @@ private fun AppUpdaterSectionBlock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 200.dp)
-                        .clip(RoundedCornerShape(AstralShapeTokens.SmallCorner))
+                        .clip(RoundedCornerShape(AstralShapeTokens.SurfaceCorner))
                         .background(AstralColors.Surface1)
                         .border(
                             width = AstralShapeTokens.HairlineStroke,
                             color = AstralColors.BorderSubtle,
-                            shape = RoundedCornerShape(AstralShapeTokens.SmallCorner),
+                            shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner),
                         )
                         .padding(AstralSpacing.Sm)
                         .verticalScroll(rememberScrollState()),
