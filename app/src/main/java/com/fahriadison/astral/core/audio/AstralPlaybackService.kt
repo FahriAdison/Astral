@@ -37,7 +37,7 @@ import com.fahriadison.astral.core.di.AppContainer
 import com.fahriadison.astral.core.model.AudioOutputRouteType
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqualizerRuntimeStatus
-import com.fahriadison.astral.core.source.YtResolvedStream
+import com.fahriadison.astral.core.model.YtResolvedStream
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CancellationException
