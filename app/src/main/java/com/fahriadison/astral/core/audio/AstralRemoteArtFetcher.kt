@@ -3,8 +3,11 @@ package com.fahriadison.astral.core.audio
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri as AndroidUri
+import android.os.Build
 import android.util.LruCache
+import android.util.Size
 import androidx.annotation.OptIn
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
@@ -64,13 +67,9 @@ class AstralRemoteArtFetcher(
             options: Options,
             imageLoader: ImageLoader,
         ): Fetcher? {
-            val scheme = data.scheme.orEmpty()
-            val isAstralArt = scheme.equals("astral", ignoreCase = true) &&
-                data.authority.equals("art", ignoreCase = true)
-            val isHttp = scheme.equals("https", ignoreCase = true) ||
-                scheme.equals("http", ignoreCase = true)
-            if (!isAstralArt && !isHttp) return null
-            val parsed = runCatching { AndroidUri.parse(data.toString()) }.getOrNull() ?: return null
+            val raw = data.toString()
+            if (resolveCandidateUrls(raw).isEmpty()) return null
+            val parsed = runCatching { AndroidUri.parse(raw) }.getOrNull() ?: return null
             return AstralRemoteArtFetcher(parsed, options)
         }
     }
@@ -78,16 +77,34 @@ class AstralRemoteArtFetcher(
     companion object {
         private const val MAX_ART_BYTES = 8 * 1024 * 1024
 
-        fun resolveCandidates(uri: AndroidUri): List<String> {
-            val scheme = uri.scheme.orEmpty()
-            if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
-                val primaryUrl = uri.toString()
-                return buildList {
-                    add(primaryUrl)
-                    youtubeThumbnailFallback(primaryUrl)?.let { add(it) }
+        fun resolveCandidates(uri: AndroidUri): List<String> =
+            resolveCandidateUrls(uri.toString())
+
+        internal fun resolveCandidateUrls(rawUri: String): List<String> {
+            val raw = rawUri.trim()
+            if (raw.isEmpty()) return emptyList()
+            val normalizedUrl = when {
+                raw.startsWith("astral://ytmusic/", ignoreCase = true) -> {
+                    val videoId = raw.substringBefore('?')
+                        .substringBefore('#')
+                        .trimEnd('/')
+                        .substringAfterLast('/')
+                        .takeIf { it.isNotBlank() }
+                        ?: return emptyList()
+                    return listOf(
+                        "https://i.ytimg.com/vi/$videoId/sddefault.jpg",
+                        "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    )
                 }
+                raw.startsWith("//") -> "https:$raw"
+                raw.startsWith("http://", ignoreCase = true) -> "https://${raw.substring(7)}"
+                raw.startsWith("https://", ignoreCase = true) -> raw
+                else -> return emptyList()
             }
-            return emptyList()
+            return buildList {
+                add(normalizedUrl)
+                youtubeThumbnailFallback(normalizedUrl)?.let(::add)
+            }
         }
 
         fun fetchRemoteArtBytes(
@@ -108,36 +125,89 @@ class AstralRemoteArtFetcher(
 
         fun decodeSampledBitmap(
             context: Context,
-            artworkUri: String,
+            artworkUri: String?,
             targetPx: Int,
             maxRemoteBytes: Int = MAX_ART_BYTES,
+            fallbackMediaUri: String? = null,
         ): Bitmap? {
-            val uri = runCatching { AndroidUri.parse(artworkUri) }.getOrNull() ?: return null
+            if (!artworkUri.isNullOrBlank()) {
+                decodeUriBitmap(context, artworkUri, targetPx, maxRemoteBytes)?.let { return it }
+            }
+            if (!fallbackMediaUri.isNullOrBlank() && fallbackMediaUri != artworkUri) {
+                decodeUriBitmap(context, fallbackMediaUri, targetPx, maxRemoteBytes)?.let { return it }
+            }
+            return null
+        }
+
+        private fun decodeUriBitmap(
+            context: Context,
+            uriText: String,
+            targetPx: Int,
+            maxRemoteBytes: Int,
+        ): Bitmap? {
+            val uri = runCatching { AndroidUri.parse(uriText) }.getOrNull() ?: return null
             val scheme = uri.scheme.orEmpty()
             val isRemote = scheme.equals("http", ignoreCase = true) ||
                 scheme.equals("https", ignoreCase = true) ||
-                (scheme.equals("astral", ignoreCase = true) && uri.authority.equals("art", ignoreCase = true))
+                uriText.trimStart().startsWith("//") ||
+                (scheme.equals("astral", ignoreCase = true) && uri.host.equals("ytmusic", ignoreCase = true))
 
             if (isRemote) {
                 val bytes = fetchRemoteArtBytes(uri, maxRemoteBytes) ?: return null
                 return decodeSampledBytes(bytes, targetPx)
             }
 
-            return runCatching {
+            if (scheme.equals("file", ignoreCase = true) || scheme.isEmpty()) {
+                val path = uri.path?.takeIf { it.isNotBlank() }
+                if (path != null) {
+                    val fileBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, fileBounds)
+                    if (fileBounds.outWidth > 0 && fileBounds.outHeight > 0) {
+                        val fileOpts = BitmapFactory.Options().apply {
+                            inSampleSize = computeSampleSize(fileBounds.outWidth, fileBounds.outHeight, targetPx)
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        BitmapFactory.decodeFile(path, fileOpts)?.let { return it }
+                    }
+                }
+            }
+
+            runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, bounds)
                 }
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }?.let { return it }
+                }
+            }
 
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, targetPx)
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && scheme.equals("content", ignoreCase = true)) {
+                val thumb = runCatching {
+                    context.contentResolver.loadThumbnail(uri, Size(targetPx * 2, targetPx * 2), null)
+                }.getOrNull()
+                if (thumb != null) return thumb
+            }
+
+            if (scheme.equals("content", ignoreCase = true) || scheme.equals("file", ignoreCase = true)) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    retriever.embeddedPicture?.let { embedded ->
+                        return decodeSampledBytes(embedded, targetPx)
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { retriever.release() }
                 }
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, opts)
-                }
-            }.getOrNull()
+            }
+            return null
         }
 
         fun decodeSampledBytes(bytes: ByteArray, targetPx: Int): Bitmap? {
@@ -203,7 +273,7 @@ class AstralRemoteArtFetcher(
                 }
                 val bytes = out.toByteArray()
                 if (bytes.isEmpty()) throw IOException("Artwork kosong")
-                // Guard against Subsonic returning HTTP 200 JSON {"subsonic-response":... code 70}.
+                // Reject JSON error payloads returned with HTTP 200.
                 val firstNonSpace = bytes.firstOrNull { it != ' '.code.toByte() && it != '\n'.code.toByte() }
                 if (firstNonSpace == '{'.code.toByte() || rawMime?.contains("json", ignoreCase = true) == true) {
                     throw IOException("Respons cover art berupa JSON error")
@@ -251,7 +321,7 @@ class AstralMediaSessionBitmapLoader(
                 val scheme = uri.scheme.orEmpty()
                 val isRemote = scheme.equals("http", ignoreCase = true) ||
                     scheme.equals("https", ignoreCase = true) ||
-                    (scheme.equals("astral", ignoreCase = true) && uri.authority.equals("art", ignoreCase = true))
+                    (scheme.equals("astral", ignoreCase = true) && uri.authority.equals("ytmusic", ignoreCase = true))
 
                 val bitmap = if (isRemote) {
                     val bytes = byteCache.get(uriText)

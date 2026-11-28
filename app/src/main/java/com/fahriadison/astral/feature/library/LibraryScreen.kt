@@ -51,13 +51,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -499,11 +502,36 @@ private fun TracksTabContent(
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val searchBg = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1
     val unfocusedBorder = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle
+    val latestVmQuery by rememberUpdatedState(searchQuery)
+    var filterFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(
+            TextFieldValue(
+                text = searchQuery,
+                selection = TextRange(searchQuery.length),
+            ),
+        )
+    }
+    val clearFilter = {
+        filterFieldValue = TextFieldValue("")
+        onSearchQueryChange("")
+    }
+
+    LaunchedEffect(filterFieldValue.text) {
+        val targetText = filterFieldValue.text
+        if (targetText.isEmpty()) {
+            if (latestVmQuery.isNotEmpty()) {
+                onSearchQueryChange("")
+            }
+        } else if (targetText != latestVmQuery) {
+            delay(120L)
+            onSearchQueryChange(targetText)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
+            value = filterFieldValue,
+            onValueChange = { next -> filterFieldValue = next },
             placeholder = {
                 Text(
                     text = "Filter daftar lagu",
@@ -517,13 +545,13 @@ private fun TracksTabContent(
                     tint = AstralColors.TextSecondary,
                 )
             },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
+            trailingIcon = if (filterFieldValue.text.isNotEmpty()) {
                 {
                     AstralIconButton(
                         icon = Icons.Rounded.Close,
                         contentDescription = "Bersihkan filter",
                         tint = AstralColors.TextSecondary,
-                        onClick = { onSearchQueryChange("") },
+                        onClick = clearFilter,
                     )
                 }
             } else {
@@ -572,7 +600,7 @@ private fun TracksTabContent(
                     title = "Tidak ada hasil",
                     reason = "Tidak ditemukan lagu yang cocok dengan \"$searchQuery\".",
                     actionLabel = "Reset Filter",
-                    onAction = { onSearchQueryChange("") },
+                    onAction = clearFilter,
                     icon = Icons.Rounded.Search,
                 )
             } else {

@@ -99,3 +99,12 @@ enum class AstralVisualStyle(val label: String) {
     LIQUID_GLASS("Liquid Glass"),
     SOLID("Obsidian Solid"),
 }
+
+enum class AstralFontScale(
+    val label: String,
+    val scale: Float,
+) {
+    SMALL("Kecil", 0.85f),
+    MEDIUM("Sedang", 1.0f),
+    LARGE("Besar", 1.15f),
+}

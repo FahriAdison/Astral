@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,6 +83,7 @@ import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
+import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.AudioOutputRouteType
 import com.fahriadison.astral.core.model.AudioPipelineStatus
@@ -136,6 +138,22 @@ fun SettingsScreen(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) {
         viewModel.onInstallPermissionReturned()
+    }
+
+    val playerBackdropPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            viewModel.setCustomPlayerBackdropUri(pickedUri)
+        }
+    }
+
+    val appWallpaperPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            viewModel.setCustomAppWallpaperUri(pickedUri)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -204,6 +222,31 @@ fun SettingsScreen(
                     thickness = AstralShapeTokens.HairlineStroke,
                     color = AstralColors.BorderSubtle,
                 )
+                Text(
+                    text = "Ukuran Teks",
+                    style = AstralTypography.TrackTitleList,
+                )
+                Text(
+                    text = "Skala ukuran huruf di seluruh aplikasi (${prefs.fontScale.scale}x).",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                ) {
+                    AstralFontScale.entries.forEach { fontScaleOption ->
+                        AstralFilterChip(
+                            label = fontScaleOption.label,
+                            selected = prefs.fontScale == fontScaleOption,
+                            onClick = { viewModel.setFontScale(fontScaleOption) },
+                        )
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
                 SettingToggleRow(
                     title = "Pure OLED Black",
                     description = "Gunakan latar #000000 murni sebagai pengganti #070709.",
@@ -231,6 +274,46 @@ fun SettingsScreen(
                     description = "Tampilkan sampul buram sebagai latar layar putar penuh, atau warna solid bila nonaktif.",
                     checked = prefs.fullScreenArtworkBackdrop,
                     onCheckedChange = viewModel::setFullScreenArtworkBackdrop,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                CustomImageSettingRow(
+                    title = "Backdrop Pemutar Kustom",
+                    description = if (prefs.customPlayerBackdropUri != null) {
+                        "Gambar kustom aktif pada layar putar. Reset untuk kembali ke sampul album."
+                    } else {
+                        "Pilih foto dari galeri sebagai latar belakang Now Playing."
+                    },
+                    hasCustomImage = prefs.customPlayerBackdropUri != null,
+                    onPickClick = {
+                        playerBackdropPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onResetClick = { viewModel.setCustomPlayerBackdropUri(null) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                CustomImageSettingRow(
+                    title = "Wallpaper Aplikasi",
+                    description = if (prefs.customAppWallpaperUri != null) {
+                        "Wallpaper kustom aktif pada latar Home dan Library."
+                    } else {
+                        "Pilih foto dari galeri sebagai latar layar utama aplikasi."
+                    },
+                    hasCustomImage = prefs.customAppWallpaperUri != null,
+                    onPickClick = {
+                        appWallpaperPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onResetClick = { viewModel.setCustomAppWallpaperUri(null) },
                 )
             }
         }
@@ -1166,6 +1249,51 @@ private fun SettingToggleRow(
                 uncheckedBorderColor = AstralColors.BorderSubtle,
             ),
         )
+    }
+}
+
+@Composable
+private fun CustomImageSettingRow(
+    title: String,
+    description: String,
+    hasCustomImage: Boolean,
+    onPickClick: () -> Unit,
+    onResetClick: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
+        Column {
+            Text(
+                text = title,
+                style = AstralTypography.TrackTitleList,
+            )
+            Text(
+                text = description,
+                style = AstralTypography.SubtitleMeta,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AstralSecondaryButton(
+                text = if (hasCustomImage) "Ganti Gambar" else "Pilih Gambar",
+                onClick = onPickClick,
+                modifier = Modifier.weight(1f),
+            )
+            if (hasCustomImage) {
+                TextButton(
+                    onClick = onResetClick,
+                    modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                ) {
+                    Text(
+                        text = "Reset",
+                        style = AstralTypography.SubtitleMeta.copy(color = AstralColors.Error),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 

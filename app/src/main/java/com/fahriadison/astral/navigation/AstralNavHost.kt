@@ -1,6 +1,7 @@
 package com.fahriadison.astral.navigation
 
 import android.util.Base64
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -43,12 +44,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fahriadison.astral.core.designsystem.ArtworkMeshBackdrop
 import com.fahriadison.astral.core.designsystem.AstralBottomNav
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralGlassSurface
 import com.fahriadison.astral.core.designsystem.AstralGlassTier
 import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralNavDestination
+import com.fahriadison.astral.core.designsystem.BackdropScrimProfile
 import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.model.AstralVisualStyle
@@ -215,10 +218,16 @@ fun AstralAppShell(
         else -> currentRoute
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    val customWallpaperUri = uiState.preferences.customAppWallpaperUri?.takeIf { it.isNotBlank() }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(containerColor),
+    ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            containerColor = containerColor,
+            containerColor = if (customWallpaperUri != null) Color.Transparent else containerColor,
             contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(
                 WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
             ),
@@ -309,6 +318,15 @@ fun AstralAppShell(
                     .fillMaxSize()
                     .then(if (isLiquid) Modifier.hazeSource(state = hazeState) else Modifier),
             ) {
+                if (customWallpaperUri != null) {
+                    ArtworkMeshBackdrop(
+                        artworkUri = customWallpaperUri,
+                        canvasColor = containerColor,
+                        fullScreenArtworkBackdrop = true,
+                        scrimProfile = BackdropScrimProfile.APP_WALLPAPER,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 NavHost(
                     navController = navController,
                     startDestination = AstralRoutes.HOME,
@@ -452,6 +470,7 @@ fun AstralAppShell(
                 sleepTimerState = sleepTimerState,
                 usePureBlack = uiState.preferences.usePureBlack,
                 fullScreenArtworkBackdrop = uiState.preferences.fullScreenArtworkBackdrop,
+                customPlayerBackdropUri = uiState.preferences.customPlayerBackdropUri,
                 onDismiss = { showNowPlaying = false },
                 onTogglePlayPause = { viewModel.togglePlayPause() },
                 onSkipNext = { viewModel.skipToNext() },

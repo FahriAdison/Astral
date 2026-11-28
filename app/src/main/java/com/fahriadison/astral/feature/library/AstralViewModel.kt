@@ -1,6 +1,7 @@
 package com.fahriadison.astral.feature.library
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -17,6 +18,7 @@ import com.fahriadison.astral.core.model.AlbumSortOrder
 import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
+import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.EditableAudioTags
@@ -256,9 +258,12 @@ class AstralViewModel(
     private val uiPreferencesFlow: Flow<UserPreferences> = libraryRepository.preferences
         .distinctUntilChanged { old, new ->
             old.visualStyle == new.visualStyle &&
+                old.fontScale == new.fontScale &&
                 old.usePureBlack == new.usePureBlack &&
                 old.dynamicArtworkAccent == new.dynamicArtworkAccent &&
                 old.fullScreenArtworkBackdrop == new.fullScreenArtworkBackdrop &&
+                old.customPlayerBackdropUri == new.customPlayerBackdropUri &&
+                old.customAppWallpaperUri == new.customAppWallpaperUri &&
                 old.hasRequestedAudioPermission == new.hasRequestedAudioPermission &&
                 old.minDurationSeconds == new.minDurationSeconds &&
                 old.includedFolders == new.includedFolders &&
@@ -1263,6 +1268,24 @@ class AstralViewModel(
     fun setFullScreenArtworkBackdrop(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setFullScreenArtworkBackdrop(enabled)
+        }
+    }
+
+    fun setFontScale(fontScale: AstralFontScale) {
+        viewModelScope.launch {
+            preferencesRepository.setFontScale(fontScale)
+        }
+    }
+
+    fun setCustomPlayerBackdropUri(uri: Uri?) {
+        viewModelScope.launch {
+            preferencesRepository.setCustomPlayerBackdropUri(uri)
+        }
+    }
+
+    fun setCustomAppWallpaperUri(uri: Uri?) {
+        viewModelScope.launch {
+            preferencesRepository.setCustomAppWallpaperUri(uri)
         }
     }
 

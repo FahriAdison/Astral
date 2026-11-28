@@ -186,6 +186,7 @@ fun QueueSheet(
                                     AstralColors.TextSecondary
                                 },
                             ),
+                            maxLines = 1,
                         )
                     }
                 }

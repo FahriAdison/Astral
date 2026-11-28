@@ -4,11 +4,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
+import com.fahriadison.astral.core.model.AstralFontScale
+import com.fahriadison.astral.core.model.AstralVisualStyle
 
 /**
  * Typography tokens pairing clean geometric sans with tabular-numeral monospace
@@ -71,8 +76,8 @@ private val MaterialTypography = Typography(
 fun AstralTheme(
     usePureBlack: Boolean = false,
     accentColor: Color = AstralColors.AccentDefault,
-    visualStyle: com.fahriadison.astral.core.model.AstralVisualStyle =
-        com.fahriadison.astral.core.model.AstralVisualStyle.LIQUID_GLASS,
+    visualStyle: AstralVisualStyle = AstralVisualStyle.LIQUID_GLASS,
+    fontScale: AstralFontScale = AstralFontScale.MEDIUM,
     content: @Composable () -> Unit,
 ) {
     val background = if (usePureBlack) AstralColors.PureBlack else AstralColors.Void
@@ -87,9 +92,15 @@ fun AstralTheme(
         onSurfaceVariant = AstralColors.TextSecondary,
         outlineVariant = AstralColors.BorderSubtle,
     )
+    val baseDensity = LocalDensity.current
+    val scaledDensity = Density(
+        density = baseDensity.density,
+        fontScale = baseDensity.fontScale * fontScale.scale,
+    )
 
-    androidx.compose.runtime.CompositionLocalProvider(
+    CompositionLocalProvider(
         LocalAstralVisualStyle provides visualStyle,
+        LocalDensity provides scaledDensity,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

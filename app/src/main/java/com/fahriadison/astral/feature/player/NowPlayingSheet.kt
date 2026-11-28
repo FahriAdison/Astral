@@ -115,6 +115,7 @@ import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
+import com.fahriadison.astral.core.designsystem.BackdropScrimProfile
 import com.fahriadison.astral.core.designsystem.HairlineWaveform
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
@@ -147,6 +148,7 @@ fun NowPlayingSheet(
     sleepTimerState: SleepTimerState,
     usePureBlack: Boolean,
     fullScreenArtworkBackdrop: Boolean = true,
+    customPlayerBackdropUri: String? = null,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -317,12 +319,27 @@ fun NowPlayingSheet(
             shape = RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (fullScreenArtworkBackdrop && !usePureBlack && !track.artworkUri.isNullOrBlank()) {
+                val customBackdrop = customPlayerBackdropUri?.takeIf { it.isNotBlank() }
+                val backdropPrimary = customBackdrop ?: track.artworkUri
+                val backdropFallback = if (customBackdrop != null) {
+                    // Only local media URIs; remote audio URLs would be fetched as fake artwork.
+                    (track.artworkUri ?: track.uri).takeIf {
+                        it.startsWith("content://") || it.startsWith("file://")
+                    }
+                } else {
+                    // Only local media URIs; streaming audio URLs would be downloaded as fake artwork.
+                    track.uri.takeIf { it.startsWith("content://") || it.startsWith("file://") }
+                }
+                if (fullScreenArtworkBackdrop && !usePureBlack &&
+                    (!backdropPrimary.isNullOrBlank() || !backdropFallback.isNullOrBlank())
+                ) {
                     ArtworkMeshBackdrop(
-                        artworkUri = track.artworkUri,
+                        artworkUri = backdropPrimary,
+                        fallbackMediaUri = backdropFallback,
                         canvasColor = canvasColor,
                         fullScreenArtworkBackdrop = true,
                         strongScrim = showFullLyrics,
+                        scrimProfile = BackdropScrimProfile.PLAYER,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -387,7 +404,9 @@ fun NowPlayingSheet(
                                     ) {
                                         Text(
                                             text = "PLAYING FROM ${playbackState.sourceLabel}",
-                                            style = AstralTypography.TechBadgeMono,
+                                            style = AstralTypography.TechBadgeMono.copy(
+                                                color = AstralColors.TextPrimary.copy(alpha = 0.84f),
+                                            ),
                                             textAlign = TextAlign.Center,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -538,7 +557,7 @@ fun NowPlayingSheet(
                                         Text(
                                             text = "${displayed.artist} · ${displayed.album}",
                                             style = AstralTypography.SubtitleMeta.copy(
-                                                color = AstralColors.TextPrimary.copy(alpha = 0.72f),
+                                                color = AstralColors.TextPrimary.copy(alpha = 0.82f),
                                             ),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -651,11 +670,15 @@ fun NowPlayingSheet(
                             ) {
                                 Text(
                                     text = formatMillis(displayPositionMs),
-                                    style = AstralTypography.TechBadgeMono,
+                                    style = AstralTypography.TechBadgeMono.copy(
+                                        color = AstralColors.TextPrimary.copy(alpha = 0.80f),
+                                    ),
                                 )
                                 Text(
                                     text = formatMillis(playbackState.durationMs),
-                                    style = AstralTypography.TechBadgeMono,
+                                    style = AstralTypography.TechBadgeMono.copy(
+                                        color = AstralColors.TextPrimary.copy(alpha = 0.80f),
+                                    ),
                                 )
                             }
 

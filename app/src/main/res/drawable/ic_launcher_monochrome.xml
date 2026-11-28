@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Photon ring around transparent central event horizon -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,36.6 a17.4,17.4 0 1,0 0,34.8 a17.4,17.4 0 1,0 0,-34.8 z M54,40.0 a14.0,14.0 0 1,0 0,28.0 a14.0,14.0 0 1,0 0,-28.0 z" />
+
+    <!-- Tilted relativistic accretion silhouette with negative-space back wing separation -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-22">
+
+        <!-- Outer left and right upper accretion wings emerging behind the horizon ring -->
+        <path
+            android:pathData="M24.5,54 A29.5,7.8 0 0,1 36.2,47.8"
+            android:strokeColor="#CCFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.4" />
+        <path
+            android:pathData="M71.8,47.8 A29.5,7.8 0 0,1 83.5,54"
+            android:strokeColor="#CCFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="2.4" />
+
+        <!-- Sweeping front accretion ribbon -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M23.5,54 A30.5,9.8 0 0,0 84.5,54 A30.5,5.0 0 0,1 23.5,54 Z" />
+    </group>
+</vector>

@@ -34,14 +34,18 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,6 +74,7 @@ import com.fahriadison.astral.feature.library.TrackDetailSheet
 import com.fahriadison.astral.feature.library.TrackRow
 import com.fahriadison.astral.feature.library.YtShelfMediaCard
 import com.fahriadison.astral.feature.library.handleYtShelfItemClick
+import kotlinx.coroutines.delay
 
 @Composable
 fun SearchScreen(
@@ -137,10 +142,35 @@ fun SearchScreen(
         val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
         val searchBg = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1
         val unfocusedBorder = if (isLiquid) AstralGlassTokens.SpecularMid else AstralColors.BorderSubtle
+        val latestVmQuery by rememberUpdatedState(uiState.instantSearchQuery)
+        var searchFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+            mutableStateOf(
+                TextFieldValue(
+                    text = uiState.instantSearchQuery,
+                    selection = TextRange(uiState.instantSearchQuery.length),
+                ),
+            )
+        }
+        val clearSearch = {
+            searchFieldValue = TextFieldValue("")
+            viewModel.updateInstantSearchQuery("")
+        }
+
+        LaunchedEffect(searchFieldValue.text) {
+            val targetText = searchFieldValue.text
+            if (targetText.isEmpty()) {
+                if (latestVmQuery.isNotEmpty()) {
+                    viewModel.updateInstantSearchQuery("")
+                }
+            } else if (targetText != latestVmQuery) {
+                delay(120L)
+                viewModel.updateInstantSearchQuery(targetText)
+            }
+        }
 
         OutlinedTextField(
-            value = uiState.instantSearchQuery,
-            onValueChange = { viewModel.updateInstantSearchQuery(it) },
+            value = searchFieldValue,
+            onValueChange = { next -> searchFieldValue = next },
             placeholder = {
                 Text(
                     text = if (ytEnabled) {
@@ -160,13 +190,13 @@ fun SearchScreen(
                     tint = AstralColors.TextSecondary,
                 )
             },
-            trailingIcon = if (uiState.instantSearchQuery.isNotEmpty()) {
+            trailingIcon = if (searchFieldValue.text.isNotEmpty()) {
                 {
                     AstralIconButton(
                         icon = Icons.Rounded.Close,
                         contentDescription = "Bersihkan pencarian",
                         tint = AstralColors.TextSecondary,
-                        onClick = { viewModel.updateInstantSearchQuery("") },
+                        onClick = clearSearch,
                     )
                 }
             } else {
@@ -284,7 +314,7 @@ fun SearchScreen(
                     title = "Tidak ada kecocokan",
                     reason = "Tidak ditemukan hasil yang cocok dengan \"$query\".",
                     actionLabel = "Reset Pencarian",
-                    onAction = { viewModel.updateInstantSearchQuery("") },
+                    onAction = clearSearch,
                     icon = Icons.Rounded.Search,
                 )
             }

@@ -1,6 +1,7 @@
 package com.fahriadison.astral.core.datastore
 
 import androidx.compose.runtime.Immutable
+import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.QueueTier
@@ -11,9 +12,12 @@ import com.fahriadison.astral.core.model.StreamAudioQuality
 @Immutable
 data class UserPreferences(
     val visualStyle: AstralVisualStyle = AstralVisualStyle.LIQUID_GLASS,
+    val fontScale: AstralFontScale = AstralFontScale.MEDIUM,
     val usePureBlack: Boolean = false,
     val dynamicArtworkAccent: Boolean = true,
     val fullScreenArtworkBackdrop: Boolean = true,
+    val customPlayerBackdropUri: String? = null,
+    val customAppWallpaperUri: String? = null,
     val hasRequestedAudioPermission: Boolean = false,
     val minDurationSeconds: Int = 15,
     val includedFolders: Set<String> = emptySet(),

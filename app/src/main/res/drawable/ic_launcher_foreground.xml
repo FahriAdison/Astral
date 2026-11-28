@@ -1,16 +1,167 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Temporary M0 geometric placeholder icon pending final user icon direction -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Outer gravitational lensing glow halo inside adaptive safe zone -->
+    <path android:pathData="M54,28 a26,26 0 1,0 0,52 a26,26 0 1,0 0,-52 z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="26"
+                android:type="radial">
+                <item
+                    android:color="#FF000000"
+                    android:offset="0.54" />
+                <item
+                    android:color="#B838BDF8"
+                    android:offset="0.64" />
+                <item
+                    android:color="#806366F1"
+                    android:offset="0.77" />
+                <item
+                    android:color="#389333EA"
+                    android:offset="0.89" />
+                <item
+                    android:color="#009333EA"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Back half of tilted relativistic accretion disk (occluded behind event horizon) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-22">
+        <path android:pathData="M23.5,54 A30.5,9.0 0 0,1 84.5,54 A30.5,5.0 0 0,0 23.5,54 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="84.5"
+                    android:endY="50"
+                    android:startX="23.5"
+                    android:startY="54"
+                    android:type="linear">
+                    <item
+                        android:color="#AA38BDF8"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#CC6366F1"
+                        android:offset="0.48" />
+                    <item
+                        android:color="#E0A855F7"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Faint upper secondary relativistic plasma rim -->
+        <path android:pathData="M26.5,54 A27.5,11.6 0 0,1 81.5,54 A27.5,10.2 0 0,0 26.5,54 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="81.5"
+                    android:endY="48"
+                    android:startX="26.5"
+                    android:startY="52"
+                    android:type="linear">
+                    <item
+                        android:color="#557DD3FC"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#40818CF8"
+                        android:offset="0.5" />
+                    <item
+                        android:color="#66C084FC"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- Thin bright photon ring framing the event horizon -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M54,30 A24,24 0 1,0 54,78 A24,24 0 1,0 54,30 Z"
-        android:strokeWidth="3.5"
-        android:strokeColor="#F2F4F8" />
+        android:pathData="M54,37.8 a16.2,16.2 0 1,0 0,32.4 a16.2,16.2 0 1,0 0,-32.4 z"
+        android:strokeWidth="1.6">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="70"
+                android:endY="66"
+                android:startX="38"
+                android:startY="42"
+                android:type="linear">
+                <item
+                    android:color="#FF7DD3FC"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF6366F1"
+                    android:offset="0.52" />
+                <item
+                    android:color="#FFA855F7"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Pure black central event horizon sphere -->
     <path
-        android:fillColor="#F2F4F8"
-        android:pathData="M54,48 A6,6 0 1,0 54,60 A6,6 0 1,0 54,48 Z" />
+        android:fillColor="#FF020205"
+        android:pathData="M54,38.5 a15.5,15.5 0 1,0 0,31 a15.5,15.5 0 1,0 0,-31 z" />
+
+    <!-- Front sweep of tilted accretion disk passing across the event horizon -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-22">
+        <path android:pathData="M23.5,54 A30.5,9.8 0 0,0 84.5,54 A30.5,5.4 0 0,1 23.5,54 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="84.5"
+                    android:endY="58"
+                    android:startX="23.5"
+                    android:startY="54"
+                    android:type="linear">
+                    <item
+                        android:color="#FF38BDF8"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#FF6366F1"
+                        android:offset="0.46" />
+                    <item
+                        android:color="#FF9333EA"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Inner Doppler-bright cyan-violet core filament -->
+        <path android:pathData="M25.5,54 A28.5,8.2 0 0,0 82.5,54 A28.5,6.8 0 0,1 25.5,54 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="82.5"
+                    android:endY="57"
+                    android:startX="25.5"
+                    android:startY="55"
+                    android:type="linear">
+                    <item
+                        android:color="#FFE0F2FE"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#EE93C5FD"
+                        android:offset="0.45" />
+                    <item
+                        android:color="#FFD8B4FE"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Specular plasma node on approaching left rim -->
+        <path
+            android:fillColor="#FFF0F9FF"
+            android:pathData="M31.5,57.4 a1.1,1.1 0 1,0 2.2,0 a1.1,1.1 0 1,0 -2.2,0 z" />
+    </group>
 </vector>

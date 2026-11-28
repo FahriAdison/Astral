@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
                 usePureBlack = uiState.preferences.usePureBlack,
                 accentColor = accentColor,
                 visualStyle = uiState.preferences.visualStyle,
+                fontScale = uiState.preferences.fontScale,
             ) {
                 AstralAppShell(
                     uiState = uiState,

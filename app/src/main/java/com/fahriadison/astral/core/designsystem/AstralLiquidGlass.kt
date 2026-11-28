@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,34 +60,75 @@ fun rememberLiquidGlassCapabilities(): AstralLiquidGlassCapabilities {
     }
 }
 
-fun astralSpecularRimBrush(emphasized: Boolean = false): Brush = Brush.verticalGradient(
-    colors = if (emphasized) {
-        listOf(
-            Color(0x42FFFFFF),
-            Color(0x18FFFFFF),
-            AstralGlassTokens.SpecularBottom,
-        )
+fun astralSpecularRimBrush(
+    emphasized: Boolean = false,
+    accentTint: Color = Color.Transparent,
+): Brush {
+    val hasAccent = accentTint != Color.Transparent && accentTint != Color.Unspecified
+    val topBase = if (emphasized) Color(0x66FFFFFF) else AstralGlassTokens.SpecularTop
+    val bottomBase = if (emphasized) Color(0x2EFFFFFF) else AstralGlassTokens.SpecularBottom
+    val edgeHighlight = if (hasAccent) {
+        lerp(topBase, accentTint, if (emphasized) 0.32f else 0.20f)
     } else {
-        listOf(
-            AstralGlassTokens.SpecularTop,
+        topBase
+    }
+    val bottomBounce = if (hasAccent) {
+        lerp(bottomBase, accentTint, if (emphasized) 0.24f else 0.14f)
+    } else {
+        bottomBase
+    }
+    return Brush.linearGradient(
+        colors = listOf(
+            edgeHighlight,
             AstralGlassTokens.SpecularMid,
-            AstralGlassTokens.SpecularBottom,
-        )
-    },
-)
+            bottomBounce,
+        ),
+    )
+}
 
-fun astralTopSheenBrush(): Brush = Brush.verticalGradient(
-    colors = listOf(
-        AstralGlassTokens.TopSheenStart,
-        AstralGlassTokens.TopSheenMid,
-        Color.Transparent,
-    ),
-)
+fun astralTopSheenBrush(accentTint: Color = Color.Transparent): Brush {
+    val hasAccent = accentTint != Color.Transparent && accentTint != Color.Unspecified
+    val start = if (hasAccent) {
+        lerp(AstralGlassTokens.TopSheenStart, accentTint, 0.18f)
+    } else {
+        AstralGlassTokens.TopSheenStart
+    }
+    return Brush.verticalGradient(
+        0.0f to start,
+        0.28f to AstralGlassTokens.TopSheenMid,
+        0.65f to Color.Transparent,
+    )
+}
+
+fun astralFrostedJellyBrush(
+    tier: AstralGlassTier,
+    accentTint: Color = Color.Transparent,
+): Brush {
+    val hasAccent = accentTint != Color.Transparent && accentTint != Color.Unspecified
+    fun tint(base: Color, ratio: Float): Color = if (hasAccent) lerp(base, accentTint, ratio) else base
+    return when (tier) {
+        AstralGlassTier.DockBar -> Brush.verticalGradient(
+            0.0f to tint(AstralGlassTokens.DockJellyTop, 0.11f),
+            0.42f to tint(AstralGlassTokens.DockJellyMid, 0.08f),
+            1.0f to tint(AstralGlassTokens.DockJellyBottom, 0.05f),
+        )
+        AstralGlassTier.SheetHeader -> Brush.verticalGradient(
+            0.0f to tint(AstralGlassTokens.CapsuleTint, 0.12f),
+            0.55f to tint(AstralGlassTokens.PanelSurface, 0.08f),
+            1.0f to tint(AstralGlassTokens.DockFallbackTint, 0.06f),
+        )
+        AstralGlassTier.ElevatedSurface -> Brush.verticalGradient(
+            0.0f to tint(AstralGlassTokens.PanelElevated, 0.10f),
+            0.50f to tint(AstralGlassTokens.PanelSurface, 0.07f),
+            1.0f to tint(AstralGlassTokens.DockFallbackTint, 0.05f),
+        )
+    }
+}
 
 /**
  * Lightweight Liquid Glass container tuned for 4 GB RAM devices: hardware backdrop blur runs only
  * when a single shared [hazeState] is supplied on API 31+ non-low-RAM hardware, and degrades
- * cleanly to a translucent specular surface everywhere else.
+ * cleanly to a multi-stop frosted jelly scrim gradient below API 31 or on nested surfaces.
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -103,47 +146,49 @@ fun AstralGlassSurface(
     val visualStyle = LocalAstralVisualStyle.current
     val capabilities = rememberLiquidGlassCapabilities()
     val isLiquid = visualStyle == AstralVisualStyle.LIQUID_GLASS
-
-    val translucentFill = when (tier) {
-        AstralGlassTier.DockBar -> AstralGlassTokens.DockFallbackTint
-        AstralGlassTier.SheetHeader -> AstralGlassTokens.CapsuleTint
-        AstralGlassTier.ElevatedSurface -> AstralGlassTokens.PanelSurface
-    }
+    val accentTint = MaterialTheme.colorScheme.primary
 
     val surfaceModifier = Modifier
         .clip(shape)
         .let { base ->
             when {
-                isLiquid && hazeState != null -> {
+                isLiquid && hazeState != null && capabilities.blurSupported -> {
+                    val chromaWash = HazeTint(
+                        color = accentTint.copy(alpha = 0.09f),
+                        blendMode = BlendMode.SrcOver,
+                    )
                     val liveTint = HazeTint(
-                        color = AstralGlassTokens.DockBackdropTint,
+                        color = lerp(AstralGlassTokens.DockBackdropTint, accentTint, 0.07f),
                         blendMode = BlendMode.SrcOver,
                     )
                     val fallbackGlassTint = HazeTint(
-                        color = AstralGlassTokens.DockFallbackTint,
+                        color = lerp(AstralGlassTokens.DockFallbackTint, accentTint, 0.08f),
                         blendMode = BlendMode.SrcOver,
                     )
                     base.hazeEffect(state = hazeState) {
-                        blurEnabled = capabilities.blurSupported
+                        blurEnabled = true
                         blurRadius = AstralGlassTokens.BlurRadius
                         inputScale = HazeInputScale.Fixed(AstralGlassTokens.HazeInputScaleFactor)
                         noiseFactor = 0f
                         backgroundColor = AstralColors.Void
-                        tints = listOf(liveTint)
+                        tints = listOf(chromaWash, liveTint)
                         fallbackTint = fallbackGlassTint
                     }
                 }
-                isLiquid -> base.background(color = translucentFill)
+                isLiquid -> base.background(brush = astralFrostedJellyBrush(tier = tier, accentTint = accentTint))
                 else -> base.background(color = solidColor)
             }
         }
         .let { base ->
             if (isLiquid) {
                 base
-                    .background(brush = astralTopSheenBrush())
+                    .background(brush = astralTopSheenBrush(accentTint))
                     .border(
                         width = borderWidth,
-                        brush = astralSpecularRimBrush(),
+                        brush = astralSpecularRimBrush(
+                            emphasized = tier != AstralGlassTier.ElevatedSurface,
+                            accentTint = accentTint,
+                        ),
                         shape = shape,
                     )
             } else {

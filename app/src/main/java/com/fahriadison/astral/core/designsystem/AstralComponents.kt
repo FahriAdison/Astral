@@ -41,7 +41,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,9 +68,9 @@ fun AstralSurfaceCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val accentTint = MaterialTheme.colorScheme.primary
     val containerColor = when {
-        isLiquid && emphasized -> AstralGlassTokens.PanelElevated
-        isLiquid -> AstralGlassTokens.PanelSurface
+        isLiquid -> Color.Transparent
         emphasized -> AstralColors.Surface2
         else -> AstralColors.Surface1
     }
@@ -80,7 +79,10 @@ fun AstralSurfaceCard(
         .clip(shape)
         .let { if (onClick != null) it.clickable(onClick = onClick) else it }
     val border = if (isLiquid) {
-        BorderStroke(AstralShapeTokens.HairlineStroke, astralSpecularRimBrush(emphasized = emphasized))
+        BorderStroke(
+            AstralShapeTokens.HairlineStroke,
+            astralSpecularRimBrush(emphasized = emphasized, accentTint = accentTint),
+        )
     } else {
         BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle)
     }
@@ -94,7 +96,24 @@ fun AstralSurfaceCard(
     ) {
         Column(
             modifier = Modifier
-                .then(if (isLiquid) Modifier.background(astralTopSheenBrush()) else Modifier)
+                .then(
+                    if (isLiquid) {
+                        Modifier
+                            .background(
+                                astralFrostedJellyBrush(
+                                    tier = if (emphasized) {
+                                        AstralGlassTier.SheetHeader
+                                    } else {
+                                        AstralGlassTier.ElevatedSurface
+                                    },
+                                    accentTint = accentTint,
+                                ),
+                            )
+                            .background(astralTopSheenBrush(accentTint))
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(contentPadding),
             content = content,
         )
@@ -343,15 +362,12 @@ fun AstralBottomNav(
                                 .then(
                                     when {
                                         selected && isLiquid -> Modifier
-                                            .background(primaryAccent.copy(alpha = 0.20f))
+                                            .background(primaryAccent.copy(alpha = 0.22f))
                                             .border(
                                                 width = AstralShapeTokens.HairlineStroke,
-                                                brush = Brush.verticalGradient(
-                                                    colors = listOf(
-                                                        primaryAccent.copy(alpha = 0.45f),
-                                                        AstralGlassTokens.SpecularMid,
-                                                        AstralGlassTokens.SpecularBottom,
-                                                    ),
+                                                brush = astralSpecularRimBrush(
+                                                    emphasized = true,
+                                                    accentTint = primaryAccent,
                                                 ),
                                                 shape = pillShape,
                                             )

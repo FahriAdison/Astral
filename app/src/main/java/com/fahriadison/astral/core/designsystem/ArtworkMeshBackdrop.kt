@@ -26,55 +26,74 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+enum class BackdropScrimProfile {
+    PLAYER,
+    APP_WALLPAPER,
+}
+
 private object ArtworkBackdropCache {
-    private val cache = LruCache<String, ImageBitmap>(16)
+    private val cache = LruCache<String, ImageBitmap>(18)
 
-    fun get(uri: String): ImageBitmap? = cache.get(uri)
+    fun get(key: String): ImageBitmap? = cache.get(key)
 
-    fun put(uri: String, bitmap: ImageBitmap) {
-        cache.put(uri, bitmap)
+    fun put(key: String, bitmap: ImageBitmap) {
+        cache.put(key, bitmap)
     }
 }
 
 /**
- * Full-bleed blurred & lifted artwork backdrop with a WCAG AA vertical scrim.
- * Pre-blurs a 144px off-thread bitmap via a 3-pass separable box blur so zero GPU
- * RenderEffect layers nest behind Haze glass sheets on 4 GB RAM devices.
+ * Full-bleed blurred artwork or user wallpaper backdrop with a WCAG AA vertical scrim.
+ * Pre-blurs an off-thread bitmap via a 3-pass separable box blur so zero GPU
+ * RenderEffect layers nest behind Haze glass sheets.
  */
 @Composable
 fun ArtworkMeshBackdrop(
     artworkUri: String?,
     canvasColor: Color,
     modifier: Modifier = Modifier,
+    fallbackMediaUri: String? = null,
     fullScreenArtworkBackdrop: Boolean = true,
     strongScrim: Boolean = false,
+    scrimProfile: BackdropScrimProfile = BackdropScrimProfile.PLAYER,
 ) {
     val context = LocalContext.current
-    val activeUri = if (fullScreenArtworkBackdrop) artworkUri else null
+    val activePrimary = if (fullScreenArtworkBackdrop) artworkUri?.takeIf { it.isNotBlank() } else null
+    val activeFallback = if (fullScreenArtworkBackdrop) fallbackMediaUri?.takeIf { it.isNotBlank() } else null
+    val cacheKey = if (activePrimary != null || activeFallback != null) {
+        "${scrimProfile.name}|${activePrimary.orEmpty()}|${activeFallback.orEmpty()}"
+    } else {
+        null
+    }
+
     val backdropState by produceState<Pair<String?, ImageBitmap?>>(
-        initialValue = activeUri to activeUri?.let { ArtworkBackdropCache.get(it) },
-        key1 = activeUri,
+        initialValue = cacheKey to cacheKey?.let { ArtworkBackdropCache.get(it) },
+        key1 = cacheKey,
     ) {
-        if (activeUri.isNullOrBlank()) {
+        if (cacheKey == null) {
             value = null to null
             return@produceState
         }
-        ArtworkBackdropCache.get(activeUri)?.let { cached ->
-            value = activeUri to cached
+        ArtworkBackdropCache.get(cacheKey)?.let { cached ->
+            value = cacheKey to cached
             return@produceState
         }
         val built = withContext(Dispatchers.IO) {
-            buildFullBleedBackdropBitmap(context.applicationContext, activeUri)
+            buildFullBleedBackdropBitmap(
+                context = context.applicationContext,
+                primaryUri = activePrimary,
+                fallbackMediaUri = activeFallback,
+                scrimProfile = scrimProfile,
+            )
         }
         if (built != null) {
-            ArtworkBackdropCache.put(activeUri, built)
+            ArtworkBackdropCache.put(cacheKey, built)
         }
-        value = activeUri to built
+        value = cacheKey to built
     }
 
     Crossfade(
         targetState = backdropState.second,
-        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
         label = "artwork_backdrop_crossfade",
         modifier = modifier,
     ) { bmp ->
@@ -98,29 +117,38 @@ fun ArtworkMeshBackdrop(
                     srcOffset = IntOffset(0, ((bh - cropH) / 2).coerceAtLeast(0))
                     srcSize = IntSize(bw, cropH)
                 }
+                val imageAlpha = when {
+                    scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> 0.86f
+                    strongScrim -> 0.44f
+                    else -> 0.92f
+                }
                 drawImage(
                     image = bmp,
                     srcOffset = srcOffset,
                     srcSize = srcSize,
                     dstSize = IntSize(canvasW, canvasH),
-                    alpha = if (strongScrim) 0.36f else 0.78f,
+                    alpha = imageAlpha,
                     filterQuality = FilterQuality.Medium,
                 )
             }
-            val scrim = if (strongScrim) {
-                Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.84f),
-                    0.50f to canvasColor.copy(alpha = 0.88f),
-                    1.0f to canvasColor.copy(alpha = 0.96f),
+            val scrim = when {
+                scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> Brush.verticalGradient(
+                    0.0f to canvasColor.copy(alpha = 0.72f),
+                    0.50f to canvasColor.copy(alpha = 0.78f),
+                    1.0f to canvasColor.copy(alpha = 0.86f),
                 )
-            } else {
-                Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.68f),
-                    0.18f to canvasColor.copy(alpha = 0.42f),
-                    0.48f to canvasColor.copy(alpha = 0.56f),
-                    0.72f to canvasColor.copy(alpha = 0.84f),
-                    0.90f to canvasColor.copy(alpha = 0.95f),
-                    1.0f to canvasColor,
+                strongScrim -> Brush.verticalGradient(
+                    0.0f to canvasColor.copy(alpha = 0.78f),
+                    0.50f to canvasColor.copy(alpha = 0.84f),
+                    1.0f to canvasColor.copy(alpha = 0.94f),
+                )
+                else -> Brush.verticalGradient(
+                    0.0f to canvasColor.copy(alpha = 0.56f),
+                    0.18f to canvasColor.copy(alpha = 0.18f),
+                    0.46f to canvasColor.copy(alpha = 0.28f),
+                    0.62f to canvasColor.copy(alpha = 0.72f),
+                    0.80f to canvasColor.copy(alpha = 0.88f),
+                    1.0f to canvasColor.copy(alpha = 0.95f),
                 )
             }
             drawRect(brush = scrim)
@@ -128,17 +156,23 @@ fun ArtworkMeshBackdrop(
     }
 }
 
-private fun buildFullBleedBackdropBitmap(context: Context, artworkUri: String): ImageBitmap? {
+private fun buildFullBleedBackdropBitmap(
+    context: Context,
+    primaryUri: String?,
+    fallbackMediaUri: String?,
+    scrimProfile: BackdropScrimProfile,
+): ImageBitmap? {
     val decoded = AstralRemoteArtFetcher.decodeSampledBitmap(
         context = context,
-        artworkUri = artworkUri,
-        targetPx = 192,
-        maxRemoteBytes = 2 * 1024 * 1024,
+        artworkUri = primaryUri,
+        targetPx = 224,
+        maxRemoteBytes = 4 * 1024 * 1024,
+        fallbackMediaUri = fallbackMediaUri,
     ) ?: return null
 
     var scaled: Bitmap? = null
     return try {
-        val maxSide = 144
+        val maxSide = 160
         val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
         val targetW = ((decoded.width.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
         val targetH = ((decoded.height.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
@@ -158,15 +192,20 @@ private fun buildFullBleedBackdropBitmap(context: Context, artworkUri: String): 
         val hsl = FloatArray(3)
         for (i in 0 until count) {
             rgbToHsl(pixels[i], hsl)
-            hsl[1] = (hsl[1] * 1.24f).coerceIn(0f, 0.85f)
-            hsl[2] = (hsl[2] * 1.12f).coerceIn(0.08f, 0.42f)
+            if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) {
+                hsl[1] = (hsl[1] * 1.15f).coerceIn(0f, 0.80f)
+                hsl[2] = (hsl[2] * 0.44f + 0.10f).coerceIn(0.12f, 0.38f)
+            } else {
+                hsl[1] = (hsl[1] * 1.28f).coerceIn(0f, 0.90f)
+                hsl[2] = (hsl[2] * 0.56f + 0.18f).coerceIn(0.20f, 0.54f)
+            }
             pixels[i] = hslToRgb(hsl)
         }
 
         // Three separable box-blur passes approximate a Gaussian backdrop blur in O(w * h).
         repeat(3) {
-            boxBlurHorizontal(pixels, scratch, w, h, radius = 12)
-            boxBlurVertical(scratch, pixels, w, h, radius = 12)
+            boxBlurHorizontal(pixels, scratch, w, h, radius = 10)
+            boxBlurVertical(scratch, pixels, w, h, radius = 10)
         }
 
         Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()

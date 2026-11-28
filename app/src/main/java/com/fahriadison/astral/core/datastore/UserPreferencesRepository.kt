@@ -1,6 +1,10 @@
 package com.fahriadison.astral.core.datastore
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
@@ -13,6 +17,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqConstants
@@ -23,12 +28,16 @@ import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
 
 private val Context.astralDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "astral_preferences",
@@ -37,7 +46,8 @@ private val Context.astralDataStore: DataStore<Preferences> by preferencesDataSt
 
 class UserPreferencesRepository(context: Context) {
 
-    private val dataStore = context.applicationContext.astralDataStore
+    private val appContext = context.applicationContext
+    private val dataStore = appContext.astralDataStore
     private val json by lazy { Json { ignoreUnknownKeys = true } }
 
     val preferences: Flow<UserPreferences> = dataStore.data
@@ -49,9 +59,12 @@ class UserPreferencesRepository(context: Context) {
             try {
                 UserPreferences(
                     visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
+                    fontScale = decodeFontScale(prefs[Keys.FONT_SCALE]),
                     usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
                     dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
                     fullScreenArtworkBackdrop = prefs[Keys.FULLSCREEN_ARTWORK_BACKDROP] ?: true,
+                    customPlayerBackdropUri = prefs[Keys.CUSTOM_PLAYER_BACKDROP_URI],
+                    customAppWallpaperUri = prefs[Keys.CUSTOM_APP_WALLPAPER_URI],
                     hasRequestedAudioPermission = prefs[Keys.HAS_REQUESTED_AUDIO_PERMISSION] ?: false,
                     minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
                     includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
@@ -105,6 +118,10 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.VISUAL_STYLE] = style.name }
     }
 
+    suspend fun setFontScale(fontScale: AstralFontScale) {
+        dataStore.edit { it[Keys.FONT_SCALE] = fontScale.name }
+    }
+
     suspend fun setUsePureBlack(enabled: Boolean) {
         dataStore.edit { it[Keys.USE_PURE_BLACK] = enabled }
     }
@@ -115,6 +132,91 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun setFullScreenArtworkBackdrop(enabled: Boolean) {
         dataStore.edit { it[Keys.FULLSCREEN_ARTWORK_BACKDROP] = enabled }
+    }
+
+    suspend fun setCustomPlayerBackdropUri(uri: Uri?) {
+        saveCustomImagePreference(
+            uri = uri,
+            key = Keys.CUSTOM_PLAYER_BACKDROP_URI,
+            localFileName = "player_backdrop.jpg",
+        )
+    }
+
+    suspend fun setCustomAppWallpaperUri(uri: Uri?) {
+        saveCustomImagePreference(
+            uri = uri,
+            key = Keys.CUSTOM_APP_WALLPAPER_URI,
+            localFileName = "app_wallpaper.jpg",
+        )
+    }
+
+    private suspend fun saveCustomImagePreference(
+        uri: Uri?,
+        key: Preferences.Key<String>,
+        localFileName: String,
+    ) {
+        if (uri == null) {
+            withContext(Dispatchers.IO) {
+                runCatching { File(appContext.filesDir, "custom_theme/$localFileName").delete() }
+            }
+            dataStore.edit { it.remove(key) }
+            return
+        }
+        val persisted = withContext(Dispatchers.IO) {
+            runCatching {
+                appContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                true
+            }.getOrDefault(false)
+        }
+
+        val storedUri = if (persisted) {
+            withContext(Dispatchers.IO) {
+                runCatching { File(appContext.filesDir, "custom_theme/$localFileName").delete() }
+            }
+            uri.toString()
+        } else {
+            // Photo Picker URIs may omit persistable grants; cache locally so custom art survives reboot.
+            copyPickedImageToInternalStorage(uri, localFileName) ?: uri.toString()
+        }
+        dataStore.edit { it[key] = storedUri }
+    }
+
+    private suspend fun copyPickedImageToInternalStorage(
+        uri: Uri,
+        fileName: String,
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+            var sample = 1
+            while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bitmap = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return@runCatching null
+
+            val dir = File(appContext.filesDir, "custom_theme").apply { mkdirs() }
+            val outFile = File(dir, fileName)
+            FileOutputStream(outFile).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            }
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+            Uri.fromFile(outFile).toString()
+        }.getOrNull()
     }
 
     suspend fun setHasRequestedAudioPermission(requested: Boolean) {
@@ -343,6 +445,11 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { AstralVisualStyle.valueOf(raw) }.getOrDefault(AstralVisualStyle.LIQUID_GLASS)
     }
 
+    private fun decodeFontScale(raw: String?): AstralFontScale {
+        if (raw.isNullOrBlank()) return AstralFontScale.MEDIUM
+        return runCatching { AstralFontScale.valueOf(raw) }.getOrDefault(AstralFontScale.MEDIUM)
+    }
+
     private fun decodeStreamQuality(
         raw: String?,
         fallback: StreamAudioQuality,
@@ -358,9 +465,12 @@ class UserPreferencesRepository(context: Context) {
 
     private object Keys {
         val VISUAL_STYLE = stringPreferencesKey("visual_style")
+        val FONT_SCALE = stringPreferencesKey("font_scale")
         val USE_PURE_BLACK = booleanPreferencesKey("use_pure_black")
         val DYNAMIC_ARTWORK_ACCENT = booleanPreferencesKey("dynamic_artwork_accent")
         val FULLSCREEN_ARTWORK_BACKDROP = booleanPreferencesKey("fullscreen_artwork_backdrop")
+        val CUSTOM_PLAYER_BACKDROP_URI = stringPreferencesKey("custom_player_backdrop_uri")
+        val CUSTOM_APP_WALLPAPER_URI = stringPreferencesKey("custom_app_wallpaper_uri")
         val HAS_REQUESTED_AUDIO_PERMISSION = booleanPreferencesKey("has_requested_audio_permission")
         val MIN_DURATION_SECONDS = intPreferencesKey("min_duration_seconds")
         val INCLUDED_FOLDERS = stringSetPreferencesKey("included_folders")
