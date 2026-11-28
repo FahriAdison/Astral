@@ -126,3 +126,37 @@ Independent clean-room implementation. Architectural patterns were studied conce
 ## Disclaimer
 
 Astral is an unofficial open-source client, not affiliated with, endorsed by, or a product of Google LLC or YouTube. Public browse, search, radio, and stream metadata are accessed without API keys or account login, solely for personal audio streaming. All streamed audio, artwork, and metadata remain the property of their respective artists, labels, and copyright holders. Astral enforces streaming-only playback with no download or media-ripping features and makes no ad-blocking claims.
+
+---
+
+## FAQ (Bahasa Indonesia)
+
+**Apa itu Astral?**
+Aplikasi pemutar musik untuk Android. Library offline-mu jadi fokus utama, dan kalau butuh lagu lain, YouTube Music sudah terintegrasi — tanpa login, tanpa API key, tanpa setup.
+
+**Apakah perlu akun untuk YouTube Music?**
+Tidak. Astral mengakses endpoint publik YouTube Music secara langsung. Tidak perlu daftar, tidak perlu konfigurasi apa pun.
+
+**Bisa download lagu dari YouTube Music?**
+Tidak bisa. Astral murni streaming-only. Fitur download atau rip sengaja tidak ada.
+
+**Android berapa yang dibutuhkan?**
+Android 8.0 (API 26) ke atas. Efek blur real-time (Liquid Glass) butuh Android 12+; versi lebih lama otomatis dapat tampilan frosted tanpa blur GPU.
+
+**Kenapa efek blur-nya lemah di HP saya?**
+Android baru menyediakan blur backdrop asli sejak Android 12 (API 31). Di versi lama atau HP low-RAM, Astral memakai lapisan frosted sebagai pengganti, jadi tampilannya sedikit beda.
+
+**Apakah output USB DAC bit-perfect jalan di HP saya?**
+Mixer atribut bit-perfect butuh Android 14+ dan DAC yang mendukung. Kalau tidak, Astral otomatis fallback ke output USB shared.
+
+**Apakah data library saya dikirim ke mana pun?**
+Tidak. Semua tersimpan di perangkat. Satu-satunya trafik internet: streaming YouTube Music, pencarian lirik (opsional, nonaktif secara default), dan cek pembaruan.
+
+**Bagaimana cara update aplikasi?**
+Buka Settings → About & Updates, atau biarkan saja: aplikasi cek GitHub Releases saat dibuka dan secara berkala, lalu menawarkan unduh langsung di dalam aplikasi.
+
+**Bagaimana cara melapor bug?**
+Buka [Issue](https://github.com/FahriAdison/Astral/issues) dengan versi build, tipe HP, dan langkah reproduksi.
+
+**Apakah Astral ada di Play Store?**
+Tidak. APK resmi hanya dari [halaman Releases](https://github.com/FahriAdison/Astral/releases).
