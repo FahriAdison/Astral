@@ -461,6 +461,15 @@ class AstralViewModel(
                     }
                 }
         }
+        viewModelScope.launch {
+            // Auto-check update saat app dibuka, lalu periodik selama app aktif.
+            kotlinx.coroutines.delay(6_000)
+            runCatching { appUpdater.checkForUpdatesIfNeeded() }
+            while (true) {
+                kotlinx.coroutines.delay(4 * 60 * 60 * 1000L)
+                runCatching { appUpdater.checkForUpdates(force = true) }
+            }
+        }
     }
 
     fun audioPermissionName(): String = libraryRepository.audioPermissionName()

@@ -472,19 +472,26 @@ class GitHubAppUpdater(
                 }.getOrNull()
                 throw IOException(msg ?: "GitHub API HTTP $code")
             }
-            val root = json.parseToJsonElement(raw).jsonObject
-            val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank {
+            val root = json.parseToJsonElement(raw)
+            // /releases returns newest-first and includes prereleases (unlike /releases/latest).
+            val releaseArray = (root as? JsonArray)?.takeIf { it.isNotEmpty() }
+                ?: throw IOException("Belum ada rilis publik yang tersedia di GitHub.")
+            val entry = releaseArray
+                .mapNotNull { it as? JsonObject }
+                .firstOrNull { obj -> obj["draft"]?.jsonPrimitive?.booleanOrNull != true }
+                ?: throw IOException("Belum ada rilis publik yang tersedia di GitHub.")
+            val tag = entry["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank {
                 throw IOException("Tag rilis tidak ditemukan")
             }
             val cleanVersion = tag.trim().removePrefix("v").removePrefix("V")
-            val name = root["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { tag }
-            val body = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val publishedAt = root["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val htmlUrl = root["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val name = entry["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { tag }
+            val body = entry["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val publishedAt = entry["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val htmlUrl = entry["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 .takeIf { it.startsWith("https://") }
-                ?: "https://github.com/FahriAdison/Astral/releases/latest"
+                ?: "https://github.com/FahriAdison/Astral/releases"
 
-            val assets = (root["assets"] as? JsonArray).orEmpty()
+            val assets = (entry["assets"] as? JsonArray).orEmpty()
             val apkAsset = assets
                 .mapNotNull { it as? JsonObject }
                 .firstOrNull { obj ->
@@ -496,10 +503,7 @@ class GitHubAppUpdater(
                         isTrustedDownloadUrl(dlUrl)
                 }
 
-            val draft = root["draft"]?.jsonPrimitive?.booleanOrNull == true
-            if (draft) {
-                throw IOException("Belum ada rilis publik stabil")
-            }
+            // Draft disembunyikan saat pemilihan entry di atas; prerelease tetap ditawarkan.
 
             GitHubReleaseInfo(
                 versionName = cleanVersion,
@@ -565,7 +569,7 @@ class GitHubAppUpdater(
 
     companion object {
         private const val LATEST_RELEASE_API =
-            "https://api.github.com/repos/FahriAdison/Astral/releases/latest"
+            "https://api.github.com/repos/FahriAdison/Astral/releases?per_page=15"
 
         fun isRemoteVersionNewer(remoteVersion: String, currentVersion: String): Boolean {
             return compareSemVer(remoteVersion, currentVersion) > 0

@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.fahriadison.astral.core.updater.AppUpdateStatus
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -477,6 +478,42 @@ fun AstralAppShell(
                 onReorder = { from, to -> viewModel.reorderQueue(from, to) },
                 onRemoveEntry = { entryId -> viewModel.removeFromQueueByEntryId(entryId) },
                 onClearQueue = { viewModel.clearQueue() },
+            )
+        }
+
+        val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+        var dismissedUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
+        val availableUpdate = (appUpdateState.release?.versionName)
+            ?.takeIf { appUpdateState.status == AppUpdateStatus.UPDATE_AVAILABLE }
+            ?.takeIf { it != uiState.preferences.ignoredUpdateVersion }
+            ?.takeIf { it != dismissedUpdateVersion }
+        if (availableUpdate != null) {
+            val release = appUpdateState.release
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { dismissedUpdateVersion = availableUpdate },
+                title = {
+                    androidx.compose.material3.Text("Pembaruan tersedia: v$availableUpdate")
+                },
+                text = {
+                    androidx.compose.material3.Text(
+                        (release?.changelog ?: "").take(600).ifBlank {
+                            "Versi baru tersedia di GitHub."
+                        } + if ((release?.changelog ?: "").length > 600) "..." else "",
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = { viewModel.downloadUpdateApk() }) {
+                        androidx.compose.material3.Text("Unduh")
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        viewModel.ignoreUpdateVersion(availableUpdate)
+                        dismissedUpdateVersion = availableUpdate
+                    }) {
+                        androidx.compose.material3.Text("Nanti")
+                    }
+                },
             )
         }
 
