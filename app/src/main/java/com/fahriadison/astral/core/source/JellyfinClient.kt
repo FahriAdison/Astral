@@ -279,7 +279,9 @@ class JellyfinClient(
             append(deviceName)
             append("\", DeviceId=\"")
             append(deviceId)
-            append("\", Version=\"0.5.0\"")
+            append("\", Version=\"")
+            append(com.fahriadison.astral.BuildConfig.VERSION_NAME)
+            append('"')
             if (!token.isNullOrBlank()) {
                 append(", Token=\"")
                 append(token)

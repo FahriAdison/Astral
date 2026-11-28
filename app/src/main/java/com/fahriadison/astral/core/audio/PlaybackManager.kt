@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import androidx.media3.datasource.HttpDataSource
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -109,6 +110,7 @@ class PlaybackManager(
 
     private var restoredStartPositionMs: Long = 0L
     private var lastRecordedTrackId: String? = null
+    private var retriedYtEntryId: String? = null
     private var lastListenSampleElapsedMs: Long = 0L
     private var pendingListenMs: Long = 0L
     private var sleepFadePreVolume: Float? = null
@@ -698,6 +700,8 @@ class PlaybackManager(
         }
     }
 
+    private val RETRYABLE_YT_HTTP_CODES = listOf(403, 404, 410)
+
     private fun observeLibraryTrackUpdates() {
         mainScope.launch {
             combine<List<Track>, List<Track>, List<Track>, List<Track>, List<Track>>(
@@ -892,6 +896,9 @@ class PlaybackManager(
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        retriedYtEntryId = null
+                    }
                     _playbackState.update { state ->
                         state.copy(
                             isBuffering = playbackState == Player.STATE_BUFFERING,
@@ -915,13 +922,32 @@ class PlaybackManager(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    val activeTrack = queueEngine.currentSnapshot().currentEntry?.track
+                    val snapshot = queueEngine.currentSnapshot()
+                    val activeEntry = snapshot.currentEntry
+                    val activeTrack = activeEntry?.track
+                    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode ?: -1
                     if (activeTrack?.isYouTubeMusic == true) {
                         val videoId = activeTrack.uri
                             .substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
                             .ifBlank { activeTrack.id.removePrefix("ytm:") }
                         if (videoId.isNotBlank()) {
-                            ytMusicRepository.evictStreamCache(videoId)
+                            ytMusicRepository.invalidateSessionAndCache(videoId)
+                        }
+                        val activeEntryId = activeEntry?.entryId
+                        if (httpCode in RETRYABLE_YT_HTTP_CODES && activeEntryId != null && retriedYtEntryId != activeEntryId && mc.mediaItemCount > 0) {
+                            retriedYtEntryId = activeEntryId
+                            val retryIndex = snapshot.currentIndex.coerceIn(0, mc.mediaItemCount - 1)
+                            val resumePos = mc.currentPosition.coerceAtLeast(0L)
+                            _playbackState.update { state ->
+                                state.copy(
+                                    isBuffering = true,
+                                    playbackError = null,
+                                )
+                            }
+                            mc.seekTo(retryIndex, resumePos)
+                            mc.prepare()
+                            mc.play()
+                            return
                         }
                     }
                     stopTickers()
@@ -935,6 +961,7 @@ class PlaybackManager(
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    retriedYtEntryId = null
                     if (_sleepTimerState.value.type == SleepTimerType.END_OF_TRACK &&
                         (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
@@ -1257,11 +1284,19 @@ class PlaybackManager(
                 ).takeIf { it != "AUDIO" && it.isNotBlank() } ?: base.codec
                 val sampleRate = playerFormat.sampleRate.takeIf { it > 0 } ?: base.sampleRateHz
                 val channels = playerFormat.channelCount.takeIf { it > 0 } ?: base.channelCount
+                val pcmBitDepth = when (playerFormat.pcmEncoding) {
+                    C.ENCODING_PCM_8BIT -> 8
+                    C.ENCODING_PCM_16BIT -> 16
+                    C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+                    C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+                    else -> null
+                }
                 val rawRate = if (playerFormat.averageBitrate > 0) playerFormat.averageBitrate else playerFormat.bitrate
                 val bitrate = (rawRate / 1000).takeIf { it > 0 } ?: base.bitrateKbps
                 val merged = base.copy(
                     codec = resolvedCodec,
                     sampleRateHz = sampleRate,
+                    bitDepth = pcmBitDepth ?: base.bitDepth,
                     channelCount = channels,
                     bitrateKbps = bitrate,
                 )

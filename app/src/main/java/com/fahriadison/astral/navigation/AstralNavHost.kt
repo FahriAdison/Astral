@@ -157,6 +157,7 @@ fun AstralAppShell(
     val eqConfig by viewModel.eqConfig.collectAsStateWithLifecycle()
     val eqStatus by viewModel.eqStatus.collectAsStateWithLifecycle()
     val usbDacStatus by viewModel.usbDacStatus.collectAsStateWithLifecycle()
+    val audioPipelineStatus by viewModel.audioPipelineStatus.collectAsStateWithLifecycle()
     val totalListenedMinutes by viewModel.totalListenedMinutes.collectAsStateWithLifecycle()
     val tagEditorState by viewModel.tagEditorState.collectAsStateWithLifecycle()
 
@@ -389,9 +390,7 @@ fun AstralAppShell(
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onBack = { navController.popBackStack() },
                     eqConfig = eqConfig,
-                    sleepTimerState = sleepTimerState,
                     onOpenEqualizer = { showEqualizer = true },
-                    onOpenSleepTimer = { showSleepTimer = true },
                 )
             }
             composable(
@@ -469,6 +468,7 @@ fun AstralAppShell(
                 onOpenSleepTimer = { showSleepTimer = true },
                 onEditTags = { track -> viewModel.openTagEditor(track) },
                 usbDacStatus = usbDacStatus,
+                audioPipelineStatus = audioPipelineStatus,
             )
         }
 

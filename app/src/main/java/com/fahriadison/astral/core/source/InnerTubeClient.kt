@@ -25,7 +25,9 @@ import kotlinx.serialization.json.putJsonObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -40,15 +42,25 @@ class InnerTubeClient {
         val origin: String?,
         val endpointHost: String,
         val includeSts: Boolean = false,
+        val useApiFormatHeader: Boolean = false,
+        val includeQueryIds: Boolean = false,
         val thirdPartyEmbedUrl: String? = null,
         val extraClientFields: Map<String, JsonPrimitive> = emptyMap(),
     ) {
         fun resolveVersion(liveWebRemixVersion: String): String =
             clientVersion ?: liveWebRemixVersion
 
+        fun resolveUserAgent(countryCode: String): String = if (id == "VISIONOS") {
+            "com.google.visionos.youtube/${resolveVersion(DEFAULT_WEB_REMIX_VERSION)}" +
+                "(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; $countryCode)"
+        } else {
+            userAgent
+        }
+
         // Native device clients reject media requests carrying browser Origin/Referer headers.
-        fun mediaHeaders(): Map<String, String> = buildMap {
-            put("User-Agent", userAgent)
+        fun mediaHeaders(countryCode: String): Map<String, String> = buildMap {
+            put("User-Agent", resolveUserAgent(countryCode))
+            put("Accept-Encoding", "identity")
             origin?.let {
                 put("Origin", it)
                 put("Referer", "$it/")
@@ -78,11 +90,16 @@ class InnerTubeClient {
         val visitorData: String?,
         val webRemixVersion: String,
         val signatureTimestamp: Int?,
+        val jsPath: String?,
+        val playerJsScript: String?,
+        val fetchedAtMs: Long,
     )
 
     private val json: Json by lazy { Json { ignoreUnknownKeys = true } }
     private val sessionMutex = Mutex()
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val clientVisitorIds = ConcurrentHashMap<String, String>()
+    private val random = SecureRandom()
 
     @Volatile
     private var cachedSession: CachedSession? = null
@@ -93,13 +110,23 @@ class InnerTubeClient {
     ): YtResolvedStream? {
         val cacheKey = "$videoId:${quality.name}"
         val nowMs = System.currentTimeMillis()
-        return streamCache[cacheKey]?.takeIf { it.expiresAtMs > nowMs }?.stream
+        val cached = streamCache[cacheKey] ?: return null
+        if (cached.expiresAtMs <= nowMs) {
+            streamCache.remove(cacheKey, cached)
+            return null
+        }
+        return cached.stream
     }
 
     fun evictVideoStream(videoId: String) {
         if (videoId.isBlank()) return
         val prefix = "$videoId:"
         streamCache.keys.removeAll { it.startsWith(prefix) }
+    }
+
+    fun invalidateSession() {
+        cachedSession = null
+        clientVisitorIds.clear()
     }
 
     fun clearStreamCache() {
@@ -167,22 +194,64 @@ class InnerTubeClient {
     suspend fun resolveAudioStream(
         videoId: String,
         quality: StreamAudioQuality,
+        excludedProfiles: Set<String> = emptySet(),
+        forceRefresh: Boolean = false,
     ): Result<YtResolvedStream> = withContext(Dispatchers.IO) {
         runCatching {
             val cacheKey = "$videoId:${quality.name}"
             val nowMs = System.currentTimeMillis()
-            streamCache[cacheKey]?.takeIf { it.expiresAtMs > nowMs }?.let { return@runCatching it.stream }
+            if (forceRefresh) {
+                evictVideoStream(videoId)
+            } else {
+                streamCache[cacheKey]?.takeIf { it.expiresAtMs > nowMs }?.let { cached ->
+                    if (cached.stream.clientProfile !in excludedProfiles) {
+                        return@runCatching cached.stream
+                    }
+                }
+            }
 
-            val session = ensureSessionContext(needSts = true)
+            if (forceRefresh) {
+                invalidateSession()
+            }
+
+            var webSession: CachedSession? = null
+            val nativeBaseSession = CachedSession(
+                visitorData = null,
+                webRemixVersion = DEFAULT_WEB_REMIX_VERSION,
+                signatureTimestamp = null,
+                jsPath = null,
+                playerJsScript = null,
+                fetchedAtMs = nowMs,
+            )
             var lastFailureReason: String? = null
 
-            for (profile in PLAYER_PROFILES) {
+            val candidateProfiles = PLAYER_PROFILES.filterNot { it.clientName in excludedProfiles }
+            if (candidateProfiles.isEmpty()) {
+                throw IOException("Semua profil klien YouTube Music telah dicoba")
+            }
+
+            for (profile in candidateProfiles) {
+                val activeSession = if (profile.includeSts || profile.origin != null) {
+                    webSession ?: ensureSessionContext(
+                        needSts = profile.includeSts,
+                        forceRefresh = forceRefresh,
+                    ).also { webSession = it }
+                } else {
+                    nativeBaseSession
+                }
+                val cpn = generateRandomToken(16)
                 val playerJson = try {
-                    callPlayer(videoId, profile, session)
-                } catch (err: kotlinx.coroutines.CancellationException) {
+                    callPlayer(videoId, profile, activeSession, cpn)
+                } catch (err: CancellationException) {
                     throw err
                 } catch (err: Exception) {
                     lastFailureReason = err.message
+                    continue
+                }
+
+                val returnedVideoId = (playerJson["videoDetails"] as? JsonObject)?.str("videoId")
+                if (returnedVideoId.isNotBlank() && returnedVideoId != videoId) {
+                    lastFailureReason = "Client ${profile.clientName} tidak mengembalikan video yang diminta"
                     continue
                 }
 
@@ -193,16 +262,25 @@ class InnerTubeClient {
                     lastFailureReason = reason
                 }
 
-                val candidates = extractCandidates(playerJson)
+                val poToken = ((playerJson["serviceIntegrityDimensions"] as? JsonObject)?.str("poToken"))
+                    ?.takeIf { it.isNotBlank() }
+
+                val candidates = extractCandidates(
+                    playerJson = playerJson,
+                    playerJsScript = activeSession.playerJsScript,
+                    cpn = cpn,
+                    poToken = poToken,
+                )
                 if (candidates.isEmpty()) {
                     continue
                 }
 
                 val ranked = rankCandidatesForQuality(candidates, quality)
-                val mediaHeaders = profile.mediaHeaders()
+                val (_, countryCode) = resolveLocale()
+                val mediaHeaders = profile.mediaHeaders(countryCode)
 
-                for (candidate in ranked) {
-                    if (probeStreamUrl(candidate.url, mediaHeaders, candidate.contentLength)) {
+                for (candidate in ranked.take(2)) {
+                    if (probeStreamUrl(candidate.url, mediaHeaders)) {
                         val resolved = YtResolvedStream(
                             url = candidate.url,
                             headers = mediaHeaders,
@@ -223,18 +301,31 @@ class InnerTubeClient {
         }
     }
 
-    private suspend fun ensureSessionContext(needSts: Boolean): CachedSession {
+    private suspend fun ensureSessionContext(
+        needSts: Boolean,
+        forceRefresh: Boolean = false,
+    ): CachedSession {
+        val nowMs = System.currentTimeMillis()
         val current = cachedSession
-        if (current != null && (!needSts || current.signatureTimestamp != null)) {
+        val isFresh = current != null &&
+            !forceRefresh &&
+            (nowMs - current.fetchedAtMs) < SESSION_TTL_MS &&
+            (!needSts || (current.signatureTimestamp != null && !current.playerJsScript.isNullOrBlank()))
+        if (isFresh && current != null) {
             return current
         }
         return sessionMutex.withLock {
+            val lockNowMs = System.currentTimeMillis()
             val locked = cachedSession
-            if (locked != null && (!needSts || locked.signatureTimestamp != null)) {
+            val lockedFresh = locked != null &&
+                !forceRefresh &&
+                (lockNowMs - locked.fetchedAtMs) < SESSION_TTL_MS &&
+                (!needSts || (locked.signatureTimestamp != null && !locked.playerJsScript.isNullOrBlank()))
+            if (lockedFresh && locked != null) {
                 return@withLock locked
             }
 
-            val swVisitor = if (locked?.visitorData == null) {
+            val swVisitor = if (forceRefresh || locked?.visitorData == null) {
                 runCatching { fetchVisitorDataFromSw() }.getOrNull()
             } else {
                 locked.visitorData
@@ -243,19 +334,25 @@ class InnerTubeClient {
             val shellInfo = runCatching { fetchMusicShellMetadata() }.getOrNull()
             val version = shellInfo?.clientVersion ?: locked?.webRemixVersion ?: DEFAULT_WEB_REMIX_VERSION
             val visitor = swVisitor ?: shellInfo?.visitorData ?: locked?.visitorData
+            val jsPath = shellInfo?.jsPath ?: locked?.jsPath ?: runCatching { fetchIframePlayerJsUrl() }.getOrNull()
 
-            val sts = when {
-                locked?.signatureTimestamp != null -> locked.signatureTimestamp
-                needSts && shellInfo?.jsPath != null -> {
-                    runCatching { fetchSignatureTimestamp(shellInfo.jsPath) }.getOrNull()
+            var sts = if (forceRefresh) null else locked?.signatureTimestamp
+            var playerScript = if (forceRefresh) null else locked?.playerJsScript
+            if (needSts && (sts == null || playerScript.isNullOrBlank()) && !jsPath.isNullOrBlank()) {
+                val fetchedScript = runCatching { fetchPlayerJsScript(jsPath) }.getOrNull()
+                if (!fetchedScript.isNullOrBlank()) {
+                    playerScript = fetchedScript
+                    sts = PLAYER_STS_REGEX.find(fetchedScript)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 }
-                else -> null
             }
 
             CachedSession(
                 visitorData = visitor,
                 webRemixVersion = version,
                 signatureTimestamp = sts,
+                jsPath = jsPath,
+                playerJsScript = playerScript,
+                fetchedAtMs = lockNowMs,
             ).also { cachedSession = it }
         }
     }
@@ -267,10 +364,60 @@ class InnerTubeClient {
     )
 
     private fun fetchVisitorDataFromSw(): String? {
-        val raw = executeGet("https://www.youtube.com/sw.js_data", mapOf("User-Agent" to WEB_USER_AGENT))
+        val raw = executeGet(
+            "https://www.youtube.com/sw.js_data",
+            mapOf(
+                "User-Agent" to WEB_USER_AGENT,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/",
+            ),
+        )
         val trimmed = raw.substringAfter("\n", raw.drop(5))
         val parsed = runCatching { json.parseToJsonElement(trimmed) }.getOrNull() ?: return null
         return findVisitorDataRecursive(parsed)
+    }
+
+    private fun fetchClientVisitorId(profile: PlayerProfile, clientVersion: String): String? {
+        clientVisitorIds[profile.clientName]?.let { return it }
+        val (hl, gl) = resolveLocale()
+        val payload = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", profile.clientName)
+                    put("clientVersion", clientVersion)
+                    put("hl", hl)
+                    put("gl", gl)
+                    profile.extraClientFields.forEach { (k, v) -> put(k, v) }
+                }
+            }
+        }
+        val headers = buildMap {
+            put("User-Agent", profile.resolveUserAgent(gl))
+            if (profile.useApiFormatHeader) {
+                put("X-Goog-Api-Format-Version", "2")
+            }
+        }
+        val resp = runCatching {
+            executePostJson(
+                "${profile.endpointHost}/youtubei/v1/visitor_id?prettyPrint=false",
+                headers,
+                payload.toString().toByteArray(Charsets.UTF_8),
+            )
+        }.getOrNull() ?: return null
+        val visitor = (resp["responseContext"] as? JsonObject)?.str("visitorData")
+            ?.takeIf { it.isNotBlank() }
+        if (visitor != null) {
+            clientVisitorIds[profile.clientName] = visitor
+        }
+        return visitor
+    }
+
+    private fun fetchIframePlayerJsUrl(): String? {
+        val raw = runCatching {
+            executeGet("https://www.youtube.com/iframe_api", mapOf("User-Agent" to WEB_USER_AGENT))
+        }.getOrNull() ?: return null
+        val hash = IFRAME_PLAYER_HASH_REGEX.find(raw)?.groupValues?.getOrNull(1) ?: return null
+        return "https://www.youtube.com/s/player/$hash/player_ias.vflset/en_US/base.js"
     }
 
     private fun findVisitorDataRecursive(el: JsonElement): String? = when (el) {
@@ -295,19 +442,21 @@ class InnerTubeClient {
         )
     }
 
-    private fun fetchSignatureTimestamp(jsPath: String): Int? {
+    private fun fetchPlayerJsScript(jsPath: String): String? {
         val fullUrl = when {
-            jsPath.startsWith("https://") -> jsPath
-            jsPath.isNotEmpty() -> MUSIC_ORIGIN + (if (jsPath.startsWith("/")) "" else "/") + jsPath
-            else -> "$MUSIC_ORIGIN/"
+            jsPath.startsWith("https://", ignoreCase = true) -> jsPath
+            jsPath.startsWith("//") -> "https:$jsPath"
+            jsPath.startsWith("/") -> "$MUSIC_ORIGIN$jsPath"
+            jsPath.isNotEmpty() -> "$MUSIC_ORIGIN/$jsPath"
+            else -> return null
         }
-        val script = executeGet(
+        if (!fullUrl.startsWith("https://", ignoreCase = true)) return null
+        return executeGet(
             fullUrl,
             mapOf("User-Agent" to WEB_USER_AGENT),
             readTimeoutMs = 6_000,
             maxBytes = 4 * 1024 * 1024,
         )
-        return PLAYER_STS_REGEX.find(script)?.groupValues?.getOrNull(1)?.toIntOrNull()
     }
 
     private suspend fun postWebRemix(
@@ -353,9 +502,16 @@ class InnerTubeClient {
         videoId: String,
         profile: PlayerProfile,
         session: CachedSession,
+        cpn: String,
     ): JsonObject {
         val (hl, gl) = resolveLocale()
         val clientVer = profile.resolveVersion(session.webRemixVersion)
+        val userAgent = profile.resolveUserAgent(gl)
+        val profileVisitor = if (profile.origin != null) {
+            session.visitorData
+        } else {
+            fetchClientVisitorId(profile, clientVer)
+        }
         val payload = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
@@ -363,7 +519,7 @@ class InnerTubeClient {
                     put("clientVersion", clientVer)
                     put("hl", hl)
                     put("gl", gl)
-                    session.visitorData?.let { put("visitorData", it) }
+                    profileVisitor?.let { put("visitorData", it) }
                     profile.extraClientFields.forEach { (k, v) -> put(k, v) }
                 }
                 if (profile.thirdPartyEmbedUrl != null) {
@@ -371,11 +527,15 @@ class InnerTubeClient {
                         put("embedUrl", profile.thirdPartyEmbedUrl)
                     }
                 }
+                putJsonObject("request") {
+                    put("useSsl", true)
+                }
                 putJsonObject("user") {
                     put("lockedSafetyMode", false)
                 }
             }
             put("videoId", videoId)
+            put("cpn", cpn)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
             if (profile.includeSts && session.signatureTimestamp != null) {
@@ -389,38 +549,74 @@ class InnerTubeClient {
             }
         }
         val headers = buildMap {
-            put("User-Agent", profile.userAgent)
-            put("X-YouTube-Client-Name", profile.clientId)
-            put("X-YouTube-Client-Version", clientVer)
+            put("User-Agent", userAgent)
             put("Accept-Language", buildAcceptLanguage(hl))
+            if (profile.useApiFormatHeader) {
+                put("X-Goog-Api-Format-Version", "2")
+            } else {
+                put("X-YouTube-Client-Name", profile.clientId)
+                put("X-YouTube-Client-Version", clientVer)
+            }
             profile.origin?.let { orig ->
                 put("Origin", orig)
                 put("X-Origin", orig)
                 put("Referer", "$orig/")
             }
-            session.visitorData?.let { put("X-Goog-Visitor-Id", it) }
+            profileVisitor?.let { put("X-Goog-Visitor-Id", it) }
         }
-        return postWithRetry("${profile.endpointHost}/youtubei/v1/player", emptyMap(), headers, payload)
+        val query = if (profile.includeQueryIds) {
+            mapOf("t" to generateRandomToken(12), "id" to videoId)
+        } else {
+            emptyMap()
+        }
+        return postWithRetry("${profile.endpointHost}/youtubei/v1/player", query, headers, payload)
     }
 
-    private fun extractCandidates(playerJson: JsonObject): List<AudioCandidate> {
+    private fun extractCandidates(
+        playerJson: JsonObject,
+        playerJsScript: String?,
+        cpn: String,
+        poToken: String?,
+    ): List<AudioCandidate> {
         val streaming = playerJson["streamingData"] as? JsonObject ?: return emptyList()
         val adaptive = (streaming["adaptiveFormats"] as? JsonArray).orEmpty()
         val muxed = (streaming["formats"] as? JsonArray).orEmpty()
 
-        val adaptiveAudio = adaptive.mapNotNull { parseCandidate(it as? JsonObject, allowMuxed = false) }
+        val adaptiveAudio = adaptive.mapNotNull {
+            parseCandidate(it as? JsonObject, allowMuxed = false, playerJsScript = playerJsScript, cpn = cpn, poToken = poToken)
+        }
         if (adaptiveAudio.isNotEmpty()) return adaptiveAudio
-        return muxed.mapNotNull { parseCandidate(it as? JsonObject, allowMuxed = true) }
+        return muxed.mapNotNull {
+            parseCandidate(it as? JsonObject, allowMuxed = true, playerJsScript = playerJsScript, cpn = cpn, poToken = poToken)
+        }
     }
 
-    private fun parseCandidate(obj: JsonObject?, allowMuxed: Boolean): AudioCandidate? {
+    private fun parseCandidate(
+        obj: JsonObject?,
+        allowMuxed: Boolean,
+        playerJsScript: String?,
+        cpn: String,
+        poToken: String?,
+    ): AudioCandidate? {
         if (obj == null) return null
-        val directUrl = obj.str("url")
-        if (directUrl.isBlank()) return null
-
         val mimeRaw = obj.str("mimeType")
         val isAudioOnly = mimeRaw.startsWith("audio/", ignoreCase = true)
         if (!allowMuxed && !isAudioOnly) return null
+
+        val rawDirectUrl = obj.str("url")
+        var resolvedUrl = if (rawDirectUrl.isNotBlank()) {
+            rawDirectUrl
+        } else {
+            val cipherRaw = obj.str("signatureCipher").ifBlank { obj.str("cipher") }
+            if (cipherRaw.isBlank()) return null
+            resolveCipherUrl(cipherRaw, playerJsScript) ?: return null
+        }
+
+        if (!resolvedUrl.startsWith("https://", ignoreCase = true)) return null
+        resolvedUrl = appendMissingQueryParam(resolvedUrl, "cpn", cpn)
+        if (!poToken.isNullOrBlank()) {
+            resolvedUrl = appendMissingQueryParam(resolvedUrl, "pot", URLEncoder.encode(poToken, "UTF-8"))
+        }
 
         val itag = obj["itag"]?.jsonPrimitive?.intOrNull ?: 0
         val lowerMime = mimeRaw.lowercase(Locale.US)
@@ -444,7 +640,7 @@ class InnerTubeClient {
             ?: obj["contentLength"]?.jsonPrimitive?.longOrNull
 
         return AudioCandidate(
-            url = directUrl,
+            url = resolvedUrl,
             itag = itag,
             mimeType = mimeRaw.substringBefore(';').ifBlank { if (isOpus) "audio/webm" else "audio/mp4" },
             codec = codecLabel,
@@ -455,6 +651,150 @@ class InnerTubeClient {
             channelCount = channels,
             contentLength = contentLength,
         )
+    }
+
+    private fun resolveCipherUrl(cipherRaw: String, playerJsScript: String?): String? {
+        val params = parseFormEncodedMap(cipherRaw)
+        val baseUrl = params["url"] ?: return null
+        val encSig = params["s"] ?: return baseUrl
+        val sigParamName = params["sp"]?.takeIf { it.isNotBlank() } ?: "signature"
+        val script = playerJsScript?.takeIf { it.isNotBlank() } ?: return null
+        val decodedSig = deobfuscateSignature(encSig, script) ?: return null
+        val encodedSig = URLEncoder.encode(decodedSig, "UTF-8")
+        return appendOrReplaceQueryParam(baseUrl, sigParamName, encodedSig)
+    }
+
+    private fun parseFormEncodedMap(raw: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for (pair in raw.split('&')) {
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx <= 0) continue
+            val k = runCatching { URLDecoder.decode(pair.substring(0, eqIdx), "UTF-8") }.getOrNull() ?: continue
+            val v = runCatching { URLDecoder.decode(pair.substring(eqIdx + 1), "UTF-8") }.getOrNull() ?: ""
+            out[k] = v
+        }
+        return out
+    }
+
+    private fun appendMissingQueryParam(url: String, key: String, encodedOrSafeValue: String): String {
+        val marker1 = "?$key="
+        val marker2 = "&$key="
+        if (url.contains(marker1) || url.contains(marker2)) return url
+        val sep = if ('?' in url) '&' else '?'
+        return "$url$sep$key=$encodedOrSafeValue"
+    }
+
+    private fun appendOrReplaceQueryParam(url: String, key: String, value: String): String {
+        val regex = Regex("""([?&])${Regex.escape(key)}=[^&]*""")
+        return if (regex.containsMatchIn(url)) {
+            regex.replace(url) { "${it.groupValues[1]}$key=$value" }
+        } else {
+            val sep = if ('?' in url) '&' else '?'
+            "$url$sep$key=$value"
+        }
+    }
+
+    /**
+     * Evaluates basic JS signature swap/reverse/splice helper steps found in player scripts.
+     */
+    private fun deobfuscateSignature(obfuscatedSig: String, script: String): String? {
+        val fnName = SIG_FN_PATTERNS.firstNotNullOfOrNull { pat ->
+            pat.find(script)?.groupValues?.getOrNull(1)
+        } ?: return null
+
+        val body = extractFunctionBody(script, fnName) ?: return null
+        val helperName = Regex("""([A-Za-z0-9_$]{2,})\.[A-Za-z0-9_$]{2,}\(""").find(body)?.groupValues?.getOrNull(1)
+            ?: return null
+        val helperBlock = extractObjectLiteral(script, helperName) ?: return null
+        val helperOps = parseHelperOperations(helperBlock)
+        if (helperOps.isEmpty()) return null
+
+        val chars = obfuscatedSig.toCharArray().toMutableList()
+        val callPattern = Regex("""${Regex.escape(helperName)}\.([A-Za-z0-9_$]+)\([^,)]*,\s*(\d+)\)""")
+        var matchedStep = false
+        for (match in callPattern.findAll(body)) {
+            val method = match.groupValues[1]
+            val arg = match.groupValues[2].toIntOrNull() ?: continue
+            val op = helperOps[method] ?: continue
+            matchedStep = true
+            when (op) {
+                SigTransformOp.REVERSE -> chars.reverse()
+                SigTransformOp.SPLICE -> {
+                    val count = arg.coerceIn(0, chars.size)
+                    repeat(count) { if (chars.isNotEmpty()) chars.removeAt(0) }
+                }
+                SigTransformOp.SWAP -> {
+                    if (chars.isNotEmpty()) {
+                        val idx = arg % chars.size
+                        val tmp = chars[0]
+                        chars[0] = chars[idx]
+                        chars[idx] = tmp
+                    }
+                }
+            }
+        }
+        return if (matchedStep) chars.joinToString("") else null
+    }
+
+    private enum class SigTransformOp { REVERSE, SPLICE, SWAP }
+
+    private fun extractFunctionBody(script: String, fnName: String): String? {
+        val escaped = Regex.escape(fnName)
+        val anchor = Regex("""(?:var\s+|[,;\n]\s*)?$escaped\s*=\s*function\([^)]*\)\s*\{""")
+        val m = anchor.find(script) ?: return null
+        val start = m.range.last + 1
+        var depth = 1
+        var i = start
+        while (i < script.length && depth > 0) {
+            when (script[i]) {
+                '{' -> depth++
+                '}' -> depth--
+            }
+            i++
+        }
+        return if (depth == 0) script.substring(start, i - 1) else null
+    }
+
+    private fun extractObjectLiteral(script: String, objName: String): String? {
+        val escaped = Regex.escape(objName)
+        val anchor = Regex("""(?:var\s+|let\s+|const\s+)$escaped\s*=\s*\{""")
+        val m = anchor.find(script) ?: return null
+        val start = m.range.last + 1
+        var depth = 1
+        var i = start
+        while (i < script.length && depth > 0) {
+            when (script[i]) {
+                '{' -> depth++
+                '}' -> depth--
+            }
+            i++
+        }
+        return if (depth == 0) script.substring(start, i - 1) else null
+    }
+
+    private fun parseHelperOperations(helperBlock: String): Map<String, SigTransformOp> {
+        val ops = HashMap<String, SigTransformOp>()
+        val entryPattern = Regex("""([A-Za-z0-9_$]+)\s*:\s*function\([^)]*\)\s*\{([^}]*)\}""")
+        for (match in entryPattern.findAll(helperBlock)) {
+            val name = match.groupValues[1]
+            val body = match.groupValues[2]
+            val op = when {
+                ".reverse(" in body -> SigTransformOp.REVERSE
+                ".splice(" in body -> SigTransformOp.SPLICE
+                "%" in body && "length" in body -> SigTransformOp.SWAP
+                else -> null
+            }
+            if (op != null) ops[name] = op
+        }
+        return ops
+    }
+
+    private fun generateRandomToken(length: Int): String {
+        val sb = StringBuilder(length)
+        repeat(length) {
+            sb.append(NONCE_ALPHABET[random.nextInt(NONCE_ALPHABET.length)])
+        }
+        return sb.toString()
     }
 
     internal fun rankCandidatesForQuality(
@@ -489,18 +829,14 @@ class InnerTubeClient {
     private fun probeStreamUrl(
         url: String,
         headers: Map<String, String>,
-        contentLength: Long?,
     ): Boolean {
-        val startOffset = if (contentLength != null && contentLength > 1_100_000L) 1_048_576L else 0L
-        val endOffset = startOffset + 32_767L
-        val range = "bytes=$startOffset-$endOffset"
         return runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 4_000
-                readTimeout = 5_000
+                connectTimeout = 1_800
+                readTimeout = 2_000
                 instanceFollowRedirects = true
-                setRequestProperty("Range", range)
+                setRequestProperty("Range", "bytes=0-65535")
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             try {
@@ -534,7 +870,14 @@ class InnerTubeClient {
                 if (eldest != null) streamCache.remove(eldest.key)
             }
         }
-        streamCache[key] = CachedStream(stream, nowMs + STREAM_CACHE_TTL_MS)
+        val expireParamSec = STREAM_EXPIRE_REGEX.find(stream.url)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val expiresAt = if (expireParamSec != null && expireParamSec > 0L) {
+            val urlExpireMs = (expireParamSec * 1000L) - STREAM_EXPIRY_SAFETY_MARGIN_MS
+            urlExpireMs.coerceIn(nowMs + MIN_STREAM_CACHE_TTL_MS, nowMs + STREAM_CACHE_TTL_MS)
+        } else {
+            nowMs + STREAM_CACHE_TTL_MS
+        }
+        streamCache[key] = CachedStream(stream, expiresAt)
     }
 
     private suspend fun postWithRetry(
@@ -684,14 +1027,20 @@ class InnerTubeClient {
     companion object {
         private const val MUSIC_ORIGIN = "https://music.youtube.com"
         private const val MUSIC_API_BASE = "https://music.youtube.com/youtubei/v1"
+        private const val GOOGLEAPIS_HOST = "https://youtubei.googleapis.com"
         private const val WEB_REMIX_CLIENT_ID = "67"
         private const val DEFAULT_WEB_REMIX_VERSION = "1.20261124.13.00"
         private const val WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
-        private const val STREAM_CACHE_TTL_MS = 20L * 60L * 1000L
+        private const val SESSION_TTL_MS = 15L * 60L * 1000L
+        private const val STREAM_CACHE_TTL_MS = 18L * 60L * 1000L
+        private const val MIN_STREAM_CACHE_TTL_MS = 45_000L
+        private const val STREAM_EXPIRY_SAFETY_MARGIN_MS = 90_000L
         private const val MAX_STREAM_CACHE_SIZE = 48
+        private const val NONCE_ALPHABET =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
         private val OPUS_ITAGS = setOf(249, 250, 251, 774)
         private val M4A_ITAGS = setOf(139, 140, 141)
@@ -706,19 +1055,39 @@ class InnerTubeClient {
         private val SHELL_JS_URL_REGEX: Regex by lazy {
             Regex(""""jsUrl"\s*:\s*"([^"]+)"""")
         }
-        private val PLAYER_STS_REGEX: Regex by lazy { Regex("""signatureTimestamp:(\d+)""") }
+        private val PLAYER_STS_REGEX: Regex by lazy { Regex("""signatureTimestamp[=:](\d+)""") }
+        private val IFRAME_PLAYER_HASH_REGEX: Regex by lazy { Regex("""player\\/([a-z0-9]{8})\\/""") }
+        private val STREAM_EXPIRE_REGEX: Regex by lazy { Regex("""[?&]expire=(\d+)""") }
+
+        private val SIG_FN_PATTERNS: List<Regex> by lazy {
+            listOf(
+                Regex("""\bm=([a-zA-Z0-9$]{2,})\(decodeURIComponent\(h\.s\)\)"""),
+                Regex("""\bc&&\(c=([a-zA-Z0-9$]{2,})\(decodeURIComponent\(c\)\)"""),
+                Regex("""(?:\b|[^a-zA-Z0-9$])([a-zA-Z0-9$]{2,})\s*=\s*function\(\s*a\s*\)\s*\{\s*a\s*=\s*a\.split\(\s*""\s*\)"""),
+            )
+        }
 
         private val PLAYER_PROFILES: List<PlayerProfile> by lazy {
             listOf(
                 PlayerProfile(
-                    id = "WEB_REMIX",
-                    clientId = WEB_REMIX_CLIENT_ID,
-                    clientName = "WEB_REMIX",
-                    clientVersion = null,
-                    userAgent = WEB_USER_AGENT,
-                    origin = MUSIC_ORIGIN,
-                    endpointHost = MUSIC_ORIGIN,
-                    includeSts = true,
+                    id = "VISIONOS",
+                    clientId = "101",
+                    clientName = "VISIONOS",
+                    clientVersion = "1.04",
+                    userAgent = "com.google.visionos.youtube/1.04" +
+                        "(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)",
+                    origin = null,
+                    endpointHost = GOOGLEAPIS_HOST,
+                    useApiFormatHeader = true,
+                    includeQueryIds = true,
+                    extraClientFields = mapOf(
+                        "clientScreen" to JsonPrimitive("WATCH"),
+                        "platform" to JsonPrimitive("MOBILE"),
+                        "deviceMake" to JsonPrimitive("Apple"),
+                        "deviceModel" to JsonPrimitive("RealityDevice17,1"),
+                        "osName" to JsonPrimitive("visionOS"),
+                        "osVersion" to JsonPrimitive("26.6.0.23O770"),
+                    ),
                 ),
                 PlayerProfile(
                     id = "ANDROID_VR",
@@ -728,12 +1097,30 @@ class InnerTubeClient {
                     userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 " +
                         "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
                     origin = null,
-                    endpointHost = MUSIC_ORIGIN,
+                    endpointHost = GOOGLEAPIS_HOST,
+                    useApiFormatHeader = true,
                     extraClientFields = mapOf(
+                        "platform" to JsonPrimitive("MOBILE"),
                         "deviceMake" to JsonPrimitive("Oculus"),
                         "deviceModel" to JsonPrimitive("Quest 3"),
                         "osName" to JsonPrimitive("Android"),
                         "osVersion" to JsonPrimitive("12L"),
+                    ),
+                ),
+                PlayerProfile(
+                    id = "ANDROID_MUSIC",
+                    clientId = "21",
+                    clientName = "ANDROID_MUSIC",
+                    clientVersion = "7.29.52",
+                    userAgent = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
+                    origin = null,
+                    endpointHost = GOOGLEAPIS_HOST,
+                    useApiFormatHeader = true,
+                    extraClientFields = mapOf(
+                        "platform" to JsonPrimitive("MOBILE"),
+                        "osName" to JsonPrimitive("Android"),
+                        "osVersion" to JsonPrimitive("14"),
+                        "androidSdkVersion" to JsonPrimitive(34),
                     ),
                 ),
                 PlayerProfile(
@@ -743,27 +1130,14 @@ class InnerTubeClient {
                     clientVersion = "21.29.1",
                     userAgent = "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
                     origin = null,
-                    endpointHost = MUSIC_ORIGIN,
+                    endpointHost = GOOGLEAPIS_HOST,
+                    useApiFormatHeader = true,
                     extraClientFields = mapOf(
+                        "platform" to JsonPrimitive("MOBILE"),
                         "deviceMake" to JsonPrimitive("Apple"),
                         "deviceModel" to JsonPrimitive("iPhone16,2"),
                         "osName" to JsonPrimitive("iOS"),
                         "osVersion" to JsonPrimitive("18.5"),
-                    ),
-                ),
-                PlayerProfile(
-                    id = "ANDROID",
-                    clientId = "3",
-                    clientName = "ANDROID",
-                    clientVersion = "21.26.364",
-                    userAgent = "com.google.android.youtube/21.26.364 " +
-                        "(Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip",
-                    origin = null,
-                    endpointHost = "https://www.youtube.com",
-                    extraClientFields = mapOf(
-                        "androidSdkVersion" to JsonPrimitive(35),
-                        "osName" to JsonPrimitive("Android"),
-                        "osVersion" to JsonPrimitive("15"),
                     ),
                 ),
                 PlayerProfile(
@@ -774,7 +1148,18 @@ class InnerTubeClient {
                     userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
                     origin = "https://www.youtube.com",
                     endpointHost = "https://www.youtube.com",
+                    includeSts = true,
                     thirdPartyEmbedUrl = "https://www.youtube.com",
+                ),
+                PlayerProfile(
+                    id = "WEB_REMIX",
+                    clientId = WEB_REMIX_CLIENT_ID,
+                    clientName = "WEB_REMIX",
+                    clientVersion = null,
+                    userAgent = WEB_USER_AGENT,
+                    origin = MUSIC_ORIGIN,
+                    endpointHost = MUSIC_ORIGIN,
+                    includeSts = true,
                 ),
             )
         }

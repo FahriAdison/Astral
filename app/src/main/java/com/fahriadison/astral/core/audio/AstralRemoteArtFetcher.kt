@@ -193,7 +193,7 @@ class AstralRemoteArtFetcher(
                 connectTimeout = 5_000
                 readTimeout = 8_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Astral/0.5.0")
+                setRequestProperty("User-Agent", "Astral/${com.fahriadison.astral.BuildConfig.VERSION_NAME}")
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             return try {

@@ -17,7 +17,6 @@ data class UserPreferences(
     val includedFolders: Set<String> = emptySet(),
     val excludedFolders: Set<String> = emptySet(),
     val pauseOnHeadsetDisconnect: Boolean = true,
-    val gaplessPlayback: Boolean = true,
     val rememberLastQueue: Boolean = true,
     val lastQueueTrackIds: List<String> = emptyList(),
     val lastOriginalQueueTrackIds: List<String> = emptyList(),
@@ -36,4 +35,5 @@ data class UserPreferences(
     val ytAudioQualityWifi: StreamAudioQuality = StreamAudioQuality.HIGH,
     val ytAudioQualityCellular: StreamAudioQuality = StreamAudioQuality.MEDIUM,
     val onlineServers: List<OnlineServerConfig> = emptyList(),
+    val ignoredUpdateVersion: String? = null,
 )

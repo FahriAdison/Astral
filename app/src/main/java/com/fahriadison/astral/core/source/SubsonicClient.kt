@@ -289,7 +289,7 @@ class SubsonicClient {
             requestMethod = "GET"
             connectTimeout = 6_000
             readTimeout = 12_000
-            setRequestProperty("User-Agent", "Astral/0.5.0")
+            setRequestProperty("User-Agent", "Astral/${com.fahriadison.astral.BuildConfig.VERSION_NAME}")
             setRequestProperty("Accept", "application/json")
         }
         return try {

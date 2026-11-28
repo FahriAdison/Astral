@@ -1,7 +1,16 @@
 package com.fahriadison.astral.feature.settings
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,20 +21,31 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -41,8 +61,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fahriadison.astral.BuildConfig
 import com.fahriadison.astral.core.designsystem.AstralColors
@@ -55,12 +83,15 @@ import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.AudioOutputRouteType
+import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqPresets
-import com.fahriadison.astral.core.model.SleepTimerState
-import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
+import com.fahriadison.astral.core.updater.ApkInstallLaunchResult
+import com.fahriadison.astral.core.updater.AppUpdateStatus
+import com.fahriadison.astral.core.updater.AppUpdaterUiState
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import java.text.SimpleDateFormat
@@ -83,22 +114,36 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     eqConfig: EqConfig = EqConfig(),
-    sleepTimerState: SleepTimerState = SleepTimerState(),
     onOpenEqualizer: () -> Unit = {},
-    onOpenSleepTimer: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     var folderDialogType by rememberSaveable { mutableStateOf<FolderRuleType?>(null) }
     var showOnlineDialog by rememberSaveable { mutableStateOf(false) }
     var editingServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var installStatusNote by rememberSaveable { mutableStateOf<String?>(null) }
 
     val usbDacStatus by viewModel.usbDacStatus.collectAsStateWithLifecycle()
+    val audioPipelineStatus by viewModel.audioPipelineStatus.collectAsStateWithLifecycle()
     val onlineServers by viewModel.onlineServers.collectAsStateWithLifecycle()
     val isSyncingOnline by viewModel.isSyncingOnline.collectAsStateWithLifecycle()
     val onlineSyncError by viewModel.onlineSyncError.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val prefs = uiState.preferences
 
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.refreshAudioOutputState()
+    }
+
+    val unknownSourceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.onInstallPermissionReturned()
+    }
+
     LaunchedEffect(Unit) {
-        viewModel.refreshUsbDacState()
+        viewModel.refreshAudioOutputState()
     }
 
     LazyColumn(
@@ -127,7 +172,7 @@ fun SettingsScreen(
                         style = AstralTypography.DisplayTitle,
                     )
                     Text(
-                        text = "OBSIDIAN STUDIO · PREFERENSI LOKAL",
+                        text = "OBSIDIAN STUDIO · AUDIO & SUMBER",
                         style = AstralTypography.TechBadgeMono,
                     )
                 }
@@ -184,7 +229,7 @@ fun SettingsScreen(
         }
 
         item(key = "dsp_tools") {
-            SectionTitle(title = "Audio DSP & Kontrol Waktu")
+            SectionTitle(title = "Audio DSP & Equalizer")
             Spacer(modifier = Modifier.height(AstralSpacing.Sm))
             val activePresetName = EqPresets.BUILT_INS
                 .firstOrNull { it.id == eqConfig.presetId }?.name
@@ -200,28 +245,26 @@ fun SettingsScreen(
                     icon = Icons.Rounded.GraphicEq,
                     onClick = onOpenEqualizer,
                 )
+            }
+        }
+
+        item(key = "audio_output") {
+            SectionTitle(title = "Output Audio & Hi-Res")
+            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+            AstralSurfaceCard {
+                ActiveOutputRouteBlock(
+                    pipeline = audioPipelineStatus,
+                    onRequestBluetoothPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        }
+                    },
+                )
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = AstralSpacing.Sm),
                     thickness = AstralShapeTokens.HairlineStroke,
                     color = AstralColors.BorderSubtle,
                 )
-                SettingActionRow(
-                    title = "Sleep Timer",
-                    description = when (sleepTimerState.type) {
-                        SleepTimerType.OFF -> "Nonaktif · Hentikan pemutaran otomatis"
-                        SleepTimerType.DURATION -> "Aktif · Target ${sleepTimerState.durationMinutes} menit"
-                        SleepTimerType.END_OF_TRACK -> "Aktif · Berhenti setelah lagu ini"
-                    },
-                    icon = Icons.Rounded.Bedtime,
-                    onClick = onOpenSleepTimer,
-                )
-            }
-        }
-
-        item(key = "usb_dac") {
-            SectionTitle(title = "Output Audio & USB DAC")
-            Spacer(modifier = Modifier.height(AstralSpacing.Sm))
-            AstralSurfaceCard {
                 SettingToggleRow(
                     title = "Mode Bit-Perfect USB DAC",
                     description = "Rute audio PCM langsung ke USB DAC lewat AAudio Exclusive atau USB Mixer bila kompatibel.",
@@ -294,11 +337,16 @@ fun SettingsScreen(
                     color = AstralColors.BorderSubtle,
                     modifier = Modifier.padding(vertical = AstralSpacing.Md),
                 )
-                Text(
-                    text = "Server Musik Pribadi",
-                    style = AstralTypography.TrackTitleList,
+                SettingToggleRow(
+                    title = "Lirik Online (LrcLib)",
+                    description = "Ambil lirik tersinkronisasi dari lrclib.net bila .lrc lokal atau tag tersemat tidak ditemukan.",
+                    checked = prefs.onlineLyricsEnabled,
+                    onCheckedChange = viewModel::setOnlineLyricsEnabled,
                 )
-                Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                HorizontalDivider(
+                    color = AstralColors.BorderSubtle,
+                    modifier = Modifier.padding(vertical = AstralSpacing.Md),
+                )
                 OnlineSourcesSection(
                     servers = onlineServers,
                     isSyncing = isSyncingOnline,
@@ -439,38 +487,16 @@ fun SettingsScreen(
                     color = AstralColors.BorderSubtle,
                 )
                 SettingToggleRow(
-                    title = "Gapless playback",
-                    description = "Transisi antar trek tanpa jeda hening tambahan.",
-                    checked = prefs.gaplessPlayback,
-                    onCheckedChange = viewModel::setGaplessPlayback,
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
-                    thickness = AstralShapeTokens.HairlineStroke,
-                    color = AstralColors.BorderSubtle,
-                )
-                SettingToggleRow(
                     title = "Ingat antrean terakhir",
                     description = "Simpan posisi lagu terakhir untuk Continue Listening.",
                     checked = prefs.rememberLastQueue,
                     onCheckedChange = viewModel::setRememberLastQueue,
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
-                    thickness = AstralShapeTokens.HairlineStroke,
-                    color = AstralColors.BorderSubtle,
-                )
-                SettingToggleRow(
-                    title = "Lirik Online (LrcLib)",
-                    description = "Ambil lirik tersinkronisasi dari lrclib.net bila .lrc lokal atau tag tersemat tidak ditemukan. Judul lagu dan nama artis dikirim ke lrclib.net untuk pencocokan.",
-                    checked = prefs.onlineLyricsEnabled,
-                    onCheckedChange = viewModel::setOnlineLyricsEnabled,
-                )
             }
         }
 
         item(key = "about") {
-            SectionTitle(title = "Tentang Aplikasi")
+            SectionTitle(title = "Tentang Aplikasi & Pembaruan")
             Spacer(modifier = Modifier.height(AstralSpacing.Sm))
             AstralSurfaceCard {
                 Text(
@@ -484,8 +510,55 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(AstralSpacing.Xs))
                 Text(
-                    text = "Pemutar audio lokal, USB DAC Bit-Perfect, serta streaming YouTube Music & server pribadi Android Native berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
+                    text = "Pemutar audio lokal, USB DAC Bit-Perfect, Bluetooth Hi-Res, serta streaming YouTube Music & server pribadi berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
                     style = AstralTypography.SubtitleMeta,
+                )
+                HorizontalDivider(
+                    color = AstralColors.BorderSubtle,
+                    modifier = Modifier.padding(vertical = AstralSpacing.Md),
+                )
+                AppUpdaterSectionBlock(
+                    state = appUpdateState,
+                    ignoredVersion = prefs.ignoredUpdateVersion,
+                    installStatusNote = installStatusNote,
+                    onCheckUpdates = {
+                        installStatusNote = null
+                        viewModel.checkForUpdates()
+                    },
+                    onDownloadApk = {
+                        installStatusNote = null
+                        viewModel.downloadUpdateApk()
+                    },
+                    onInstallApk = {
+                        installStatusNote = null
+                        when (val launch = viewModel.buildUpdateInstallLaunch(context)) {
+                            is ApkInstallLaunchResult.ReadyIntent -> {
+                                runCatching { context.startActivity(launch.intent) }
+                                    .onFailure { err ->
+                                        installStatusNote = err.message ?: "Gagal membuka pemasang paket."
+                                    }
+                            }
+                            is ApkInstallLaunchResult.NeedsUnknownSourcePermission -> {
+                                installStatusNote = "Izinkan instalasi dari sumber tidak dikenal pada Pengaturan, lalu ketuk Pasang Pembaruan."
+                                runCatching { unknownSourceLauncher.launch(launch.settingsIntent) }
+                                    .onFailure {
+                                        installStatusNote = "Buka Pengaturan Keamanan untuk mengizinkan pemasangan APK."
+                                    }
+                            }
+                            is ApkInstallLaunchResult.Failure -> {
+                                installStatusNote = launch.message
+                            }
+                        }
+                    },
+                    onOpenReleasePage = { url ->
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                    onIgnoreVersion = viewModel::ignoreUpdateVersion,
+                    onRestoreIgnoredVersion = viewModel::clearIgnoredUpdateVersion,
                 )
                 HorizontalDivider(
                     color = AstralColors.BorderSubtle,
@@ -545,6 +618,393 @@ fun SettingsScreen(
                 viewModel.saveOnlineServer(id, type, srvName, url, user, pass)
             },
         )
+    }
+}
+
+@Composable
+private fun ActiveOutputRouteBlock(
+    pipeline: AudioPipelineStatus,
+    onRequestBluetoothPermission: () -> Unit,
+) {
+    val bt = pipeline.bluetoothStatus
+    val icon = when (pipeline.outputRouteType) {
+        AudioOutputRouteType.USB_DAC -> Icons.Rounded.Usb
+        AudioOutputRouteType.BLUETOOTH_A2DP,
+        AudioOutputRouteType.BLUETOOTH_LE -> Icons.Rounded.Bluetooth
+        AudioOutputRouteType.WIRED_HEADSET -> Icons.Rounded.Headphones
+        else -> Icons.Rounded.Speaker
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (bt.isHiResCodec || pipeline.outputRouteType == AudioOutputRouteType.USB_DAC) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    AstralColors.TextSecondary
+                },
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = pipeline.outputDeviceName,
+                    style = AstralTypography.TrackTitleList,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${pipeline.outputTransportLabel} · ${pipeline.resamplerStatus}",
+                    style = AstralTypography.SubtitleMeta,
+                    color = AstralColors.TextSecondary,
+                )
+                if (bt.isConnected) {
+                    val streamDetail = buildList {
+                        add(if (bt.isHiResCodec) "${bt.codecName} (Hi-Res)" else bt.codecName)
+                        bt.negotiatedSampleRateHz?.let { rate ->
+                            add(if (rate % 1000 == 0) "${rate / 1000} kHz" else String.format(Locale.US, "%.1f kHz", rate / 1000.0))
+                        }
+                        bt.negotiatedBitsPerSample?.let { bits -> add("$bits-bit") }
+                        bt.qualityLabel?.let(::add)
+                    }.joinToString(" · ")
+                    Text(
+                        text = streamDetail,
+                        style = AstralTypography.TechBadgeMono,
+                        color = if (bt.isHiResCodec) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
+                    )
+                    if (!bt.fallbackNote.isNullOrBlank()) {
+                        Text(
+                            text = bt.fallbackNote,
+                            style = AstralTypography.SubtitleMeta,
+                        )
+                    }
+                    if (bt.supportedCodecs.isNotEmpty()) {
+                        Text(
+                            text = "Didukung headset: ${bt.supportedCodecs.joinToString(" · ")}",
+                            style = AstralTypography.TechBadgeMono,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (bt.needsBluetoothPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AstralSecondaryButton(
+                text = "Izinkan Status Codec Bluetooth",
+                icon = Icons.Rounded.Bluetooth,
+                onClick = onRequestBluetoothPermission,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppUpdaterSectionBlock(
+    state: AppUpdaterUiState,
+    ignoredVersion: String?,
+    installStatusNote: String?,
+    onCheckUpdates: () -> Unit,
+    onDownloadApk: () -> Unit,
+    onInstallApk: () -> Unit,
+    onOpenReleasePage: (String) -> Unit,
+    onIgnoreVersion: (String) -> Unit,
+    onRestoreIgnoredVersion: () -> Unit,
+) {
+    val release = state.release
+    val isBusy = state.status == AppUpdateStatus.CHECKING || state.status == AppUpdateStatus.DOWNLOADING
+    val isIgnored = release != null &&
+        ignoredVersion != null &&
+        ignoredVersion == release.versionName &&
+        state.status == AppUpdateStatus.UPDATE_AVAILABLE
+
+    Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Pembaruan Aplikasi",
+                    style = AstralTypography.TrackTitleList,
+                )
+                Text(
+                    text = when (state.status) {
+                        AppUpdateStatus.IDLE -> "Periksa rilis terbaru secara manual dari GitHub FahriAdison/Astral."
+                        AppUpdateStatus.CHECKING -> "Memeriksa rilis terbaru di GitHub..."
+                        AppUpdateStatus.UP_TO_DATE -> "Sudah menggunakan versi terbaru (v${BuildConfig.VERSION_NAME})."
+                        AppUpdateStatus.UPDATE_AVAILABLE -> "Tersedia pembaruan v${release?.versionName ?: ""}."
+                        AppUpdateStatus.DOWNLOADING -> "Mengunduh paket pembaruan..."
+                        AppUpdateStatus.READY_TO_INSTALL -> "APK pembaruan siap dipasang."
+                        AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "Menunggu izin pemasangan aplikasi."
+                        AppUpdateStatus.ERROR -> state.errorMessage ?: "Gagal memeriksa pembaruan."
+                    },
+                    style = AstralTypography.SubtitleMeta,
+                    color = if (state.status == AppUpdateStatus.ERROR) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        AstralColors.TextSecondary
+                    },
+                )
+            }
+            if (state.status == AppUpdateStatus.CHECKING) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        AstralSecondaryButton(
+            text = if (state.status == AppUpdateStatus.CHECKING) {
+                "Memeriksa..."
+            } else {
+                "Periksa Pembaruan"
+            },
+            icon = Icons.Rounded.SystemUpdate,
+            enabled = !isBusy,
+            onClick = onCheckUpdates,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (isIgnored && release != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AstralShapeTokens.SmallCorner))
+                    .background(AstralColors.Surface2)
+                    .border(
+                        width = AstralShapeTokens.HairlineStroke,
+                        color = AstralColors.BorderSubtle,
+                        shape = RoundedCornerShape(AstralShapeTokens.SmallCorner),
+                    )
+                    .padding(horizontal = AstralSpacing.Md, vertical = AstralSpacing.Sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Versi ${release.versionName} diabaikan.",
+                    style = AstralTypography.SubtitleMeta,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onRestoreIgnoredVersion,
+                    modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                ) {
+                    Text("Tampilkan")
+                }
+            }
+        } else if (
+            release != null &&
+            (
+                state.status == AppUpdateStatus.UPDATE_AVAILABLE ||
+                    state.status == AppUpdateStatus.DOWNLOADING ||
+                    state.status == AppUpdateStatus.READY_TO_INSTALL ||
+                    state.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AstralShapeTokens.SmallCorner))
+                    .background(AstralColors.Surface2)
+                    .border(
+                        width = AstralShapeTokens.HairlineStroke,
+                        color = AstralColors.BorderSubtle,
+                        shape = RoundedCornerShape(AstralShapeTokens.SmallCorner),
+                    )
+                    .padding(AstralSpacing.Md),
+                verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = release.title.ifBlank { "Astral ${release.versionName}" },
+                        style = AstralTypography.TrackTitleList,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "v${release.versionName}",
+                        style = AstralTypography.TechBadgeMono.copy(color = MaterialTheme.colorScheme.primary),
+                    )
+                }
+
+                if (release.apkSizeBytes > 0L) {
+                    val mbText = String.format(Locale.US, "%.1f MB", release.apkSizeBytes / (1024.0 * 1024.0))
+                    Text(
+                        text = "${release.apkName ?: "APK"} · $mbText",
+                        style = AstralTypography.TechBadgeMono,
+                    )
+                }
+
+                Text(
+                    text = "CHANGELOG",
+                    style = AstralTypography.TechBadgeMono,
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 200.dp)
+                        .clip(RoundedCornerShape(AstralShapeTokens.SmallCorner))
+                        .background(AstralColors.Surface1)
+                        .border(
+                            width = AstralShapeTokens.HairlineStroke,
+                            color = AstralColors.BorderSubtle,
+                            shape = RoundedCornerShape(AstralShapeTokens.SmallCorner),
+                        )
+                        .padding(AstralSpacing.Sm)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = remember(release.changelog) { renderMarkdownLite(release.changelog) },
+                        style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+                    )
+                }
+
+                if (state.status == AppUpdateStatus.DOWNLOADING) {
+                    val fraction = state.downloadProgress
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = AstralColors.Surface1,
+                        )
+                        val curMb = String.format(Locale.US, "%.1f", state.downloadedBytes / (1024.0 * 1024.0))
+                        val totalMb = String.format(Locale.US, "%.1f", state.totalBytes / (1024.0 * 1024.0))
+                        Text(
+                            text = "Mengunduh APK: $curMb MB / $totalMb MB (${(fraction * 100).toInt()}%)",
+                            style = AstralTypography.TechBadgeMono,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = AstralColors.Surface1,
+                        )
+                    }
+                } else if (
+                    state.status == AppUpdateStatus.READY_TO_INSTALL ||
+                    state.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+                ) {
+                    AstralPrimaryButton(
+                        text = "Pasang Pembaruan",
+                        icon = Icons.Rounded.SystemUpdate,
+                        onClick = onInstallApk,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (release.apkUrl != null) {
+                    AstralPrimaryButton(
+                        text = "Unduh APK",
+                        icon = Icons.Rounded.Download,
+                        onClick = onDownloadApk,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    AstralSecondaryButton(
+                        text = "Buka Halaman Rilis",
+                        onClick = { onOpenReleasePage(release.htmlUrl) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (!installStatusNote.isNullOrBlank()) {
+                    Text(
+                        text = installStatusNote,
+                        style = AstralTypography.SubtitleMeta,
+                        color = AstralColors.TextSecondary,
+                    )
+                }
+
+                if (state.status == AppUpdateStatus.UPDATE_AVAILABLE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = { onIgnoreVersion(release.versionName) },
+                            modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                        ) {
+                            Text(
+                                text = "Abaikan Versi Ini",
+                                style = AstralTypography.SubtitleMeta,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun renderMarkdownLite(raw: String): AnnotatedString {
+    val normalized = raw.replace("\r\n", "\n").trim()
+    if (normalized.isEmpty()) return AnnotatedString("")
+    return buildAnnotatedString {
+        val lines = normalized.lines()
+        lines.forEachIndexed { idx, line ->
+            val trimmed = line.trimStart()
+            when {
+                trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
+                    val headingText = trimmed.dropWhile { it == '#' }.trimStart()
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = AstralColors.TextPrimary)) {
+                        appendInlineMarkdown(headingText)
+                    }
+                }
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                    append("• ")
+                    appendInlineMarkdown(trimmed.drop(2))
+                }
+                else -> appendInlineMarkdown(line)
+            }
+            if (idx < lines.lastIndex) {
+                append('\n')
+            }
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(text: String) {
+    var i = 0
+    val n = text.length
+    while (i < n) {
+        if (i + 1 < n && text[i] == '*' && text[i + 1] == '*') {
+            val end = text.indexOf("**", startIndex = i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    append(text.substring(i + 2, end))
+                }
+                i = end + 2
+                continue
+            }
+        }
+        if (text[i] == '`') {
+            val end = text.indexOf('`', startIndex = i + 1)
+            if (end > i + 1) {
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = AstralColors.Surface2,
+                    ),
+                ) {
+                    append(text.substring(i + 1, end))
+                }
+                i = end + 1
+                continue
+            }
+        }
+        append(text[i])
+        i++
     }
 }
 

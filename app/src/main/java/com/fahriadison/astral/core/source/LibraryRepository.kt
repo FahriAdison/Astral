@@ -12,7 +12,6 @@ import com.fahriadison.astral.core.database.entity.toDomain
 import com.fahriadison.astral.core.datastore.UserPreferences
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.model.AudioSpec
-import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.FolderNode
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.ScanSummary
@@ -37,7 +36,6 @@ class LibraryRepository(
     private val scanMutex = Mutex()
 
     val preferences: Flow<UserPreferences> = preferencesRepository.preferences
-    val eqConfigFlow: Flow<EqConfig> = preferencesRepository.eqConfigFlow
     val totalListenedMsFlow: Flow<Long> = preferencesRepository.totalListenedMsFlow
 
     val allTracks: Flow<List<Track>> = trackDao.observeAllTracks()
@@ -207,18 +205,6 @@ class LibraryRepository(
                 album = album,
             )
         }
-    }
-
-    suspend fun addListenedMs(deltaMs: Long) {
-        preferencesRepository.addListenedMs(deltaMs)
-    }
-
-    suspend fun setEqConfig(config: EqConfig) {
-        preferencesRepository.setEqConfig(config)
-    }
-
-    suspend fun resetEqConfig(keepEnabled: Boolean = true) {
-        preferencesRepository.resetEqConfig(keepEnabled)
     }
 
     suspend fun recordPlay(trackId: String) {

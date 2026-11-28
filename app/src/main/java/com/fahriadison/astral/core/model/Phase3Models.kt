@@ -37,6 +37,51 @@ data class UsbDacRuntimeStatus(
     val statusMessage: String = "USB DAC tidak terhubung",
 )
 
+enum class AudioOutputRouteType(val label: String) {
+    SPEAKER("Speaker Internal"),
+    WIRED_HEADSET("Headset Kabel"),
+    USB_DAC("USB Audio DAC"),
+    BLUETOOTH_A2DP("Bluetooth A2DP"),
+    BLUETOOTH_LE("Bluetooth LE Audio"),
+    HDMI_OR_LINE("HDMI / Line Out"),
+    UNKNOWN("Perangkat Audio Sistem"),
+}
+
+@Immutable
+data class BluetoothCodecRuntimeStatus(
+    val isConnected: Boolean = false,
+    val deviceName: String? = null,
+    val codecName: String = "Tidak terhubung",
+    val isHiResCodec: Boolean = false,
+    val negotiatedSampleRateHz: Int? = null,
+    val negotiatedBitsPerSample: Int? = null,
+    val channelMode: String? = null,
+    val qualityLabel: String? = null,
+    val supportedCodecs: List<String> = emptyList(),
+    val needsBluetoothPermission: Boolean = false,
+    val fallbackNote: String? = null,
+)
+
+@Immutable
+data class AudioPipelineStatus(
+    val decoderName: String? = null,
+    val audioTrackSampleRateHz: Int? = null,
+    val audioTrackEncoding: String? = null,
+    val audioTrackChannels: Int? = null,
+    val bufferSizeBytes: Int? = null,
+    val bufferDurationMs: Int? = null,
+    val isOffload: Boolean = false,
+    val isTunneling: Boolean = false,
+    val dspStatus: String = "Off",
+    val resamplerStatus: String = "Android Audio Mixer",
+    val outputDeviceName: String = "Speaker Internal",
+    val outputRouteType: AudioOutputRouteType = AudioOutputRouteType.SPEAKER,
+    val outputTransportLabel: String = "Internal Audio",
+    val supportedDeviceRates: List<Int> = emptyList(),
+    val supportedDeviceEncodings: List<String> = emptyList(),
+    val bluetoothStatus: BluetoothCodecRuntimeStatus = BluetoothCodecRuntimeStatus(),
+)
+
 enum class OnlineServerType(val label: String) {
     SUBSONIC("Navidrome / Subsonic"),
     JELLYFIN("Jellyfin"),

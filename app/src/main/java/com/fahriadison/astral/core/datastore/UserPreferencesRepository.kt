@@ -55,7 +55,6 @@ class UserPreferencesRepository(context: Context) {
                     includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
                     excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
                     pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
-                    gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
                     rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
                     lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
                     lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
@@ -80,6 +79,7 @@ class UserPreferencesRepository(context: Context) {
                         StreamAudioQuality.MEDIUM,
                     ),
                     onlineServers = decodeOnlineServers(prefs[Keys.ONLINE_SERVERS_JSON]),
+                    ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION],
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -164,8 +164,15 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.PAUSE_ON_HEADSET_DISCONNECT] = enabled }
     }
 
-    suspend fun setGaplessPlayback(enabled: Boolean) {
-        dataStore.edit { it[Keys.GAPLESS_PLAYBACK] = enabled }
+    suspend fun setIgnoredUpdateVersion(version: String?) {
+        dataStore.edit { prefs ->
+            val cleaned = version?.trim()?.takeIf { it.isNotBlank() }
+            if (cleaned == null) {
+                prefs.remove(Keys.IGNORED_UPDATE_VERSION)
+            } else {
+                prefs[Keys.IGNORED_UPDATE_VERSION] = cleaned
+            }
+        }
     }
 
     suspend fun setRememberLastQueue(enabled: Boolean) {
@@ -220,16 +227,6 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.EQ_PRESET_ID] = config.presetId
             prefs[Keys.EQ_BANDS_JSON] = json.encodeToString(clampedBands)
             prefs[Keys.EQ_PREAMP_DB] = clampedPreamp
-        }
-    }
-
-    suspend fun resetEqConfig(keepEnabled: Boolean = true) {
-        dataStore.edit { prefs ->
-            val currentEnabled = prefs[Keys.EQ_ENABLED] ?: false
-            prefs[Keys.EQ_ENABLED] = if (keepEnabled) currentEnabled else false
-            prefs[Keys.EQ_PRESET_ID] = EqPresets.Flat.id
-            prefs[Keys.EQ_BANDS_JSON] = json.encodeToString(EqConstants.FLAT_BANDS)
-            prefs[Keys.EQ_PREAMP_DB] = 0f
         }
     }
 
@@ -298,6 +295,9 @@ class UserPreferencesRepository(context: Context) {
         prefs.remove(Keys.LAST_QUEUE_INDEX)
         prefs.remove(Keys.LAST_TRACK_ID)
         prefs.remove(Keys.LAST_POSITION_MS)
+        prefs.remove(Keys.LAST_SHUFFLE_ENABLED)
+        prefs.remove(Keys.LAST_REPEAT_MODE)
+        prefs.remove(Keys.LAST_SOURCE_LABEL)
     }
 
     suspend fun setLastScanEpochMs(epochMs: Long) {
@@ -369,7 +369,6 @@ class UserPreferencesRepository(context: Context) {
         val INCLUDED_FOLDERS = stringSetPreferencesKey("included_folders")
         val EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")
         val PAUSE_ON_HEADSET_DISCONNECT = booleanPreferencesKey("pause_on_headset_disconnect")
-        val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
         val REMEMBER_LAST_QUEUE = booleanPreferencesKey("remember_last_queue")
         val LAST_QUEUE_IDS_JSON = stringPreferencesKey("last_queue_ids_json")
         val LAST_ORIGINAL_QUEUE_IDS_JSON = stringPreferencesKey("last_original_queue_ids_json")
@@ -391,5 +390,6 @@ class UserPreferencesRepository(context: Context) {
         val YT_AUDIO_QUALITY_WIFI = stringPreferencesKey("yt_audio_quality_wifi")
         val YT_AUDIO_QUALITY_CELLULAR = stringPreferencesKey("yt_audio_quality_cellular")
         val ONLINE_SERVERS_JSON = stringPreferencesKey("online_servers_json")
+        val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
     }
 }

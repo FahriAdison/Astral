@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -38,7 +39,10 @@ import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.AudioOutputRouteType
+import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.AudioSpec
+import com.fahriadison.astral.core.model.BluetoothCodecRuntimeStatus
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.model.UsbDacTransportMode
@@ -52,11 +56,16 @@ fun AudioInfoSheet(
     onDismiss: () -> Unit,
     onEditTags: (() -> Unit)? = null,
     usbDacStatus: UsbDacRuntimeStatus? = null,
+    audioPipelineStatus: AudioPipelineStatus = AudioPipelineStatus(),
 ) {
     val spec = activeAudioSpec ?: track.audioSpec
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
+    val bt = audioPipelineStatus.bluetoothStatus
+    val btConnected = bt.isConnected ||
+        audioPipelineStatus.outputRouteType == AudioOutputRouteType.BLUETOOTH_A2DP ||
+        audioPipelineStatus.outputRouteType == AudioOutputRouteType.BLUETOOTH_LE
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -80,7 +89,7 @@ fun AudioInfoSheet(
             val headerContent: @Composable () -> Unit = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "Audio Info",
+                        text = "Audio Pipeline",
                         style = AstralTypography.TrackTitleLarge,
                     )
                     Text(
@@ -112,28 +121,86 @@ fun AudioInfoSheet(
                 isBitPerfect = usbDacStatus?.isBitPerfectActive == true,
             )
 
+            PipelineSectionLabel("Output & Signal Path")
             AstralSurfaceCard(emphasized = true) {
-                val outputPath = when {
-                    usbDacStatus?.isBitPerfectActive == true &&
-                        usbDacStatus.mode == UsbDacTransportMode.AAUDIO_EXCLUSIVE ->
-                        "Bit-Perfect · AAudio Exclusive (${usbDacStatus.activeDevice?.productName ?: "USB DAC"})"
-                    usbDacStatus?.isBitPerfectActive == true ->
-                        "Bit-Perfect · Android USB Mixer (${usbDacStatus.activeDevice?.productName ?: "USB DAC"})"
-                    usbDacStatus?.mode == UsbDacTransportMode.USB_LEGACY_FALLBACK ->
-                        "USB Direct Fallback (${usbDacStatus.activeDevice?.productName ?: "USB DAC"})"
-                    usbDacStatus?.activeDevice != null ->
-                        "USB Audio (${usbDacStatus.activeDevice.productName})"
-                    else -> "Android Audio Mixer"
+                val activeDeviceName = when {
+                    usbDacStatus?.activeDevice != null &&
+                        audioPipelineStatus.outputRouteType == AudioOutputRouteType.USB_DAC ->
+                        usbDacStatus.activeDevice.productName
+                    else -> audioPipelineStatus.outputDeviceName
                 }
-                SpecRow("Output Path", outputPath)
+                SpecRow("Output Device", activeDeviceName)
                 SpecDivider()
-                SpecRow("Codec", spec?.codec ?: "Unavailable")
+                SpecRow("Output Route", resolveOutputRouteLabel(usbDacStatus, audioPipelineStatus))
                 SpecDivider()
-                SpecRow("Sample Rate", spec?.sampleRateHz?.let { "$it Hz" } ?: "Unavailable")
+                SpecRow("Resampler / Mixer", audioPipelineStatus.resamplerStatus.ifBlank { "Unknown" })
                 SpecDivider()
-                SpecRow("Bit Depth", spec?.bitDepth?.let { "$it-bit" } ?: "Unavailable")
+                SpecRow("Decoder", audioPipelineStatus.decoderName ?: "Unknown")
                 SpecDivider()
-                SpecRow("Bitrate", spec?.bitrateKbps?.let { "$it kbps" } ?: "Unavailable")
+                SpecRow("AudioTrack Out", formatAudioTrackOutput(audioPipelineStatus))
+                SpecDivider()
+                SpecRow("Audio Buffer", formatBufferInfo(audioPipelineStatus))
+                SpecDivider()
+                SpecRow("DSP / EQ", audioPipelineStatus.dspStatus.ifBlank { "Off" })
+                if (audioPipelineStatus.supportedDeviceRates.isNotEmpty()) {
+                    SpecDivider()
+                    SpecRow(
+                        "Device Rates",
+                        audioPipelineStatus.supportedDeviceRates.joinToString(" · ", transform = ::formatSampleRateShort),
+                    )
+                }
+                if (audioPipelineStatus.supportedDeviceEncodings.isNotEmpty()) {
+                    SpecDivider()
+                    SpecRow(
+                        "Device Encodings",
+                        audioPipelineStatus.supportedDeviceEncodings.joinToString(" · "),
+                    )
+                }
+            }
+
+            if (btConnected) {
+                PipelineSectionLabel("Bluetooth Hi-Res & Codec")
+                AstralSurfaceCard {
+                    SpecRow("Headset", bt.deviceName ?: audioPipelineStatus.outputDeviceName)
+                    SpecDivider()
+                    SpecRow(
+                        "Active Codec",
+                        buildString {
+                            append(bt.codecName)
+                            if (bt.isHiResCodec) append(" (Hi-Res)")
+                        },
+                    )
+                    SpecDivider()
+                    SpecRow("Negotiated Stream", formatBtNegotiatedStream(bt))
+                    if (!bt.qualityLabel.isNullOrBlank()) {
+                        SpecDivider()
+                        SpecRow("Codec Quality", bt.qualityLabel)
+                    }
+                    SpecDivider()
+                    SpecRow(
+                        "Supported Codecs",
+                        if (bt.supportedCodecs.isNotEmpty()) {
+                            bt.supportedCodecs.joinToString(" · ")
+                        } else {
+                            "Unknown"
+                        },
+                    )
+                    if (!bt.fallbackNote.isNullOrBlank()) {
+                        SpecDivider()
+                        SpecRow("Codec Status", bt.fallbackNote)
+                    }
+                }
+            }
+
+            PipelineSectionLabel("Track Format & Source")
+            AstralSurfaceCard {
+                SpecRow("Source Codec", spec?.codec ?: "Unknown")
+                SpecDivider()
+                SpecRow("Source Rate", spec?.sampleRateHz?.let(::formatSampleRate) ?: "Unknown")
+                SpecDivider()
+                SpecRow("Bit Depth", spec?.bitDepth?.let { "$it-bit" } ?: "Unknown")
+                SpecDivider()
+                SpecRow("Bitrate", spec?.bitrateKbps?.let { "$it kbps" } ?: "Unknown")
                 SpecDivider()
                 SpecRow("Channels", formatChannels(spec?.channelCount))
                 SpecDivider()
@@ -169,6 +236,14 @@ fun AudioInfoSheet(
 }
 
 @Composable
+private fun PipelineSectionLabel(title: String) {
+    Text(
+        text = title.uppercase(Locale.US),
+        style = AstralTypography.TechBadgeMono.copy(color = MaterialTheme.colorScheme.primary),
+    )
+}
+
+@Composable
 private fun SpecRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -178,7 +253,7 @@ private fun SpecRow(label: String, value: String) {
         Text(
             text = label.uppercase(Locale.US),
             style = AstralTypography.TechBadgeMono,
-            modifier = Modifier.width(104.dp),
+            modifier = Modifier.width(116.dp),
         )
         Text(
             text = value,
@@ -198,17 +273,68 @@ private fun SpecDivider() {
     )
 }
 
+private fun resolveOutputRouteLabel(
+    usbDacStatus: UsbDacRuntimeStatus?,
+    pipeline: AudioPipelineStatus,
+): String {
+    return when {
+        usbDacStatus?.isBitPerfectActive == true &&
+            usbDacStatus.mode == UsbDacTransportMode.AAUDIO_EXCLUSIVE ->
+            "USB DAC · AAudio Exclusive (Bit-Perfect)"
+        usbDacStatus?.isBitPerfectActive == true ->
+            "USB DAC · Android Bit-Perfect Mixer"
+        usbDacStatus?.mode == UsbDacTransportMode.USB_LEGACY_FALLBACK ->
+            "USB DAC · Direct Fallback"
+        pipeline.outputTransportLabel.isNotBlank() ->
+            pipeline.outputTransportLabel
+        else -> "Unknown"
+    }
+}
+
+private fun formatAudioTrackOutput(pipeline: AudioPipelineStatus): String {
+    val parts = buildList {
+        pipeline.audioTrackEncoding?.takeIf { it.isNotBlank() }?.let(::add)
+        pipeline.audioTrackSampleRateHz?.takeIf { it > 0 }?.let { add(formatSampleRate(it)) }
+        pipeline.audioTrackChannels?.takeIf { it > 0 }?.let { add("$it ch") }
+        if (pipeline.isOffload) add("Offload")
+        if (pipeline.isTunneling) add("Tunneling")
+    }
+    return if (parts.isEmpty()) "Unknown" else parts.joinToString(" · ")
+}
+
+private fun formatBufferInfo(pipeline: AudioPipelineStatus): String {
+    val bytes = pipeline.bufferSizeBytes?.takeIf { it > 0 } ?: return "Unknown"
+    val formattedBytes = String.format(Locale.US, "%,d bytes", bytes)
+    val ms = pipeline.bufferDurationMs?.takeIf { it >= 0 }
+    return if (ms != null) "$formattedBytes (~$ms ms)" else formattedBytes
+}
+
+private fun formatBtNegotiatedStream(bt: BluetoothCodecRuntimeStatus): String {
+    val parts = buildList {
+        bt.negotiatedSampleRateHz?.takeIf { it > 0 }?.let { add(formatSampleRate(it)) }
+        bt.negotiatedBitsPerSample?.takeIf { it > 0 }?.let { add("$it-bit") }
+        bt.channelMode?.takeIf { it.isNotBlank() }?.let(::add)
+    }
+    return if (parts.isEmpty()) "Unknown" else parts.joinToString(" · ")
+}
+
+private fun formatSampleRate(hz: Int): String = "$hz Hz"
+
+private fun formatSampleRateShort(hz: Int): String {
+    return if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format(Locale.US, "%.1f kHz", hz / 1000.0)
+}
+
 private fun formatChannels(count: Int?): String {
     return when (count) {
         1 -> "1 (Mono)"
         2 -> "2 (Stereo)"
-        null -> "Unavailable"
+        null -> "Unknown"
         else -> "$count ch"
     }
 }
 
 private fun formatBytes(bytes: Long): String {
-    if (bytes <= 0L) return "Unavailable"
+    if (bytes <= 0L) return "Unknown"
     val mb = bytes / (1024.0 * 1024.0)
     return if (mb >= 1.0) {
         String.format(Locale.US, "%.2f MB", mb)

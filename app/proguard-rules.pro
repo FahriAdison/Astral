@@ -53,9 +53,15 @@
 -keep class com.fahriadison.astral.core.source.OnlineSourceRepository { *; }
 -keep class com.fahriadison.astral.core.source.OnlineSourceRepository$** { *; }
 
-# AndroidX Media3 & playback service
+# AndroidX Media3, Bluetooth reflection & playback service
 -dontwarn androidx.media3.**
+-dontwarn android.bluetooth.BluetoothA2dp
+-dontwarn android.bluetooth.BluetoothCodecStatus
+-dontwarn android.bluetooth.BluetoothCodecConfig
 -keep class com.fahriadison.astral.core.audio.AstralPlaybackService { *; }
+-keep class com.fahriadison.astral.core.audio.BluetoothAudioMonitor { *; }
+-keep class com.fahriadison.astral.core.audio.ActiveAudioRouteSnapshot { *; }
+-keep class com.fahriadison.astral.core.updater.** { *; }
 
 # Native AAudio JNI bridge
 -keepclasseswithmembernames class com.fahriadison.astral.core.audio.NativeAAudioBridge {

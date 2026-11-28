@@ -294,7 +294,8 @@ class LrcLibClient(
 
     companion object {
         private const val BASE_URL = "https://lrclib.net/api"
-        private const val USER_AGENT = "Astral/0.5.0 (https://github.com/FahriAdison/Astral)"
+        private val USER_AGENT =
+            "Astral/${com.fahriadison.astral.BuildConfig.VERSION_NAME} (https://github.com/FahriAdison/Astral)"
         private const val MAX_DURATION_DRIFT_SEC = 10
         private const val MAX_CACHE_BYTES = 512L * 1024L
         private const val NEGATIVE_CACHE_TTL_MS = 6L * 3600L * 1000L

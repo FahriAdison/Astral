@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import com.fahriadison.astral.core.model.AudioOutputRouteType
 import com.fahriadison.astral.core.model.UsbDacDeviceSummary
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.model.UsbDacTransportMode
@@ -30,6 +31,8 @@ class BitPerfectRoutingSink(
     private val deviceMonitor: UsbAudioDeviceMonitor,
     private val onStatusChanged: (UsbDacRuntimeStatus) -> Unit,
     private val onBitPerfectBypassChanged: (Boolean) -> Unit,
+    private val bluetoothMonitor: BluetoothAudioMonitor? = null,
+    private val onSinkConfigChanged: ((bufferSizeBytes: Int, sampleRateHz: Int?, bitDepth: Int?, resamplerLabel: String) -> Unit)? = null,
 ) : ForwardingAudioSink(normalSink) {
 
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -199,6 +202,12 @@ class BitPerfectRoutingSink(
                     )
                 }
                 emitStatus(snapshot)
+                onSinkConfigChanged?.invoke(
+                    specifiedBufferSize,
+                    inputFormat.sampleRate.takeIf { it > 0 },
+                    targetBitDepth,
+                    "Bypassed · Android 14+ Bit-Perfect USB Mixer",
+                )
                 return
             }
 
@@ -233,6 +242,12 @@ class BitPerfectRoutingSink(
                         )
                     }
                     emitStatus(snapshot)
+                    onSinkConfigChanged?.invoke(
+                        specifiedBufferSize,
+                        inputFormat.sampleRate.takeIf { it > 0 },
+                        targetBitDepth,
+                        "Bypassed · AAudio Exclusive USB",
+                    )
                     return
                 }
 
@@ -264,6 +279,12 @@ class BitPerfectRoutingSink(
                         )
                     }
                     emitStatus(snapshot)
+                    onSinkConfigChanged?.invoke(
+                        specifiedBufferSize,
+                        inputFormat.sampleRate.takeIf { it > 0 },
+                        targetBitDepth,
+                        "AAudio Shared Direct (USB)",
+                    )
                     return
                 }
             }
@@ -286,6 +307,65 @@ class BitPerfectRoutingSink(
                 )
             }
             emitStatus(snapshot)
+            onSinkConfigChanged?.invoke(
+                specifiedBufferSize,
+                inputFormat.sampleRate.takeIf { it > 0 },
+                targetBitDepth,
+                "USB AudioTrack Preferred Device",
+            )
+            return
+        }
+
+        // Bluetooth Hi-Res Direct path (LDAC / aptX HD / aptX Adaptive / LHDC)
+        val btRoute = bluetoothMonitor?.routeSnapshot?.value
+        bluetoothMonitor?.refreshStateAsync()
+        val btAudioDev = btRoute?.audioDeviceInfo?.takeIf {
+            btRoute.routeType == AudioOutputRouteType.BLUETOOTH_A2DP &&
+                btRoute.bluetoothStatus.isHiResCodec
+        }
+        val negotiatedBtRate = btRoute?.bluetoothStatus?.negotiatedSampleRateHz
+        val desiredRate = inputFormat.sampleRate.takeIf { it > 0 } ?: negotiatedBtRate
+        val targetBtDepth = pcmEncodingToBitDepth(inputFormat.pcmEncoding)
+            ?: btRoute?.bluetoothStatus?.negotiatedBitsPerSample
+
+        if (btAudioDev != null &&
+            inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW &&
+            ((desiredRate ?: 0) >= 48_000 || (targetBtDepth ?: 16) >= 24)
+        ) {
+            val api34Matched = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                tryActivateApi34PreferredBtMixer(btAudioDev, inputFormat, negotiatedBtRate)
+            super.configure(inputFormat, specifiedBufferSize, outputChannels)
+            super.setPreferredDevice(btAudioDev)
+            super.setVolume(volumeToApply)
+            val btCodec = btRoute?.bluetoothStatus?.codecName ?: "BT Hi-Res"
+            val rateKhz = desiredRate?.let {
+                if (it % 1000 == 0) "${it / 1000} kHz" else "$it Hz"
+            } ?: "Auto"
+            val btResamplerLabel = if (api34Matched) {
+                "BT Hi-Res Direct Mixer ($btCodec · $rateKhz)"
+            } else {
+                "BT Hi-Res Passthrough ($btCodec · $rateKhz)"
+            }
+            val snapshot = synchronized(stateLock) {
+                activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
+                activeSampleRateHz = desiredRate
+                activeBitDepth = targetBtDepth
+                snapshotStatusLocked(
+                    activeDevice = deviceSummary,
+                    mode = UsbDacTransportMode.NORMAL_MIXER,
+                    bitPerfect = false,
+                    sampleRate = activeSampleRateHz,
+                    bitDepth = activeBitDepth,
+                    message = buildIdleMessageLocked(deviceSummary),
+                )
+            }
+            emitStatus(snapshot)
+            onSinkConfigChanged?.invoke(
+                specifiedBufferSize,
+                desiredRate,
+                targetBtDepth,
+                btResamplerLabel,
+            )
             return
         }
 
@@ -293,10 +373,12 @@ class BitPerfectRoutingSink(
         super.configure(inputFormat, specifiedBufferSize, outputChannels)
         super.setPreferredDevice(fallbackPreferredDevice)
         super.setVolume(volumeToApply)
+        val stdRate = inputFormat.sampleRate.takeIf { it > 0 }
+        val stdDepth = pcmEncodingToBitDepth(inputFormat.pcmEncoding)
         val snapshot = synchronized(stateLock) {
             activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
-            activeSampleRateHz = inputFormat.sampleRate.takeIf { it > 0 }
-            activeBitDepth = pcmEncodingToBitDepth(inputFormat.pcmEncoding)
+            activeSampleRateHz = stdRate
+            activeBitDepth = stdDepth
             snapshotStatusLocked(
                 activeDevice = deviceSummary,
                 mode = UsbDacTransportMode.NORMAL_MIXER,
@@ -307,6 +389,16 @@ class BitPerfectRoutingSink(
             )
         }
         emitStatus(snapshot)
+        onSinkConfigChanged?.invoke(
+            specifiedBufferSize,
+            stdRate,
+            stdDepth,
+            if (btRoute?.routeType == AudioOutputRouteType.BLUETOOTH_A2DP) {
+                "Android Audio Mixer (${btRoute.bluetoothStatus.codecName})"
+            } else {
+                "Android Audio Mixer"
+            },
+        )
     }
 
     override fun play() {
@@ -468,10 +560,57 @@ class BitPerfectRoutingSink(
     override fun setPreferredDevice(audioDeviceInfo: AudioDeviceInfo?) {
         val allowForward = synchronized(stateLock) {
             lastPreferredDevice = audioDeviceInfo
+            val mixerDev = activeMixerDevice
+            if (mixerDev != null &&
+                !usingNativeAAudio &&
+                activeTransportMode != UsbDacTransportMode.BIT_PERFECT_MIXER &&
+                (audioDeviceInfo == null || audioDeviceInfo.id != mixerDev.id)
+            ) {
+                clearMixerPreferenceLocked()
+            }
             !usingNativeAAudio && activeTransportMode != UsbDacTransportMode.BIT_PERFECT_MIXER
         }
         if (allowForward) {
             super.setPreferredDevice(audioDeviceInfo)
+        }
+    }
+
+    fun onAudioRouteChanged(snapshot: ActiveAudioRouteSnapshot) {
+        var clearedMixer = false
+        var bufSize = 0
+        var sr: Int? = null
+        var bits: Int? = null
+        synchronized(stateLock) {
+            val currentMixerDev = activeMixerDevice
+            if (currentMixerDev != null) {
+                val routedDev = snapshot.audioDeviceInfo
+                val stillValid = routedDev != null &&
+                    routedDev.id == currentMixerDev.id &&
+                    when (snapshot.routeType) {
+                        AudioOutputRouteType.USB_DAC -> true
+                        AudioOutputRouteType.BLUETOOTH_A2DP -> snapshot.bluetoothStatus.isHiResCodec
+                        else -> false
+                    }
+                if (!stillValid) {
+                    clearMixerPreferenceLocked()
+                    clearedMixer = true
+                    if (activeTransportMode == UsbDacTransportMode.BIT_PERFECT_MIXER) {
+                        activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
+                        pendingMixerReset = true
+                    }
+                    bufSize = lastSpecifiedBufferSize
+                    sr = activeSampleRateHz
+                    bits = activeBitDepth
+                }
+            }
+        }
+        if (clearedMixer) {
+            val label = if (snapshot.routeType == AudioOutputRouteType.BLUETOOTH_A2DP) {
+                "Android Audio Mixer (${snapshot.bluetoothStatus.codecName})"
+            } else {
+                "Android Audio Mixer"
+            }
+            onSinkConfigChanged?.invoke(bufSize, sr, bits, label)
         }
     }
 
@@ -682,6 +821,41 @@ class BitPerfectRoutingSink(
                 listenerRef?.onAudioSinkError(sinkEx)
             }
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun tryActivateApi34PreferredBtMixer(
+        device: AudioDeviceInfo,
+        format: Format,
+        negotiatedBtRate: Int?,
+    ): Boolean {
+        return runCatching {
+            val supported = audioManager.getSupportedMixerAttributes(device)
+            if (supported.isEmpty()) return@runCatching false
+            val targetRate = format.sampleRate.takeIf { it > 0 } ?: negotiatedBtRate ?: 48_000
+            val chosen = supported.firstOrNull { attr ->
+                attr.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                    attr.format.sampleRate == targetRate
+            } ?: supported.firstOrNull { attr ->
+                attr.format.sampleRate == targetRate &&
+                    (attr.format.encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
+                        attr.format.encoding == AudioFormat.ENCODING_PCM_32BIT ||
+                        attr.format.encoding == AudioFormat.ENCODING_PCM_FLOAT)
+            } ?: supported.firstOrNull { attr ->
+                attr.format.sampleRate == targetRate
+            } ?: return@runCatching false
+
+            val res = audioManager.setPreferredMixerAttributes(platformMusicAudioAttrs, device, chosen)
+            if (res) {
+                synchronized(stateLock) {
+                    activeMixerDevice = device
+                    activeMixerPlatformAttrs = platformMusicAudioAttrs
+                }
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)

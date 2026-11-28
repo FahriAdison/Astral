@@ -1,11 +1,13 @@
 package com.fahriadison.astral.feature.library
 
+import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.fahriadison.astral.core.audio.AstralEqualizerController
 import com.fahriadison.astral.core.audio.AudioTagEditor
+import com.fahriadison.astral.core.audio.BluetoothAudioMonitor
 import com.fahriadison.astral.core.audio.PlaybackManager
 import com.fahriadison.astral.core.audio.UsbAudioDeviceMonitor
 import com.fahriadison.astral.core.datastore.UserPreferences
@@ -16,6 +18,7 @@ import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.EditableAudioTags
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqPreset
@@ -38,6 +41,7 @@ import com.fahriadison.astral.core.model.TagWriteOutcome
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
+import com.fahriadison.astral.core.model.UsbDacTransportMode
 import com.fahriadison.astral.core.model.YtBrowseDetail
 import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtSearchPage
@@ -47,6 +51,9 @@ import com.fahriadison.astral.core.source.LibraryRepository
 import com.fahriadison.astral.core.source.OnlineSourceRepository
 import com.fahriadison.astral.core.source.YtHomeFeedState
 import com.fahriadison.astral.core.source.YtMusicRepository
+import com.fahriadison.astral.core.updater.ApkInstallLaunchResult
+import com.fahriadison.astral.core.updater.AppUpdaterUiState
+import com.fahriadison.astral.core.updater.GitHubAppUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -169,7 +176,10 @@ class AstralViewModel(
     private val onlineSourceRepository: OnlineSourceRepository,
     private val ytMusicRepository: YtMusicRepository,
     private val usbAudioDeviceMonitor: UsbAudioDeviceMonitor,
-    usbDacStatusFlow: StateFlow<UsbDacRuntimeStatus>,
+    private val bluetoothAudioMonitor: BluetoothAudioMonitor,
+    private val usbDacStatusMutableFlow: MutableStateFlow<UsbDacRuntimeStatus>,
+    private val audioPipelineStatusMutableFlow: MutableStateFlow<AudioPipelineStatus>,
+    private val appUpdater: GitHubAppUpdater,
 ) : ViewModel() {
 
     val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
@@ -177,7 +187,9 @@ class AstralViewModel(
     val sleepTimerState: StateFlow<SleepTimerState> = playbackManager.sleepTimerState
     val eqConfig: StateFlow<EqConfig> = equalizerController.eqConfig
     val eqStatus: StateFlow<EqualizerRuntimeStatus> = equalizerController.status
-    val usbDacStatus: StateFlow<UsbDacRuntimeStatus> = usbDacStatusFlow
+    val usbDacStatus: StateFlow<UsbDacRuntimeStatus> = usbDacStatusMutableFlow.asStateFlow()
+    val audioPipelineStatus: StateFlow<AudioPipelineStatus> = audioPipelineStatusMutableFlow.asStateFlow()
+    val appUpdateState: StateFlow<AppUpdaterUiState> = appUpdater.state
     val onlineServers: StateFlow<List<OnlineServerUiItem>> = onlineSourceRepository.serverUiItems
         .catch { e ->
             if (e is CancellationException) throw e
@@ -273,7 +285,6 @@ class AstralViewModel(
                 old.includedFolders == new.includedFolders &&
                 old.excludedFolders == new.excludedFolders &&
                 old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
-                old.gaplessPlayback == new.gaplessPlayback &&
                 old.rememberLastQueue == new.rememberLastQueue &&
                 old.lastScanEpochMs == new.lastScanEpochMs &&
                 old.usbDacBitPerfectEnabled == new.usbDacBitPerfectEnabled &&
@@ -281,7 +292,8 @@ class AstralViewModel(
                 old.ytMusicEnabled == new.ytMusicEnabled &&
                 old.ytAudioQualityWifi == new.ytAudioQualityWifi &&
                 old.ytAudioQualityCellular == new.ytAudioQualityCellular &&
-                old.onlineServers == new.onlineServers
+                old.onlineServers == new.onlineServers &&
+                old.ignoredUpdateVersion == new.ignoredUpdateVersion
         }
 
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -734,12 +746,6 @@ class AstralViewModel(
     fun setPauseOnHeadsetDisconnect(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setPauseOnHeadsetDisconnect(enabled)
-        }
-    }
-
-    fun setGaplessPlayback(enabled: Boolean) {
-        viewModelScope.launch {
-            preferencesRepository.setGaplessPlayback(enabled)
         }
     }
 
@@ -1202,9 +1208,76 @@ class AstralViewModel(
         return usbAudioDeviceMonitor.requestUsbPermission()
     }
 
-    fun refreshUsbDacState() {
+    fun refreshAudioOutputState() {
         usbAudioDeviceMonitor.start()
         usbAudioDeviceMonitor.refreshState()
+        val usbDevice = usbAudioDeviceMonitor.connectedDevice.value
+        val bitPerfectPref = uiState.value.preferences.usbDacBitPerfectEnabled
+        usbDacStatusMutableFlow.update { cur ->
+            if (cur.isBitPerfectActive) {
+                cur.copy(enabled = bitPerfectPref, activeDevice = usbDevice ?: cur.activeDevice)
+            } else {
+                val msg = when {
+                    usbDevice?.needsUsbPermission == true ->
+                        "Izin USB diperlukan untuk ${usbDevice.productName}"
+                    usbDevice != null && bitPerfectPref ->
+                        "${usbDevice.productName} siap untuk rute Bit-Perfect"
+                    usbDevice != null ->
+                        "${usbDevice.productName} terhubung (Mixer standar)"
+                    else -> "USB DAC tidak terhubung"
+                }
+                cur.copy(
+                    enabled = bitPerfectPref,
+                    activeDevice = usbDevice,
+                    mode = if (usbDevice == null) UsbDacTransportMode.NORMAL_MIXER else cur.mode,
+                    statusMessage = msg,
+                )
+            }
+        }
+        bluetoothAudioMonitor.start()
+        val route = bluetoothAudioMonitor.refreshState()
+        audioPipelineStatusMutableFlow.update { cur ->
+            cur.copy(
+                outputDeviceName = route.deviceName,
+                outputRouteType = route.routeType,
+                outputTransportLabel = route.transportLabel,
+                supportedDeviceRates = route.supportedRates,
+                supportedDeviceEncodings = route.supportedEncodings,
+                bluetoothStatus = route.bluetoothStatus,
+            )
+        }
+    }
+
+    fun checkForUpdates() {
+        viewModelScope.launch {
+            appUpdater.checkForUpdates(force = true)
+        }
+    }
+
+    fun downloadUpdateApk() {
+        viewModelScope.launch {
+            appUpdater.downloadReleaseApk()
+        }
+    }
+
+    fun buildUpdateInstallLaunch(context: Context): ApkInstallLaunchResult {
+        return appUpdater.buildInstallLaunch(context)
+    }
+
+    fun onInstallPermissionReturned() {
+        appUpdater.onInstallPermissionReturned()
+    }
+
+    fun ignoreUpdateVersion(version: String) {
+        viewModelScope.launch {
+            preferencesRepository.setIgnoredUpdateVersion(version)
+        }
+    }
+
+    fun clearIgnoredUpdateVersion() {
+        viewModelScope.launch {
+            preferencesRepository.setIgnoredUpdateVersion(null)
+        }
     }
 
     fun setOnlineLyricsEnabled(enabled: Boolean) {
@@ -1310,7 +1383,10 @@ class AstralViewModelFactory(
                 onlineSourceRepository = container.onlineSourceRepository,
                 ytMusicRepository = container.ytMusicRepository,
                 usbAudioDeviceMonitor = container.usbAudioDeviceMonitor,
-                usbDacStatusFlow = container.usbDacStatus.asStateFlow(),
+                bluetoothAudioMonitor = container.bluetoothAudioMonitor,
+                usbDacStatusMutableFlow = container.usbDacStatus,
+                audioPipelineStatusMutableFlow = container.audioPipelineStatus,
+                appUpdater = container.appUpdater,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

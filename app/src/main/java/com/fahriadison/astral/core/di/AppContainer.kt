@@ -5,6 +5,7 @@ import com.fahriadison.astral.core.audio.ArtworkAccentExtractor
 import com.fahriadison.astral.core.audio.AstralEqualizerController
 import com.fahriadison.astral.core.audio.AudioSpecExtractor
 import com.fahriadison.astral.core.audio.AudioTagEditor
+import com.fahriadison.astral.core.audio.BluetoothAudioMonitor
 import com.fahriadison.astral.core.audio.LocalLyricsLoader
 import com.fahriadison.astral.core.audio.LrcLibClient
 import com.fahriadison.astral.core.audio.PlaybackManager
@@ -13,7 +14,9 @@ import com.fahriadison.astral.core.audio.WaveformExtractor
 import com.fahriadison.astral.core.database.AstralDatabase
 import com.fahriadison.astral.core.database.OnlineCacheDatabase
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
+import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
+import com.fahriadison.astral.core.updater.GitHubAppUpdater
 import com.fahriadison.astral.core.source.FolderIndexer
 import com.fahriadison.astral.core.source.InnerTubeClient
 import com.fahriadison.astral.core.source.LibraryRepository
@@ -123,6 +126,16 @@ class AppContainer(context: Context) {
     }
 
     val usbDacStatus = MutableStateFlow(UsbDacRuntimeStatus())
+
+    val bluetoothAudioMonitor: BluetoothAudioMonitor by lazy {
+        BluetoothAudioMonitor(appContext)
+    }
+
+    val audioPipelineStatus = MutableStateFlow(AudioPipelineStatus())
+
+    val appUpdater: GitHubAppUpdater by lazy {
+        GitHubAppUpdater(appContext)
+    }
 
     val audioTagEditor: AudioTagEditor by lazy {
         AudioTagEditor(appContext)

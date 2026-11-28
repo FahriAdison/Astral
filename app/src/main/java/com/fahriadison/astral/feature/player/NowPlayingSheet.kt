@@ -125,6 +125,7 @@ import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
+import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
@@ -159,6 +160,7 @@ fun NowPlayingSheet(
     onOpenSleepTimer: () -> Unit,
     onEditTags: (Track) -> Unit,
     usbDacStatus: UsbDacRuntimeStatus = UsbDacRuntimeStatus(),
+    audioPipelineStatus: AudioPipelineStatus = AudioPipelineStatus(),
 ) {
     val track = playbackState.currentTrack ?: return
     val density = LocalDensity.current
@@ -852,6 +854,7 @@ fun NowPlayingSheet(
             onDismiss = { showAudioInfo = false },
             onEditTags = { onEditTags(track) },
             usbDacStatus = usbDacStatus,
+            audioPipelineStatus = audioPipelineStatus,
         )
     }
 }

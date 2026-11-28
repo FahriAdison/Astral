@@ -277,7 +277,11 @@ class YtMusicRepository(
         return innerTube.getCachedAudioStream(videoId, quality)
     }
 
-    suspend fun resolvePlayableStream(videoId: String): YtResolvedStream? {
+    suspend fun resolvePlayableStream(
+        videoId: String,
+        excludedProfiles: Set<String> = emptySet(),
+        forceRefresh: Boolean = false,
+    ): YtResolvedStream? {
         val prefs = preferencesRepository.preferences.first()
         ytEnabled = prefs.ytMusicEnabled
         cachedWifiQuality = prefs.ytAudioQualityWifi
@@ -288,7 +292,21 @@ class YtMusicRepository(
         } else {
             prefs.ytAudioQualityWifi
         }
-        return innerTube.resolveAudioStream(videoId, quality).getOrNull()
+        return innerTube.resolveAudioStream(
+            videoId = videoId,
+            quality = quality,
+            excludedProfiles = excludedProfiles,
+            forceRefresh = forceRefresh,
+        ).getOrNull()
+    }
+
+    fun invalidateSessionAndCache(videoId: String? = null) {
+        if (innerTubeDelegate.isInitialized()) {
+            innerTube.invalidateSession()
+            if (!videoId.isNullOrBlank()) {
+                innerTube.evictVideoStream(videoId)
+            }
+        }
     }
 
     suspend fun getEffectiveQuality(): StreamAudioQuality {
