@@ -57,10 +57,12 @@ fun ArtworkMeshBackdrop(
     scrimProfile: BackdropScrimProfile = BackdropScrimProfile.PLAYER,
 ) {
     val context = LocalContext.current
+    val capabilities = rememberLiquidGlassCapabilities()
+    val isLowRam = capabilities.isLowRam
     val activePrimary = if (fullScreenArtworkBackdrop) artworkUri?.takeIf { it.isNotBlank() } else null
     val activeFallback = if (fullScreenArtworkBackdrop) fallbackMediaUri?.takeIf { it.isNotBlank() } else null
     val cacheKey = if (activePrimary != null || activeFallback != null) {
-        "${scrimProfile.name}|${activePrimary.orEmpty()}|${activeFallback.orEmpty()}"
+        "${if (isLowRam) "LR" else "HQ"}|${scrimProfile.name}|${activePrimary.orEmpty()}|${activeFallback.orEmpty()}"
     } else {
         null
     }
@@ -68,6 +70,7 @@ fun ArtworkMeshBackdrop(
     val backdropState by produceState<Pair<String?, ImageBitmap?>>(
         initialValue = cacheKey to cacheKey?.let { ArtworkBackdropCache.get(it) },
         key1 = cacheKey,
+        key2 = isLowRam,
     ) {
         if (cacheKey == null) {
             value = null to null
@@ -83,6 +86,7 @@ fun ArtworkMeshBackdrop(
                 primaryUri = activePrimary,
                 fallbackMediaUri = activeFallback,
                 scrimProfile = scrimProfile,
+                isLowRam = isLowRam,
             )
         }
         if (built != null) {
@@ -91,9 +95,10 @@ fun ArtworkMeshBackdrop(
         value = cacheKey to built
     }
 
+    val fadeDurationMs = capabilities.scaleDurationMs(480, minMs = 120)
     Crossfade(
         targetState = backdropState.second,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = fadeDurationMs, easing = FastOutSlowInEasing),
         label = "artwork_backdrop_crossfade",
         modifier = modifier,
     ) { bmp ->
@@ -128,7 +133,7 @@ fun ArtworkMeshBackdrop(
                     srcSize = srcSize,
                     dstSize = IntSize(canvasW, canvasH),
                     alpha = imageAlpha,
-                    filterQuality = FilterQuality.Medium,
+                    filterQuality = if (isLowRam) FilterQuality.Low else FilterQuality.Medium,
                 )
             }
             val scrim = when {
@@ -167,18 +172,21 @@ private fun buildFullBleedBackdropBitmap(
     primaryUri: String?,
     fallbackMediaUri: String?,
     scrimProfile: BackdropScrimProfile,
+    isLowRam: Boolean,
 ): ImageBitmap? {
+    val decodeTargetPx = if (isLowRam) 96 else 360
+    val maxRemoteBytes = if (isLowRam) 1024 * 1024 else 4 * 1024 * 1024
     val decoded = AstralRemoteArtFetcher.decodeSampledBitmap(
         context = context,
         artworkUri = primaryUri,
-        targetPx = 360,
-        maxRemoteBytes = 4 * 1024 * 1024,
+        targetPx = decodeTargetPx,
+        maxRemoteBytes = maxRemoteBytes,
         fallbackMediaUri = fallbackMediaUri,
     ) ?: return null
 
     var scaled: Bitmap? = null
     return try {
-        val maxSide = 220
+        val maxSide = if (isLowRam) 48 else 220
         val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
         val targetW = ((decoded.width.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
         val targetH = ((decoded.height.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
@@ -208,8 +216,11 @@ private fun buildFullBleedBackdropBitmap(
             pixels[i] = hslToRgb(hsl)
         }
 
-        val passes = if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) 2 else 3
-        val blurRadius = if (scrimProfile == BackdropScrimProfile.APP_WALLPAPER) 6 else 11
+        val (passes, blurRadius) = when {
+            isLowRam -> 1 to 3
+            scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> 2 to 6
+            else -> 3 to 11
+        }
         repeat(passes) {
             boxBlurHorizontal(pixels, scratch, w, h, radius = blurRadius)
             boxBlurVertical(scratch, pixels, w, h, radius = blurRadius)

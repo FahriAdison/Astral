@@ -210,11 +210,15 @@ class YtMusicRepository(
                                 !backingDetail.continuationToken.isNullOrBlank()
                             )
                         if (shouldPreferBacking) {
+                            val initialDurationsById = detail.tracks.associate { it.id to it.durationMs }
                             val albumTracks = backingDetail.tracks.mapIndexed { idx, track ->
                                 track.copy(
                                     album = detail.title,
                                     albumId = "ytm:album:$browseId",
                                     albumBrowseId = browseId,
+                                    durationMs = track.durationMs.takeIf { it > 0L }
+                                        ?: initialDurationsById[track.id]?.takeIf { it > 0L }
+                                        ?: 0L,
                                     artworkUri = track.artworkUri ?: detail.artworkUrl,
                                     trackNumber = idx + 1,
                                 )
@@ -441,6 +445,14 @@ class YtMusicRepository(
             }
             if (toPersist.isNotEmpty()) {
                 onlineTrackDao.cacheTracksPreservingFavorites(toPersist)
+                enriched.forEach { track ->
+                    if (track.isYouTubeMusic &&
+                        track.durationMs > 0L &&
+                        cachedDurationById[track.id]?.let { it <= 0L } == true
+                    ) {
+                        onlineTrackDao.updateDurationIfMissing(track.id, track.durationMs)
+                    }
+                }
             }
             enriched
         }.getOrDefault(tracks)

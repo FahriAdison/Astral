@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -244,6 +243,7 @@ private fun YtMusicBrowseContent(
                                         key = { rowIdx, track ->
                                             "yt_list_row_${groupLabel}_${shelfIdx}_${rowIdx}_${track.id}"
                                         },
+                                        contentType = { _, _ -> "track_row" },
                                     ) { rowIdx, track ->
                                         TrackRow(
                                             track = track,

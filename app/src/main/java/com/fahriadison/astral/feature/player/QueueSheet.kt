@@ -62,6 +62,7 @@ import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
+import com.fahriadison.astral.core.designsystem.rememberLiquidGlassCapabilities
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.QueueEntry
@@ -119,6 +120,7 @@ fun QueueSheet(
     val activeEntryId = playbackState.queue.getOrNull(playbackState.currentIndex)?.entryId
     val latestActiveEntryId by rememberUpdatedState(activeEntryId)
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val glassCaps = rememberLiquidGlassCapabilities()
     val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
 
     val displayRows = remember(workingQueue, activeEntryId, playbackState.sourceLabel) {
@@ -293,7 +295,7 @@ fun QueueSheet(
                                     },
                                     shape = rowShape,
                                     border = if (isCurrent || isDragging) {
-                                        if (isLiquid) {
+                                        if (isLiquid && glassCaps.enableSpecularRim) {
                                             BorderStroke(
                                                 AstralShapeTokens.HairlineStroke,
                                                 astralSpecularRimBrush(emphasized = true),

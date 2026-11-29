@@ -68,9 +68,12 @@ fun AstralSurfaceCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val capabilities = rememberLiquidGlassCapabilities()
+    val useLiquidShaders = isLiquid && !capabilities.isLowRam
     val accentTint = MaterialTheme.colorScheme.primary
     val containerColor = when {
-        isLiquid -> Color.Transparent
+        useLiquidShaders -> Color.Transparent
+        isLiquid -> AstralGlassTokens.PanelSurface
         emphasized -> AstralColors.Surface2
         else -> AstralColors.Surface1
     }
@@ -78,7 +81,7 @@ fun AstralSurfaceCard(
     val baseModifier = modifier
         .clip(shape)
         .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-    val border = if (isLiquid) {
+    val border = if (useLiquidShaders) {
         BorderStroke(
             AstralShapeTokens.HairlineStroke,
             astralSpecularRimBrush(emphasized = emphasized, accentTint = accentTint),
@@ -97,7 +100,7 @@ fun AstralSurfaceCard(
         Column(
             modifier = Modifier
                 .then(
-                    if (isLiquid) {
+                    if (useLiquidShaders) {
                         Modifier
                             .background(
                                 astralFrostedJellyBrush(
@@ -216,13 +219,19 @@ fun AstralIconButton(
     tint: Color = AstralColors.TextPrimary,
     enabled: Boolean = true,
 ) {
+    val capabilities = rememberLiquidGlassCapabilities()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
-        label = "icon_press_scale",
-    )
+    val scale = if (capabilities.isLowRam) {
+        1f
+    } else {
+        val pressed by interactionSource.collectIsPressedAsState()
+        val animatedScale by animateFloatAsState(
+            targetValue = if (pressed && enabled) 0.88f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+            label = "icon_press_scale",
+        )
+        animatedScale
+    }
 
     IconButton(
         onClick = onClick,
@@ -233,9 +242,15 @@ fun AstralIconButton(
                 minWidth = AstralSpacing.MinTouchTarget,
                 minHeight = AstralSpacing.MinTouchTarget,
             )
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+            .let { base ->
+                if (capabilities.isLowRam) {
+                    base
+                } else {
+                    base.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                }
             },
     ) {
         Icon(

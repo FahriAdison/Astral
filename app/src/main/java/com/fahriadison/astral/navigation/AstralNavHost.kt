@@ -54,6 +54,7 @@ import com.fahriadison.astral.core.designsystem.AstralNavDestination
 import com.fahriadison.astral.core.designsystem.BackdropScrimProfile
 import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
+import com.fahriadison.astral.core.designsystem.rememberLiquidGlassCapabilities
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -199,8 +200,9 @@ fun AstralAppShell(
     }
 
     val visualStyle = LocalAstralVisualStyle.current
+    val glassCaps = rememberLiquidGlassCapabilities()
     val isLiquid = visualStyle == AstralVisualStyle.LIQUID_GLASS
-    val hazeState = remember { HazeState() }
+    val hazeState = if (isLiquid && glassCaps.blurSupported) remember { HazeState() } else null
     val layoutDirection = LocalLayoutDirection.current
 
     fun openYtBrowse(browseId: String) {
@@ -316,7 +318,7 @@ fun AstralAppShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (isLiquid) Modifier.hazeSource(state = hazeState) else Modifier),
+                    .then(if (hazeState != null) Modifier.hazeSource(state = hazeState) else Modifier),
             ) {
                 if (customWallpaperUri != null) {
                     ArtworkMeshBackdrop(

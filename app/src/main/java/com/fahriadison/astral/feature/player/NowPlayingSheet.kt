@@ -102,6 +102,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +112,9 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
 import com.fahriadison.astral.core.audio.LrcParser
 import com.fahriadison.astral.core.designsystem.ArtworkMeshBackdrop
 import com.fahriadison.astral.core.designsystem.AstralColors
@@ -119,6 +123,7 @@ import com.fahriadison.astral.core.designsystem.AstralGlassSurface
 import com.fahriadison.astral.core.designsystem.AstralGlassTier
 import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
+import com.fahriadison.astral.core.designsystem.AstralLiquidGlassCapabilities
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
@@ -128,6 +133,7 @@ import com.fahriadison.astral.core.designsystem.BackdropScrimProfile
 import com.fahriadison.astral.core.designsystem.HairlineWaveform
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
+import com.fahriadison.astral.core.designsystem.rememberLiquidGlassCapabilities
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import com.fahriadison.astral.core.model.AstralVisualStyle
@@ -148,6 +154,11 @@ import java.util.Locale
 private val SheetSpringSpec = spring<Float>(
     dampingRatio = Spring.DampingRatioNoBouncy,
     stiffness = 195f,
+)
+
+private val LowRamSheetSpec = tween<Float>(
+    durationMillis = 120,
+    easing = FastOutSlowInEasing,
 )
 
 @Composable
@@ -182,24 +193,26 @@ fun NowPlayingSheet(
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val glassCaps = rememberLiquidGlassCapabilities()
+    val isLowRam = glassCaps.isLowRam
+    val sheetAnimSpec = if (isLowRam) LowRamSheetSpec else SheetSpringSpec
 
     var showAudioInfo by rememberSaveable { mutableStateOf(false) }
     var showFullLyrics by rememberSaveable { mutableStateOf(false) }
     var showSpeedSheet by rememberSaveable { mutableStateOf(false) }
-    var scrubFraction by remember(track.id) { mutableStateOf<Float?>(null) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val fullHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-        val offsetY = remember { Animatable(if (visible) fullHeightPx else fullHeightPx) }
+        val offsetY = remember { Animatable(fullHeightPx) }
         var isClosing by remember { mutableStateOf(false) }
 
         LaunchedEffect(visible, fullHeightPx) {
             if (visible) {
                 isClosing = false
-                offsetY.animateTo(0f, animationSpec = SheetSpringSpec)
+                offsetY.animateTo(0f, animationSpec = sheetAnimSpec)
             } else {
                 isClosing = true
-                offsetY.animateTo(fullHeightPx, animationSpec = SheetSpringSpec)
+                offsetY.animateTo(fullHeightPx, animationSpec = sheetAnimSpec)
             }
         }
 
@@ -210,7 +223,7 @@ fun NowPlayingSheet(
             if (isClosing) return
             isClosing = true
             coroutineScope.launch {
-                offsetY.animateTo(fullHeightPx, animationSpec = SheetSpringSpec)
+                offsetY.animateTo(fullHeightPx, animationSpec = sheetAnimSpec)
                 currentOnDismiss()
             }
         }
@@ -228,32 +241,6 @@ fun NowPlayingSheet(
         val expandFraction = (1f - (offsetY.value / fullHeightPx)).coerceIn(0f, 1f)
         val sheetCorner = ((1f - expandFraction) * 24f).dp
 
-        val baseFraction = if (playbackState.durationMs > 0L) {
-            (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-        val displayFraction = scrubFraction ?: baseFraction
-        val displayPositionMs = if (scrubFraction != null) {
-            (displayFraction * playbackState.durationMs).toLong()
-        } else {
-            playbackState.positionMs
-        }
-
-        val activeLyricIndex = remember(lyricsResult.lines, displayPositionMs, lyricsResult.isSynced) {
-            if (lyricsResult.isSynced) {
-                LrcParser.findActiveLineIndex(lyricsResult.lines, displayPositionMs)
-            } else {
-                -1
-            }
-        }
-        val activeLyricText = if (lyricsResult.isSynced) {
-            lyricsResult.lines.getOrNull(activeLyricIndex)?.text
-        } else {
-            lyricsResult.lines.firstOrNull()?.text
-        }
-        val remainingSleepMs by rememberSleepRemainingMs(sleepTimerState)
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -262,7 +249,7 @@ fun NowPlayingSheet(
 
         val scrollState = rememberScrollState()
         val dismissVelocityThresholdPx = with(density) { 800.dp.toPx() }
-        val nestedScrollConnection = remember(fullHeightPx, dismissVelocityThresholdPx) {
+        val nestedScrollConnection = remember(fullHeightPx, dismissVelocityThresholdPx, isLowRam) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     val delta = available.y
@@ -296,10 +283,10 @@ fun NowPlayingSheet(
                     if (offsetY.value > 0f) {
                         if (offsetY.value > fullHeightPx * 0.28f || available.y > dismissVelocityThresholdPx) {
                             isClosing = true
-                            offsetY.animateTo(fullHeightPx, initialVelocity = available.y, animationSpec = SheetSpringSpec)
+                            offsetY.animateTo(fullHeightPx, initialVelocity = available.y, animationSpec = sheetAnimSpec)
                             currentOnDismiss()
                         } else {
-                            offsetY.animateTo(0f, animationSpec = SheetSpringSpec)
+                            offsetY.animateTo(0f, animationSpec = sheetAnimSpec)
                         }
                         return available
                     }
@@ -310,10 +297,10 @@ fun NowPlayingSheet(
                     if (offsetY.value > 0f && !isClosing) {
                         if (offsetY.value > fullHeightPx * 0.28f || available.y > dismissVelocityThresholdPx) {
                             isClosing = true
-                            offsetY.animateTo(fullHeightPx, initialVelocity = available.y, animationSpec = SheetSpringSpec)
+                            offsetY.animateTo(fullHeightPx, initialVelocity = available.y, animationSpec = sheetAnimSpec)
                             currentOnDismiss()
                         } else {
-                            offsetY.animateTo(0f, animationSpec = SheetSpringSpec)
+                            offsetY.animateTo(0f, animationSpec = sheetAnimSpec)
                         }
                     }
                     return Velocity.Zero
@@ -332,7 +319,7 @@ fun NowPlayingSheet(
             contentColor = AstralColors.TextPrimary,
             shape = RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner),
         ) {
-            val sheetHazeState = remember { HazeState() }
+            val sheetHazeState = if (isLiquid && glassCaps.blurSupported) remember { HazeState() } else null
             Box(modifier = Modifier.fillMaxSize()) {
                 val customBackdrop = customPlayerBackdropUri?.takeIf { it.isNotBlank() }
                 val backdropPrimary = customBackdrop ?: track.artworkUri
@@ -349,7 +336,7 @@ fun NowPlayingSheet(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(canvasColor)
-                        .then(if (isLiquid) Modifier.hazeSource(state = sheetHazeState) else Modifier),
+                        .then(if (sheetHazeState != null) Modifier.hazeSource(state = sheetHazeState) else Modifier),
                 ) {
                     if (fullScreenArtworkBackdrop &&
                         (!backdropPrimary.isNullOrBlank() || !backdropFallback.isNullOrBlank())
@@ -368,7 +355,10 @@ fun NowPlayingSheet(
 
                 Crossfade(
                     targetState = showFullLyrics,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    animationSpec = tween(
+                        durationMillis = glassCaps.scaleDurationMs(220, minMs = 80),
+                        easing = FastOutSlowInEasing,
+                    ),
                     label = "player_lyrics_mode_switch",
                 ) { inLyricsMode ->
                     if (inLyricsMode) {
@@ -376,10 +366,8 @@ fun NowPlayingSheet(
                             track = track,
                             playbackState = playbackState,
                             lyricsResult = lyricsResult,
-                            activeLyricIndex = activeLyricIndex,
-                            displayFraction = displayFraction,
-                            displayPositionMs = displayPositionMs,
                             isLiquid = isLiquid,
+                            glassCaps = glassCaps,
                             hazeState = sheetHazeState,
                             onCloseLyrics = { showFullLyrics = false },
                             onDismissSheet = { animateClose() },
@@ -459,91 +447,15 @@ fun NowPlayingSheet(
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Md))
 
-                            val artScale by animateFloatAsState(
-                                targetValue = if (playbackState.isPlaying) 1.0f else 0.93f,
-                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 240f),
-                                label = "artwork_pause_pose",
+                            NowPlayingHeroArtworkCard(
+                                trackId = track.id,
+                                artworkUri = track.artworkUri,
+                                album = track.album,
+                                isPlaying = playbackState.isPlaying,
+                                glassCaps = glassCaps,
+                                onSkipNext = onSkipNext,
+                                onSkipPrevious = onSkipPrevious,
                             )
-                            var artDragX by remember(track.id) { mutableFloatStateOf(0f) }
-                            val animatedArtDragX by animateFloatAsState(
-                                targetValue = artDragX,
-                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
-                                label = "artwork_swipe_offset",
-                            )
-                            val artSwipeThresholdPx = with(density) { 72.dp.toPx() }
-                            val currentOnNext by rememberUpdatedState(onSkipNext)
-                            val currentOnPrev by rememberUpdatedState(onSkipPrevious)
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .pointerInput(track.id) {
-                                        detectHorizontalDragGestures(
-                                            onDragStart = { artDragX = 0f },
-                                            onHorizontalDrag = { _, dragAmount ->
-                                                artDragX += dragAmount
-                                            },
-                                            onDragEnd = {
-                                                when {
-                                                    artDragX <= -artSwipeThresholdPx -> currentOnNext()
-                                                    artDragX >= artSwipeThresholdPx -> currentOnPrev()
-                                                }
-                                                artDragX = 0f
-                                            },
-                                            onDragCancel = { artDragX = 0f },
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val artworkShape = RoundedCornerShape(22.dp)
-                                Surface(
-                                    modifier = Modifier
-                                        .widthIn(max = 396.dp)
-                                        .fillMaxWidth(0.92f)
-                                        .aspectRatio(1f)
-                                        .graphicsLayer {
-                                            scaleX = artScale
-                                            scaleY = artScale
-                                            translationX = (animatedArtDragX * 0.30f).coerceIn(-88f, 88f)
-                                        }
-                                        .clip(artworkShape),
-                                    color = if (track.artworkUri.isNullOrBlank()) {
-                                        Color(0x38121622)
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                    shape = artworkShape,
-                                    shadowElevation = 28.dp,
-                                    border = null,
-                                ) {
-                                    Crossfade(
-                                        targetState = track.artworkUri,
-                                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
-                                        label = "now_playing_art_crossfade",
-                                    ) { artUri ->
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            if (artUri.isNullOrBlank()) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.MusicNote,
-                                                    contentDescription = null,
-                                                    tint = AstralColors.TextSecondary,
-                                                    modifier = Modifier.size(64.dp),
-                                                )
-                                            } else {
-                                                AsyncImage(
-                                                    model = artUri,
-                                                    contentDescription = "${track.album} album artwork",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Lg))
 
@@ -618,11 +530,13 @@ fun NowPlayingSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                val metaEnterMs = glassCaps.scaleDurationMs(240, minMs = 80)
+                                val metaExitMs = glassCaps.scaleDurationMs(140, minMs = 60)
                                 AnimatedContent(
                                     targetState = track,
                                     transitionSpec = {
-                                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                                            fadeOut(tween(140, easing = FastOutSlowInEasing))
+                                        fadeIn(tween(metaEnterMs, easing = FastOutSlowInEasing)) togetherWith
+                                            fadeOut(tween(metaExitMs, easing = FastOutSlowInEasing))
                                     },
                                     modifier = Modifier.weight(1f),
                                     label = "now_playing_metadata",
@@ -632,7 +546,12 @@ fun NowPlayingSheet(
                                             text = displayed.title,
                                             style = AstralTypography.TrackTitleLarge,
                                             maxLines = 1,
-                                            modifier = Modifier.basicMarquee(initialDelayMillis = 3_000),
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = if (isLowRam) {
+                                                Modifier
+                                            } else {
+                                                Modifier.basicMarquee(initialDelayMillis = 3_000)
+                                            },
                                         )
                                         Spacer(modifier = Modifier.height(3.dp))
                                         Text(
@@ -653,68 +572,14 @@ fun NowPlayingSheet(
                                 )
                             }
 
-                            if (lyricsResult.lines.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(AstralSpacing.Sm))
-                                val lyricShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
-                                AstralGlassSurface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                                        .clip(lyricShape)
-                                        .clickable(role = Role.Button) { showFullLyrics = true },
-                                    shape = lyricShape,
-                                    tier = AstralGlassTier.TranslucentFrost,
-                                    hazeState = if (isLiquid) sheetHazeState else null,
-                                    solidColor = Color(0x4D090B12),
-                                    contentPadding = PaddingValues(
-                                        horizontal = AstralSpacing.Md,
-                                        vertical = AstralSpacing.Sm,
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
-                                    ) {
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            AnimatedContent(
-                                                targetState = activeLyricText ?: "...",
-                                                transitionSpec = {
-                                                    fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(120))
-                                                },
-                                                label = "inline_lyric_preview",
-                                            ) { lineText ->
-                                                Text(
-                                                    text = lineText,
-                                                    style = AstralTypography.SubtitleMeta.copy(
-                                                        color = if (activeLyricText != null) {
-                                                            AstralColors.TextPrimary
-                                                        } else {
-                                                            AstralColors.TextSecondary
-                                                        },
-                                                    ),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        val sourceTag = when (lyricsResult.source) {
-                                            LyricsSource.LOCAL_LRC -> ".LRC"
-                                            LyricsSource.EMBEDDED_SYNCED, LyricsSource.EMBEDDED_PLAIN -> "EMBED"
-                                            LyricsSource.LRCLIB_SYNCED, LyricsSource.LRCLIB_PLAIN -> "LRCLIB"
-                                            LyricsSource.NONE -> ""
-                                        }
-                                        if (sourceTag.isNotEmpty()) {
-                                            Text(
-                                                text = sourceTag,
-                                                style = AstralTypography.TechBadgeMono.copy(
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                ),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            InlineLyricPreviewBanner(
+                                lyricsResult = lyricsResult,
+                                positionMs = playbackState.positionMs,
+                                isLiquid = isLiquid,
+                                glassCaps = glassCaps,
+                                hazeState = sheetHazeState,
+                                onClick = { showFullLyrics = true },
+                            )
 
                             if (!playbackState.playbackError.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(AstralSpacing.Sm))
@@ -730,48 +595,29 @@ fun NowPlayingSheet(
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Md))
 
-                            HairlineWaveform(
-                                amplitudes = playbackState.waveformAmplitudes,
-                                progress = displayFraction,
-                                onSeek = { fraction -> scrubFraction = fraction },
-                                onSeekFinished = {
-                                    val target = scrubFraction
-                                    scrubFraction = null
-                                    if (target != null) {
-                                        onSeekToFraction(target)
-                                    }
-                                },
-                                onSeekCanceled = { scrubFraction = null },
+                            NowPlayingProgressSection(
+                                trackId = track.id,
+                                positionMs = playbackState.positionMs,
+                                durationMs = playbackState.durationMs,
+                                waveformAmplitudes = playbackState.waveformAmplitudes,
+                                onSeekToFraction = onSeekToFraction,
                             )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = formatMillis(displayPositionMs),
-                                    style = AstralTypography.TechBadgeMono.copy(
-                                        color = AstralColors.TextPrimary.copy(alpha = 0.80f),
-                                    ),
-                                )
-                                Text(
-                                    text = formatMillis(playbackState.durationMs),
-                                    style = AstralTypography.TechBadgeMono.copy(
-                                        color = AstralColors.TextPrimary.copy(alpha = 0.80f),
-                                    ),
-                                )
-                            }
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Lg))
 
                             val squircle = RoundedCornerShape(AstralShapeTokens.PrimaryControlCorner)
                             val playInteraction = remember { MutableInteractionSource() }
-                            val playPressed by playInteraction.collectIsPressedAsState()
-                            val playScale by animateFloatAsState(
-                                targetValue = if (playPressed) 0.90f else 1f,
-                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
-                                label = "play_squircle_press",
-                            )
+                            val playScale = if (isLowRam) {
+                                1f
+                            } else {
+                                val playPressed by playInteraction.collectIsPressedAsState()
+                                val animatedPlayScale by animateFloatAsState(
+                                    targetValue = if (playPressed) 0.90f else 1f,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
+                                    label = "play_squircle_press",
+                                )
+                                animatedPlayScale
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -787,9 +633,15 @@ fun NowPlayingSheet(
                                 Surface(
                                     modifier = Modifier
                                         .size(60.dp)
-                                        .graphicsLayer {
-                                            scaleX = playScale
-                                            scaleY = playScale
+                                        .let { base ->
+                                            if (isLowRam) {
+                                                base
+                                            } else {
+                                                base.graphicsLayer {
+                                                    scaleX = playScale
+                                                    scaleY = playScale
+                                                }
+                                            }
                                         }
                                         .clip(squircle)
                                         .clickable(
@@ -801,7 +653,7 @@ fun NowPlayingSheet(
                                     color = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                     shape = squircle,
-                                    border = if (isLiquid) {
+                                    border = if (isLiquid && glassCaps.enableSpecularRim) {
                                         BorderStroke(
                                             AstralShapeTokens.HairlineStroke,
                                             astralSpecularRimBrush(emphasized = true),
@@ -814,10 +666,12 @@ fun NowPlayingSheet(
                                         modifier = Modifier.fillMaxSize(),
                                         contentAlignment = Alignment.Center,
                                     ) {
+                                        val glyphInMs = glassCaps.scaleDurationMs(150, minMs = 50)
+                                        val glyphOutMs = glassCaps.scaleDurationMs(100, minMs = 40)
                                         AnimatedContent(
                                             targetState = playbackState.isPlaying,
                                             transitionSpec = {
-                                                fadeIn(tween(150)) togetherWith fadeOut(tween(100))
+                                                fadeIn(tween(glyphInMs)) togetherWith fadeOut(tween(glyphOutMs))
                                             },
                                             label = "play_pause_glyph",
                                         ) { playing ->
@@ -908,45 +762,10 @@ fun NowPlayingSheet(
                                 utilityContent()
                             }
 
-                            if (sleepTimerState.isActive) {
-                                Spacer(modifier = Modifier.height(AstralSpacing.Sm))
-                                val badgeLabel = when (sleepTimerState.type) {
-                                    SleepTimerType.DURATION -> "SLEEP TIMER · ${formatSleepRemainingShort(remainingSleepMs)}"
-                                    SleepTimerType.END_OF_TRACK -> "SLEEP TIMER · AKHIR LAGU"
-                                    SleepTimerType.OFF -> ""
-                                }
-                                Surface(
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                                        .clip(RoundedCornerShape(AstralShapeTokens.ChipPillCorner))
-                                        .clickable(role = Role.Button, onClick = onOpenSleepTimer),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner),
-                                    border = BorderStroke(
-                                        AstralShapeTokens.HairlineStroke,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Bedtime,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            text = badgeLabel,
-                                            style = AstralTypography.TechBadgeMono.copy(
-                                                color = MaterialTheme.colorScheme.primary,
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
+                            NowPlayingSleepTimerBadge(
+                                sleepTimerState = sleepTimerState,
+                                onOpenSleepTimer = onOpenSleepTimer,
+                            )
                         }
                     }
                 }
@@ -982,11 +801,9 @@ private fun FullScreenLyricsPane(
     track: Track,
     playbackState: PlaybackState,
     lyricsResult: LyricsResult,
-    activeLyricIndex: Int,
-    displayFraction: Float,
-    displayPositionMs: Long,
     isLiquid: Boolean,
-    hazeState: HazeState,
+    glassCaps: AstralLiquidGlassCapabilities,
+    hazeState: HazeState?,
     onCloseLyrics: () -> Unit,
     onDismissSheet: () -> Unit,
     onSeekToPosition: (Long) -> Unit,
@@ -997,6 +814,19 @@ private fun FullScreenLyricsPane(
 ) {
     val listState = rememberLazyListState()
     var isUserScrolling by remember(track.id) { mutableStateOf(false) }
+    val displayPositionMs = playbackState.positionMs
+    val displayFraction = if (playbackState.durationMs > 0L) {
+        (displayPositionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val activeLyricIndex = remember(lyricsResult.lines, displayPositionMs, lyricsResult.isSynced) {
+        if (lyricsResult.isSynced) {
+            LrcParser.findActiveLineIndex(lyricsResult.lines, displayPositionMs)
+        } else {
+            -1
+        }
+    }
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { interaction ->
@@ -1055,7 +885,12 @@ private fun FullScreenLyricsPane(
                         text = track.title,
                         style = AstralTypography.TrackTitleList,
                         maxLines = 1,
-                        modifier = Modifier.basicMarquee(initialDelayMillis = 2_500),
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (glassCaps.isLowRam) {
+                            Modifier
+                        } else {
+                            Modifier.basicMarquee(initialDelayMillis = 2_500)
+                        },
                     )
                     Text(
                         text = track.artist,
@@ -1139,18 +974,25 @@ private fun FullScreenLyricsPane(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    0.07f to Color.Black,
-                                    0.90f to Color.Black,
-                                    1f to Color.Transparent,
-                                ),
-                                blendMode = BlendMode.DstIn,
-                            )
+                        .let { base ->
+                            if (glassCaps.isLowRam) {
+                                base
+                            } else {
+                                base
+                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0f to Color.Transparent,
+                                                0.07f to Color.Black,
+                                                0.90f to Color.Black,
+                                                1f to Color.Transparent,
+                                            ),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                            }
                         },
                     contentPadding = PaddingValues(vertical = 44.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1161,16 +1003,21 @@ private fun FullScreenLyricsPane(
                     ) { index, line ->
                         val isActive = lyricsResult.isSynced && index == activeLyricIndex
                         val isPast = lyricsResult.isSynced && activeLyricIndex >= 0 && index < activeLyricIndex
-                        val lineAlpha by animateFloatAsState(
-                            targetValue = when {
-                                !lyricsResult.isSynced -> 0.90f
-                                isActive -> 1.0f
-                                isPast -> 0.36f
-                                else -> 0.56f
-                            },
-                            animationSpec = tween(durationMillis = 220),
-                            label = "lyric_line_alpha",
-                        )
+                        val targetAlpha = when {
+                            !lyricsResult.isSynced -> 0.90f
+                            isActive -> 1.0f
+                            isPast -> 0.36f
+                            else -> 0.56f
+                        }
+                        val lineAlpha = if (glassCaps.isLowRam) {
+                            targetAlpha
+                        } else {
+                            animateFloatAsState(
+                                targetValue = targetAlpha,
+                                animationSpec = tween(durationMillis = 220),
+                                label = "lyric_line_alpha",
+                            ).value
+                        }
                         val rowShape = RoundedCornerShape(12.dp)
                         Row(
                             modifier = Modifier
@@ -1315,6 +1162,311 @@ private fun FullScreenLyricsPane(
 }
 
 @Composable
+private fun NowPlayingHeroArtworkCard(
+    trackId: String,
+    artworkUri: String?,
+    album: String,
+    isPlaying: Boolean,
+    glassCaps: AstralLiquidGlassCapabilities,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val isLowRam = glassCaps.isLowRam
+    val artScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1.0f else 0.93f,
+        animationSpec = if (isLowRam) {
+            tween(durationMillis = glassCaps.scaleDurationMs(180, minMs = 70), easing = FastOutSlowInEasing)
+        } else {
+            spring(dampingRatio = 0.78f, stiffness = 240f)
+        },
+        label = "artwork_pause_pose",
+    )
+    var artDragX by remember(trackId) { mutableFloatStateOf(0f) }
+    val animatedArtDragX by animateFloatAsState(
+        targetValue = artDragX,
+        animationSpec = if (isLowRam) {
+            tween(durationMillis = 80, easing = FastOutSlowInEasing)
+        } else {
+            spring(dampingRatio = 0.72f, stiffness = 320f)
+        },
+        label = "artwork_swipe_offset",
+    )
+    val artSwipeThresholdPx = with(density) { 72.dp.toPx() }
+    val currentOnNext by rememberUpdatedState(onSkipNext)
+    val currentOnPrev by rememberUpdatedState(onSkipPrevious)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(trackId) {
+                detectHorizontalDragGestures(
+                    onDragStart = { artDragX = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        artDragX += dragAmount
+                    },
+                    onDragEnd = {
+                        when {
+                            artDragX <= -artSwipeThresholdPx -> currentOnNext()
+                            artDragX >= artSwipeThresholdPx -> currentOnPrev()
+                        }
+                        artDragX = 0f
+                    },
+                    onDragCancel = { artDragX = 0f },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val artworkShape = RoundedCornerShape(22.dp)
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 396.dp)
+                .fillMaxWidth(0.92f)
+                .aspectRatio(1f)
+                .graphicsLayer {
+                    scaleX = artScale
+                    scaleY = artScale
+                    translationX = (animatedArtDragX * 0.30f).coerceIn(-88f, 88f)
+                }
+                .clip(artworkShape),
+            color = if (artworkUri.isNullOrBlank()) {
+                Color(0x38121622)
+            } else {
+                Color.Transparent
+            },
+            shape = artworkShape,
+            shadowElevation = if (isLowRam) 0.dp else 28.dp,
+            border = null,
+        ) {
+            val crossfadeMs = glassCaps.scaleDurationMs(260, minMs = 90)
+            Crossfade(
+                targetState = artworkUri,
+                animationSpec = tween(durationMillis = crossfadeMs, easing = FastOutSlowInEasing),
+                label = "now_playing_art_crossfade",
+            ) { artUri ->
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (artUri.isNullOrBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = AstralColors.TextSecondary,
+                            modifier = Modifier.size(64.dp),
+                        )
+                    } else {
+                        val decodeCapPx = if (isLowRam) 512 else 900
+                        val artRequest = remember(context, artUri, decodeCapPx, isLowRam) {
+                            ImageRequest.Builder(context)
+                                .data(artUri)
+                                .size(decodeCapPx)
+                                .precision(Precision.INEXACT)
+                                .crossfade(!isLowRam)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = artRequest,
+                            contentDescription = "$album album artwork",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineLyricPreviewBanner(
+    lyricsResult: LyricsResult,
+    positionMs: Long,
+    isLiquid: Boolean,
+    glassCaps: AstralLiquidGlassCapabilities,
+    hazeState: HazeState?,
+    onClick: () -> Unit,
+) {
+    if (lyricsResult.lines.isEmpty()) return
+    val activeLyricIndex = remember(lyricsResult.lines, positionMs, lyricsResult.isSynced) {
+        if (lyricsResult.isSynced) {
+            LrcParser.findActiveLineIndex(lyricsResult.lines, positionMs)
+        } else {
+            -1
+        }
+    }
+    val activeLyricText = if (lyricsResult.isSynced) {
+        lyricsResult.lines.getOrNull(activeLyricIndex)?.text
+    } else {
+        lyricsResult.lines.firstOrNull()?.text
+    }
+
+    Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+    val lyricShape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
+    AstralGlassSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .clip(lyricShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = lyricShape,
+        tier = AstralGlassTier.TranslucentFrost,
+        hazeState = if (isLiquid) hazeState else null,
+        solidColor = Color(0x4D090B12),
+        contentPadding = PaddingValues(
+            horizontal = AstralSpacing.Md,
+            vertical = AstralSpacing.Sm,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                val enterMs = glassCaps.scaleDurationMs(180, minMs = 70)
+                val exitMs = glassCaps.scaleDurationMs(120, minMs = 50)
+                AnimatedContent(
+                    targetState = activeLyricText ?: "...",
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(enterMs)) togetherWith fadeOut(animationSpec = tween(exitMs))
+                    },
+                    label = "inline_lyric_preview",
+                ) { lineText ->
+                    Text(
+                        text = lineText,
+                        style = AstralTypography.SubtitleMeta.copy(
+                            color = if (activeLyricText != null) {
+                                AstralColors.TextPrimary
+                            } else {
+                                AstralColors.TextSecondary
+                            },
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val sourceTag = when (lyricsResult.source) {
+                LyricsSource.LOCAL_LRC -> ".LRC"
+                LyricsSource.EMBEDDED_SYNCED, LyricsSource.EMBEDDED_PLAIN -> "EMBED"
+                LyricsSource.LRCLIB_SYNCED, LyricsSource.LRCLIB_PLAIN -> "LRCLIB"
+                LyricsSource.NONE -> ""
+            }
+            if (sourceTag.isNotEmpty()) {
+                Text(
+                    text = sourceTag,
+                    style = AstralTypography.TechBadgeMono.copy(
+                        color = MaterialTheme.colorScheme.primary,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingProgressSection(
+    trackId: String,
+    positionMs: Long,
+    durationMs: Long,
+    waveformAmplitudes: List<Float>,
+    onSeekToFraction: (Float) -> Unit,
+) {
+    var scrubFraction by remember(trackId) { mutableStateOf<Float?>(null) }
+    val baseFraction = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val displayFraction = scrubFraction ?: baseFraction
+    val displayPositionMs = if (scrubFraction != null) {
+        (displayFraction * durationMs).toLong()
+    } else {
+        positionMs
+    }
+
+    HairlineWaveform(
+        amplitudes = waveformAmplitudes,
+        progress = displayFraction,
+        onSeek = { fraction -> scrubFraction = fraction },
+        onSeekFinished = {
+            val target = scrubFraction
+            scrubFraction = null
+            if (target != null) {
+                onSeekToFraction(target)
+            }
+        },
+        onSeekCanceled = { scrubFraction = null },
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = formatMillis(displayPositionMs),
+            style = AstralTypography.TechBadgeMono.copy(
+                color = AstralColors.TextPrimary.copy(alpha = 0.80f),
+            ),
+        )
+        Text(
+            text = formatMillis(durationMs),
+            style = AstralTypography.TechBadgeMono.copy(
+                color = AstralColors.TextPrimary.copy(alpha = 0.80f),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingSleepTimerBadge(
+    sleepTimerState: SleepTimerState,
+    onOpenSleepTimer: () -> Unit,
+) {
+    if (!sleepTimerState.isActive) return
+    val remainingSleepMs by rememberSleepRemainingMs(sleepTimerState)
+    Spacer(modifier = Modifier.height(AstralSpacing.Sm))
+    val badgeLabel = when (sleepTimerState.type) {
+        SleepTimerType.DURATION -> "SLEEP TIMER · ${formatSleepRemainingShort(remainingSleepMs)}"
+        SleepTimerType.END_OF_TRACK -> "SLEEP TIMER · AKHIR LAGU"
+        SleepTimerType.OFF -> ""
+    }
+    Surface(
+        modifier = Modifier
+            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .clip(RoundedCornerShape(AstralShapeTokens.ChipPillCorner))
+            .clickable(role = Role.Button, onClick = onOpenSleepTimer),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(AstralShapeTokens.ChipPillCorner),
+        border = BorderStroke(
+            AstralShapeTokens.HairlineStroke,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bedtime,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = badgeLabel,
+                style = AstralTypography.TechBadgeMono.copy(
+                    color = MaterialTheme.colorScheme.primary,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
 private fun UtilityToggleButton(
     icon: ImageVector,
     contentDescription: String,
@@ -1323,14 +1475,20 @@ private fun UtilityToggleButton(
     modifier: Modifier = Modifier,
 ) {
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    val glassCaps = rememberLiquidGlassCapabilities()
     val shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner)
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
-        label = "utility_press_scale",
-    )
+    val scale = if (glassCaps.isLowRam) {
+        1f
+    } else {
+        val pressed by interactionSource.collectIsPressedAsState()
+        val animatedScale by animateFloatAsState(
+            targetValue = if (pressed) 0.90f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
+            label = "utility_press_scale",
+        )
+        animatedScale
+    }
 
     val bgColor = when {
         active && isLiquid -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
@@ -1338,7 +1496,10 @@ private fun UtilityToggleButton(
         else -> Color.Transparent
     }
     val border = when {
-        active && isLiquid -> BorderStroke(AstralShapeTokens.HairlineStroke, astralSpecularRimBrush(emphasized = true))
+        active && isLiquid && glassCaps.enableSpecularRim -> BorderStroke(
+            AstralShapeTokens.HairlineStroke,
+            astralSpecularRimBrush(emphasized = true),
+        )
         active -> BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle)
         else -> null
     }
@@ -1348,9 +1509,15 @@ private fun UtilityToggleButton(
                 minWidth = 44.dp,
                 minHeight = AstralSpacing.MinTouchTarget,
             )
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+            .let { base ->
+                if (glassCaps.isLowRam) {
+                    base
+                } else {
+                    base.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                }
             }
             .clip(shape)
             .clickable(

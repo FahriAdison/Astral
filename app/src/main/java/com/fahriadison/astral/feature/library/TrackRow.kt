@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -54,9 +55,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralPrimaryButton
@@ -66,6 +71,7 @@ import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
+import com.fahriadison.astral.core.designsystem.rememberLiquidGlassCapabilities
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.Track
 import java.util.Locale
@@ -223,7 +229,23 @@ fun TrackArtworkThumbnail(
     artworkUri: String?,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    decodeSizePx: Int = 192,
 ) {
+    val context = LocalContext.current
+    val capabilities = rememberLiquidGlassCapabilities()
+    val targetSizePx = if (capabilities.isLowRam) minOf(decodeSizePx, 128) else decodeSizePx
+    val imageRequest = remember(context, artworkUri, targetSizePx, capabilities.isLowRam) {
+        if (artworkUri.isNullOrBlank()) {
+            null
+        } else {
+            ImageRequest.Builder(context)
+                .data(artworkUri)
+                .size(targetSizePx)
+                .precision(Precision.INEXACT)
+                .crossfade(!capabilities.isLowRam)
+                .build()
+        }
+    }
     val shape = RoundedCornerShape(AstralShapeTokens.ArtworkCorner)
     Surface(
         modifier = modifier.clip(shape),
@@ -243,9 +265,9 @@ fun TrackArtworkThumbnail(
                 tint = AstralColors.TextSecondary,
                 modifier = Modifier.size(20.dp),
             )
-            if (!artworkUri.isNullOrBlank()) {
+            if (imageRequest != null) {
                 AsyncImage(
-                    model = artworkUri,
+                    model = imageRequest,
                     contentDescription = contentDescription,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

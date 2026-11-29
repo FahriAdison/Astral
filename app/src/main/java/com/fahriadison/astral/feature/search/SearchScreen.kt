@@ -409,6 +409,7 @@ fun SearchScreen(
                         itemsIndexed(
                             items = liveLocalTracks,
                             key = { _, track -> "search_track:${track.id}" },
+                            contentType = { _, _ -> "track_row" },
                         ) { index, track ->
                             TrackRow(
                                 track = track,
@@ -596,6 +597,7 @@ fun SearchScreen(
                                     itemsIndexed(
                                         items = liveYtTracks,
                                         key = { index, track -> "yt_search_track:${index}:${track.id}" },
+                                        contentType = { _, _ -> "track_row" },
                                     ) { index, track ->
                                         TrackRow(
                                             track = track,

@@ -38,10 +38,66 @@ val LocalAstralVisualStyle = staticCompositionLocalOf { AstralVisualStyle.LIQUID
 val LocalAstralBottomBarPadding = staticCompositionLocalOf { 0.dp }
 val LocalAstralHazeState = staticCompositionLocalOf<HazeState?> { null }
 
+private const val LOW_RAM_TOTAL_BYTES_THRESHOLD = 3L * 1024L * 1024L * 1024L
+private const val LOW_RAM_MEMORY_CLASS_MB = 128
+
+internal fun shouldUseLowRamProfile(
+    isLowRamDeviceFlag: Boolean,
+    memoryClassMb: Int,
+    totalMemBytes: Long,
+): Boolean {
+    if (isLowRamDeviceFlag) return true
+    if (memoryClassMb in 1..LOW_RAM_MEMORY_CLASS_MB) return true
+    if (totalMemBytes in 1L..LOW_RAM_TOTAL_BYTES_THRESHOLD) return true
+    return false
+}
+
 @Immutable
 data class AstralLiquidGlassCapabilities(
     val blurSupported: Boolean,
-)
+    val isLowRam: Boolean = false,
+    val enableSpecularRim: Boolean = !isLowRam,
+    val animationDurationScale: Float = if (isLowRam) 0.35f else 1.0f,
+) {
+    fun scaleDurationMs(normalMs: Int, minMs: Int = 0): Int =
+        if (!isLowRam) normalMs else (normalMs * animationDurationScale).toInt().coerceAtLeast(minMs)
+}
+
+object AstralDeviceCapabilities {
+    @Volatile
+    private var cachedLowRam: Boolean? = null
+
+    fun isLowRamDevice(context: Context): Boolean {
+        cachedLowRam?.let { return it }
+        val resolved = runCatching {
+            val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am == null) {
+                false
+            } else {
+                val memInfo = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(memInfo)
+                shouldUseLowRamProfile(
+                    isLowRamDeviceFlag = am.isLowRamDevice,
+                    memoryClassMb = am.memoryClass,
+                    totalMemBytes = memInfo.totalMem,
+                )
+            }
+        }.getOrDefault(false)
+        cachedLowRam = resolved
+        return resolved
+    }
+
+    fun capabilities(context: Context): AstralLiquidGlassCapabilities {
+        val lowRam = isLowRamDevice(context)
+        val apiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        return AstralLiquidGlassCapabilities(
+            blurSupported = apiSupported && !lowRam,
+            isLowRam = lowRam,
+            enableSpecularRim = !lowRam,
+            animationDurationScale = if (lowRam) 0.35f else 1.0f,
+        )
+    }
+}
 
 enum class AstralGlassTier {
     DockBar,
@@ -53,12 +109,7 @@ enum class AstralGlassTier {
 @Composable
 fun rememberLiquidGlassCapabilities(): AstralLiquidGlassCapabilities {
     val context = LocalContext.current
-    return remember(context) {
-        val apiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val isLowRam = activityManager?.isLowRamDevice == true
-        AstralLiquidGlassCapabilities(blurSupported = apiSupported && !isLowRam)
-    }
+    return remember(context) { AstralDeviceCapabilities.capabilities(context) }
 }
 
 fun astralSpecularRimBrush(
@@ -184,12 +235,20 @@ fun AstralGlassSurface(
                         fallbackTint = fallbackGlassTint
                     }
                 }
+                isLiquid && capabilities.isLowRam -> {
+                    val staticFrost = when (tier) {
+                        AstralGlassTier.DockBar -> AstralGlassTokens.DockFallbackTint
+                        AstralGlassTier.TranslucentFrost -> AstralGlassTokens.FrostFallbackBottom
+                        AstralGlassTier.SheetHeader, AstralGlassTier.ElevatedSurface -> AstralGlassTokens.PanelSurface
+                    }
+                    base.background(color = staticFrost)
+                }
                 isLiquid -> base.background(brush = astralFrostedJellyBrush(tier = tier, accentTint = accentTint))
                 else -> base.background(color = solidColor)
             }
         }
         .let { base ->
-            if (isLiquid) {
+            if (isLiquid && capabilities.enableSpecularRim) {
                 base
                     .background(brush = astralTopSheenBrush(accentTint))
                     .border(

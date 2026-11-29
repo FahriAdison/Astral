@@ -341,6 +341,7 @@ fun YtBrowseDetailScreen(
                         itemsIndexed(
                             items = liveTracks,
                             key = { index, track -> "yt_detail_track:${detail.browseId}:$index:${track.id}" },
+                            contentType = { _, _ -> "track_row" },
                         ) { index, track ->
                             TrackRow(
                                 track = track,

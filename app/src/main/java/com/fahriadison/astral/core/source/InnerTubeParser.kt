@@ -208,7 +208,9 @@ object InnerTubeParser {
                 .orEmpty()
 
             sections.forEach { section ->
-                section.obj("musicShelfRenderer")?.let { shelf ->
+                val musicShelves = section.obj("musicShelfRenderer")?.let(::listOf)
+                    ?: collectRenderers(section, "musicShelfRenderer")
+                musicShelves.forEach { shelf ->
                     shelf.arr("contents").orEmpty().forEach { row ->
                         parseResponsiveTrack(
                             renderer = row.obj("musicResponsiveListItemRenderer"),
@@ -217,15 +219,29 @@ object InnerTubeParser {
                         )?.let { tracks.putIfAbsent(it.id, it) }
                     }
                 }
-                section.obj("musicCarouselShelfRenderer")?.let { carousel ->
+                val carousels = section.obj("musicCarouselShelfRenderer")?.let(::listOf)
+                    ?: collectRenderers(section, "musicCarouselShelfRenderer")
+                carousels.forEach { carousel ->
                     parseCarouselShelf(carousel)?.let { parsed ->
                         if (parsed.items.isNotEmpty()) shelves.add(parsed)
+                    }
+                }
+            }
+            if (tracks.isEmpty()) {
+                collectRenderers(root, "musicShelfRenderer").forEach { shelf ->
+                    shelf.arr("contents").orEmpty().forEach { row ->
+                        parseResponsiveTrack(
+                            renderer = row.obj("musicResponsiveListItemRenderer"),
+                            fallbackArtist = fallbackArtist.first ?: title,
+                            fallbackArtistBrowseId = fallbackArtist.second ?: browseId,
+                        )?.let { tracks.putIfAbsent(it.id, it) }
                     }
                 }
             }
         } else {
             val playlistShelf = collectRenderers(root, "musicPlaylistShelfRenderer").firstOrNull()
                 ?: root.obj("continuationContents").obj("musicPlaylistShelfContinuation")
+                ?: collectRenderers(root, "musicShelfRenderer").firstOrNull()
             val container: JsonElement = playlistShelf ?: root
 
             collectRenderers(container, "musicResponsiveListItemRenderer").forEach { row ->
@@ -237,6 +253,11 @@ object InnerTubeParser {
                     fallbackAlbumBrowseId = fallbackAlbumId,
                     fallbackArtwork = artworkUrl,
                 )?.let { tracks.putIfAbsent(it.id, it) }
+            }
+            if (tracks.isEmpty()) {
+                collectRenderers(container, "playlistPanelVideoRenderer").forEach { row ->
+                    parsePanelVideoRenderer(row)?.let { tracks.putIfAbsent(it.id, it) }
+                }
             }
         }
 
@@ -271,6 +292,11 @@ object InnerTubeParser {
                 fallbackAlbum = fallbackAlbum,
                 fallbackAlbumBrowseId = fallbackAlbumBrowseId,
             )?.let { out.putIfAbsent(it.id, it) }
+        }
+        if (out.isEmpty()) {
+            collectRenderers(root, "playlistPanelVideoRenderer").forEach { row ->
+                parsePanelVideoRenderer(row)?.let { out.putIfAbsent(it.id, it) }
+            }
         }
         return out.values.toList() to extractContinuationToken(root)
     }
@@ -491,7 +517,7 @@ object InnerTubeParser {
             .orEmpty()
         val subtitleText = subtitleRuns.joinToString("") { it.str("text").orEmpty() }
             .ifBlank { columns.getOrNull(1).obj("musicResponsiveListItemFlexColumnRenderer").obj("text").runsText() }
-        val subtitleParts = subtitleText.split(SUBTITLE_SPLIT_REGEX).map(String::trim).filter(String::isNotBlank)
+        val subtitleParts = subtitleText.split(SUBTITLE_SPLIT_REGEX).map(::cleanDurationToken).filter(String::isNotBlank)
 
         val durationMs = extractResponsiveRowDurationMs(
             renderer = renderer,
@@ -502,7 +528,10 @@ object InnerTubeParser {
         val (linkedArtistId, linkedAlbumId, linkedArtistName, linkedAlbumName) = extractFullCredits(allRuns)
         val plainArtist = subtitleParts.firstOrNull { part ->
             val lower = part.lowercase(Locale.ROOT)
-            lower !in TYPE_WORDS && !DURATION_REGEX.matches(part) && !TALLY_REGEX.matches(part)
+            lower !in TYPE_WORDS &&
+                !DURATION_REGEX.matches(part) &&
+                !TALLY_REGEX.matches(part) &&
+                !LIVE_PREMIERE_REGEX.matches(part)
         }
         val artist = linkedArtistName ?: plainArtist ?: fallbackArtist ?: "Unknown Artist"
         val album = linkedAlbumName ?: fallbackAlbum ?: "YouTube Music"
@@ -536,10 +565,14 @@ object InnerTubeParser {
             .joinToString("")
             .trim()
         val (artistId, albumId, linkedArtist, linkedAlbum) = extractFullCredits(bylineRuns)
-        val durationMs = parseDurationTextToMs(row.obj("lengthText").runsText())
-            .takeIf { it > 0L }
-            ?: row.str("lengthSeconds")?.toLongOrNull()?.takeIf { it > 0L }?.times(1_000L)
-            ?: parseDurationMsFromSubtitle(row.obj("shortBylineText").runsText())
+        val shortByline = row.obj("shortBylineText").runsText()
+        val durationMs = if (isLiveOrPremiereRenderer(row, emptyList(), shortByline)) {
+            0L
+        } else {
+            extractExplicitDurationMs(row)
+                ?: parseDurationMsFromSubtitle(shortByline).takeIf { it > 0L }
+                ?: parseDurationMsFromOverlay(row)
+        }
         val thumb = row.obj("thumbnail").arr("thumbnails").bestUrl()
 
         return buildYtTrack(
@@ -737,59 +770,118 @@ object InnerTubeParser {
         columns: List<JsonElement>,
         subtitleText: String,
     ): Long {
+        if (isLiveOrPremiereRenderer(renderer, columns, subtitleText)) return 0L
+
+        extractExplicitDurationMs(renderer)?.let { return it }
+
         renderer.arr("fixedColumns").orEmpty().firstNotNullOfOrNull { col ->
-            col.obj("musicResponsiveListItemFixedColumnRenderer")
-                .obj("text")
-                .runsText()
-                .trim()
-                .takeIf { DURATION_REGEX.matches(it) }
-        }?.let(::parseDurationTextToMs)?.takeIf { it > 0L }?.let { return it }
+            val fixedRenderer = col.obj("musicResponsiveListItemFixedColumnRenderer") ?: (col as? JsonObject)
+            extractDurationFromTextObject(fixedRenderer?.obj("text"), allowCapturedToken = true)
+                ?: (col as? JsonObject)?.let { obj ->
+                    parseDurationMsFromOverlay(obj).takeIf { it > 0L }
+                }
+        }?.takeIf { it > 0L }?.let { return it }
 
-        renderer.obj("lengthText")
-            ?.runsText()
-            ?.trim()
-            ?.takeIf { DURATION_REGEX.matches(it) }
-            ?.let(::parseDurationTextToMs)
-            ?.takeIf { it > 0L }
-            ?.let { return it }
-
-        renderer.str("lengthSeconds")?.toLongOrNull()?.takeIf { it > 0L }?.let { return it * 1_000L }
-        renderer.str("approxDurationMs")?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
-
-        // Check all trailing flex columns (albums/playlists often place duration in flexColumns[2]).
+        // Check all trailing flex columns from right to left (albums/playlists often place duration last).
         for (idx in columns.lastIndex downTo 1) {
-            val colText = columns[idx]
-                .obj("musicResponsiveListItemFlexColumnRenderer")
-                .obj("text")
-                .runsText()
-            val match = parseDurationMsFromSubtitle(colText)
-            if (match > 0L) return match
+            val colObj = columns[idx].obj("musicResponsiveListItemFlexColumnRenderer") ?: continue
+            extractDurationFromTextObject(colObj.obj("text"), allowCapturedToken = false)
+                ?.takeIf { it > 0L }
+                ?.let { return it }
+            parseDurationMsFromOverlay(colObj).takeIf { it > 0L }?.let { return it }
         }
 
         parseDurationMsFromSubtitle(subtitleText).takeIf { it > 0L }?.let { return it }
         return parseDurationMsFromOverlay(renderer)
     }
 
+    private fun extractExplicitDurationMs(obj: JsonObject): Long? {
+        obj.obj("lengthText")
+            ?.let { extractDurationFromTextObject(it, allowCapturedToken = false) }
+            ?.takeIf { it > 0L }
+            ?.let { return it }
+        obj.obj("durationText")
+            ?.let { extractDurationFromTextObject(it, allowCapturedToken = false) }
+            ?.takeIf { it > 0L }
+            ?.let { return it }
+        obj.str("lengthSeconds")?.toLongOrNull()?.takeIf { it > 0L }?.let { return it * 1_000L }
+        obj.str("lengthMs")?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        obj.str("approxDurationMs")?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        return null
+    }
+
+    private fun extractDurationFromTextObject(
+        textObj: JsonObject?,
+        allowCapturedToken: Boolean,
+    ): Long? {
+        if (textObj == null) return null
+        val full = cleanDurationToken(textObj.runsText())
+        if (isLiveOrPremiereText(full)) return null
+
+        parseDurationTokenOrNull(full)?.let { return it }
+        parseDurationMsFromSubtitle(full).takeIf { it > 0L }?.let { return it }
+
+        val runs = textObj.arr("runs").orEmpty()
+        for (i in runs.lastIndex downTo 0) {
+            val runText = runs[i].str("text").orEmpty()
+            parseDurationTokenOrNull(runText)?.let { return it }
+        }
+
+        if (allowCapturedToken) {
+            DURATION_CAPTURE_REGEX.find(full)?.groupValues?.getOrNull(1)?.let { captured ->
+                parseDurationTokenOrNull(captured)?.let { return it }
+            }
+            val a11yLabel = textObj.obj("accessibility").obj("accessibilityData").str("label").orEmpty()
+            if (a11yLabel.isNotBlank() && !isLiveOrPremiereText(a11yLabel)) {
+                DURATION_CAPTURE_REGEX.find(cleanDurationToken(a11yLabel))
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.let { captured -> parseDurationTokenOrNull(captured)?.let { return it } }
+            }
+        }
+        return null
+    }
+
     private fun parseDurationMsFromOverlay(renderer: JsonObject): Long {
-        val overlayBadge = collectRenderers(renderer, "thumbnailOverlayTimeStatusRenderer")
-            .firstOrNull()
-            ?.obj("text")
-            ?.runsText()
-            ?.trim()
-            .orEmpty()
-        return if (DURATION_REGEX.matches(overlayBadge)) parseDurationTextToMs(overlayBadge) else 0L
+        val overlays = collectRenderers(renderer, "thumbnailOverlayTimeStatusRenderer")
+        for (overlay in overlays) {
+            val style = overlay.str("style").orEmpty()
+            val text = overlay.obj("text").runsText()
+            if (style.equals("LIVE", ignoreCase = true) ||
+                style.equals("UPCOMING", ignoreCase = true) ||
+                isLiveOrPremiereText(text)
+            ) {
+                return 0L
+            }
+        }
+        for (overlay in overlays) {
+            parseDurationTokenOrNull(overlay.obj("text").runsText())?.let { return it }
+        }
+        collectRenderers(renderer, "musicInlineBadgeRenderer").forEach { badge ->
+            val label = badge.obj("accessibilityData").obj("accessibilityData").str("label")
+                ?: badge.str("title")
+                ?: badge.obj("text").runsText()
+            if (isLiveOrPremiereText(label)) return 0L
+            parseDurationTokenOrNull(label)?.let { return it }
+        }
+        return 0L
     }
 
     internal fun parseDurationMsFromSubtitle(subtitle: String): Long {
-        val last = subtitle.split(SUBTITLE_SPLIT_REGEX)
-            .map(String::trim)
+        val cleaned = cleanDurationToken(subtitle)
+        if (cleaned.isEmpty() || isLiveOrPremiereText(cleaned)) return 0L
+        parseDurationTokenOrNull(cleaned)?.let { return it }
+        val last = cleaned.split(SUBTITLE_SPLIT_REGEX)
+            .map(::cleanDurationToken)
             .lastOrNull { DURATION_REGEX.matches(it) }
             ?: return 0L
         return parseDurationTextToMs(last)
     }
 
     internal fun parseDurationTextToMs(raw: String): Long {
-        val parts = raw.trim().split(':').mapNotNull { it.trim().toLongOrNull() }
+        val cleaned = cleanDurationToken(raw)
+        if (!DURATION_REGEX.matches(cleaned)) return 0L
+        val parts = cleaned.split(':').mapNotNull { it.trim().toLongOrNull() }
         val seconds = when (parts.size) {
             2 -> parts[0] * 60L + parts[1]
             3 -> parts[0] * 3_600L + parts[1] * 60L + parts[2]
@@ -798,11 +890,79 @@ object InnerTubeParser {
         return (seconds * 1_000L).coerceAtLeast(0L)
     }
 
+    private fun parseDurationTokenOrNull(raw: String): Long? {
+        val cleaned = cleanDurationToken(raw)
+        if (cleaned.isEmpty() || isLiveOrPremiereText(cleaned)) return null
+        if (!DURATION_REGEX.matches(cleaned)) return null
+        return parseDurationTextToMs(cleaned).takeIf { it > 0L }
+    }
+
+    private fun isLiveOrPremiereRenderer(
+        renderer: JsonObject,
+        columns: List<JsonElement>,
+        subtitleText: String,
+    ): Boolean {
+        if (isLiveOrPremiereText(subtitleText)) return true
+        if (collectRenderers(renderer, "liveBadgeRenderer").isNotEmpty()) return true
+
+        val timeOverlays = collectRenderers(renderer, "thumbnailOverlayTimeStatusRenderer")
+        if (timeOverlays.any { overlay ->
+                val style = overlay.str("style").orEmpty()
+                val text = overlay.obj("text").runsText()
+                style.equals("LIVE", ignoreCase = true) ||
+                    style.equals("UPCOMING", ignoreCase = true) ||
+                    isLiveOrPremiereText(text)
+            }
+        ) {
+            return true
+        }
+
+        val hasLiveBadge = renderer.arr("badges").orEmpty().any { badge ->
+            if (badge.obj("liveBadgeRenderer") != null) return@any true
+            val inlineTitle = badge.obj("musicInlineBadgeRenderer").let { inline ->
+                inline.str("title")
+                    ?: inline.obj("accessibilityData").obj("accessibilityData").str("label")
+                    ?: inline.obj("text").runsText()
+            }
+            isLiveOrPremiereText(inlineTitle)
+        }
+        if (hasLiveBadge) return true
+
+        val hasLiveFixed = renderer.arr("fixedColumns").orEmpty().any { col ->
+            val text = col.obj("musicResponsiveListItemFixedColumnRenderer").obj("text").runsText()
+            isLiveOrPremiereText(text)
+        }
+        if (hasLiveFixed) return true
+
+        for (idx in 1..columns.lastIndex) {
+            val colText = columns[idx].obj("musicResponsiveListItemFlexColumnRenderer").obj("text").runsText()
+            if (isLiveOrPremiereText(colText)) return true
+        }
+        return false
+    }
+
+    private fun isLiveOrPremiereText(raw: String): Boolean {
+        val cleaned = cleanDurationToken(raw)
+        if (cleaned.isEmpty()) return false
+        if (LIVE_PREMIERE_REGEX.matches(cleaned)) return true
+        return cleaned.split(SUBTITLE_SPLIT_REGEX)
+            .map(::cleanDurationToken)
+            .any { part -> LIVE_PREMIERE_REGEX.matches(part) }
+    }
+
+    private fun cleanDurationToken(raw: String): String =
+        raw.replace('\u00A0', ' ')
+            .replace(INVISIBLE_FORMAT_REGEX, "")
+            .trim()
+
     private fun cleanArtistFromSubtitle(subtitle: String): String {
-        val parts = subtitle.split(SUBTITLE_SPLIT_REGEX).map(String::trim).filter(String::isNotBlank)
+        val parts = subtitle.split(SUBTITLE_SPLIT_REGEX).map(::cleanDurationToken).filter(String::isNotBlank)
         return parts.firstOrNull { part ->
             val lower = part.lowercase(Locale.ROOT)
-            lower !in TYPE_WORDS && !DURATION_REGEX.matches(part) && !TALLY_REGEX.matches(part)
+            lower !in TYPE_WORDS &&
+                !DURATION_REGEX.matches(part) &&
+                !TALLY_REGEX.matches(part) &&
+                !LIVE_PREMIERE_REGEX.matches(part)
         } ?: subtitle
     }
 
@@ -877,7 +1037,13 @@ object InnerTubeParser {
     }
 
     private val DURATION_REGEX = Regex("""^\d+:\d{2}(?::\d{2})?$""")
+    private val DURATION_CAPTURE_REGEX = Regex("""(?<!\d)(\d+:\d{2}(?::\d{2})?)(?!\d)""")
     private val SUBTITLE_SPLIT_REGEX = Regex("""\s*[•·|]\s*""")
+    private val INVISIBLE_FORMAT_REGEX = Regex("[\u200B-\u200F\u202A-\u202E\uFEFF]")
+    private val LIVE_PREMIERE_REGEX = Regex(
+        """^(?:live|live\s+now|premiere|premiering|upcoming|scheduled|siaran\s+langsung)$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val YEAR_REGEX = Regex("""^\d{4}$""")
     private val GOOGLE_WH_REGEX = Regex("""w\d+-h\d+""")
     private val GOOGLE_S_REGEX = Regex("""=s\d+""")
