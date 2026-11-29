@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -140,7 +141,15 @@ class LocalMediaScanner(
                         continue
                     }
 
-                    val durationMs = cursor.getLong(durationIdx)
+                    var durationMs = cursor.getLong(durationIdx).coerceAtLeast(0L)
+                    val mediaId = cursor.getLong(idIdx)
+                    val contentUri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        mediaId,
+                    ).toString()
+                    if (durationMs <= 0L) {
+                        durationMs = fallbackExtractDurationMs(Uri.parse(contentUri))
+                    }
                     if (!AudioFileFilter.meetsDurationFilter(durationMs, prefs.minDurationSeconds)) {
                         continue
                     }
@@ -165,7 +174,6 @@ class LocalMediaScanner(
                         continue
                     }
 
-                    val mediaId = cursor.getLong(idIdx)
                     val trackId = "local:ms:$mediaId"
                     scannedIds.add(trackId)
 
@@ -185,11 +193,6 @@ class LocalMediaScanner(
                         null
                     }
                     val inferredCodec = AudioFileFilter.inferCodecLabel(nameOrPath, mimeType)
-
-                    val contentUri = ContentUris.withAppendedId(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        mediaId,
-                    ).toString()
 
                     val artworkUri = if (albumId > 0L) {
                         ContentUris.withAppendedId(albumArtBaseUri, albumId).toString()
@@ -340,5 +343,20 @@ class LocalMediaScanner(
     private fun normalizeTagText(raw: String?, fallback: String): String {
         val cleaned = raw?.trim().orEmpty()
         return if (cleaned.isEmpty() || cleaned == "<unknown>") fallback else cleaned
+    }
+
+    private fun fallbackExtractDurationMs(uri: Uri): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(0L)
+                ?: 0L
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 }

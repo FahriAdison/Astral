@@ -79,6 +79,7 @@ class InnerTubeClient {
         val sampleRateHz: Int?,
         val channelCount: Int?,
         val contentLength: Long?,
+        val approxDurationMs: Long = 0L,
     )
 
     private data class CachedStream(
@@ -116,6 +117,23 @@ class InnerTubeClient {
             return null
         }
         return cached.stream
+    }
+
+    fun seedCachedStream(
+        videoId: String,
+        quality: StreamAudioQuality,
+        stream: YtResolvedStream,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val effectiveExpiresAt = if (stream.expiresAtMs > 0L) {
+            stream.expiresAtMs
+        } else {
+            computeExpiresAtMs(stream.url, nowMs)
+        }
+        if (effectiveExpiresAt <= nowMs) return false
+        val key = "$videoId:${quality.name}"
+        streamCache[key] = CachedStream(stream.copy(expiresAtMs = effectiveExpiresAt), effectiveExpiresAt)
+        return true
     }
 
     fun evictVideoStream(videoId: String) {
@@ -249,11 +267,17 @@ class InnerTubeClient {
                     continue
                 }
 
-                val returnedVideoId = (playerJson["videoDetails"] as? JsonObject)?.str("videoId")
+                val videoDetailsObj = playerJson["videoDetails"] as? JsonObject
+                val returnedVideoId = videoDetailsObj?.str("videoId")
                 if (returnedVideoId != null && returnedVideoId.isNotBlank() && returnedVideoId != videoId) {
                     lastFailureReason = "Client ${profile.clientName} tidak mengembalikan video yang diminta"
                     continue
                 }
+                val videoDurationMs = videoDetailsObj?.str("lengthSeconds")
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?.times(1_000L)
+                    ?: 0L
 
                 val statusObj = playerJson["playabilityStatus"] as? JsonObject
                 val status = statusObj.str("status")
@@ -281,6 +305,7 @@ class InnerTubeClient {
 
                 for (candidate in ranked.take(2)) {
                     if (probeStreamUrl(candidate.url, mediaHeaders)) {
+                        val expiresAtMs = computeExpiresAtMs(candidate.url, nowMs)
                         val resolved = YtResolvedStream(
                             url = candidate.url,
                             headers = mediaHeaders,
@@ -290,8 +315,10 @@ class InnerTubeClient {
                             channelCount = candidate.channelCount,
                             mimeType = candidate.mimeType,
                             clientProfile = profile.clientName,
+                            durationMs = videoDurationMs.takeIf { it > 0L } ?: candidate.approxDurationMs,
+                            expiresAtMs = expiresAtMs,
                         )
-                        rememberResolvedStream(cacheKey, resolved, nowMs)
+                        rememberResolvedStream(cacheKey, resolved, nowMs, expiresAtMs)
                         return@runCatching resolved
                     }
                 }
@@ -638,6 +665,9 @@ class InnerTubeClient {
         val channels = obj["audioChannels"]?.jsonPrimitive?.intOrNull
         val contentLength = obj.str("contentLength").toLongOrNull()
             ?: obj["contentLength"]?.jsonPrimitive?.longOrNull
+        val approxDurationMs = obj.str("approxDurationMs").toLongOrNull()
+            ?: obj["approxDurationMs"]?.jsonPrimitive?.longOrNull
+            ?: 0L
 
         return AudioCandidate(
             url = resolvedUrl,
@@ -650,6 +680,7 @@ class InnerTubeClient {
             sampleRateHz = sampleRate,
             channelCount = channels,
             contentLength = contentLength,
+            approxDurationMs = approxDurationMs.coerceAtLeast(0L),
         )
     }
 
@@ -862,7 +893,22 @@ class InnerTubeClient {
         }.getOrDefault(false)
     }
 
-    private fun rememberResolvedStream(key: String, stream: YtResolvedStream, nowMs: Long) {
+    internal fun computeExpiresAtMs(url: String, nowMs: Long = System.currentTimeMillis()): Long {
+        val expireParamSec = STREAM_EXPIRE_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        return if (expireParamSec != null && expireParamSec > 0L) {
+            val urlExpireMs = (expireParamSec * 1000L) - STREAM_EXPIRY_SAFETY_MARGIN_MS
+            urlExpireMs.coerceIn(nowMs + MIN_STREAM_CACHE_TTL_MS, nowMs + STREAM_CACHE_TTL_MS)
+        } else {
+            nowMs + STREAM_CACHE_TTL_MS
+        }
+    }
+
+    private fun rememberResolvedStream(
+        key: String,
+        stream: YtResolvedStream,
+        nowMs: Long,
+        expiresAtMs: Long = computeExpiresAtMs(stream.url, nowMs),
+    ) {
         if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
             streamCache.entries.removeAll { it.value.expiresAtMs <= nowMs }
             if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
@@ -870,14 +916,7 @@ class InnerTubeClient {
                 if (eldest != null) streamCache.remove(eldest.key)
             }
         }
-        val expireParamSec = STREAM_EXPIRE_REGEX.find(stream.url)?.groupValues?.getOrNull(1)?.toLongOrNull()
-        val expiresAt = if (expireParamSec != null && expireParamSec > 0L) {
-            val urlExpireMs = (expireParamSec * 1000L) - STREAM_EXPIRY_SAFETY_MARGIN_MS
-            urlExpireMs.coerceIn(nowMs + MIN_STREAM_CACHE_TTL_MS, nowMs + STREAM_CACHE_TTL_MS)
-        } else {
-            nowMs + STREAM_CACHE_TTL_MS
-        }
-        streamCache[key] = CachedStream(stream, expiresAt)
+        streamCache[key] = CachedStream(stream.copy(expiresAtMs = expiresAtMs), expiresAtMs)
     }
 
     private suspend fun postWithRetry(

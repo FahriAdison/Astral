@@ -1194,14 +1194,14 @@ private fun FullScreenLyricsPane(
                                     MaterialTheme.typography.headlineSmall.copy(
                                         fontSize = 23.sp,
                                         lineHeight = 30.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = AstralColors.TextPrimary,
                                     )
                                 } else {
                                     MaterialTheme.typography.titleMedium.copy(
                                         fontSize = 18.sp,
                                         lineHeight = 25.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = FontWeight.Normal,
                                         color = AstralColors.TextPrimary.copy(alpha = lineAlpha),
                                     )
                                 },

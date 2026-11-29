@@ -115,13 +115,19 @@ class MainActivity : ComponentActivity() {
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME) {
-                        val audioPerm = viewModel.audioPermissionName()
-                        val rationale = ActivityCompat.shouldShowRequestPermissionRationale(
-                            this@MainActivity,
-                            audioPerm,
-                        )
-                        viewModel.refreshPermissionState(canShowAudioRationale = rationale)
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> {
+                            val audioPerm = viewModel.audioPermissionName()
+                            val rationale = ActivityCompat.shouldShowRequestPermissionRationale(
+                                this@MainActivity,
+                                audioPerm,
+                            )
+                            viewModel.refreshPermissionState(canShowAudioRationale = rationale)
+                        }
+                        Lifecycle.Event.ON_STOP -> {
+                            viewModel.flushPlaybackSession()
+                        }
+                        else -> Unit
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)

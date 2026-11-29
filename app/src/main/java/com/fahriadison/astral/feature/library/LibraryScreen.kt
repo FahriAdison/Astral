@@ -470,7 +470,7 @@ private fun LibrarySegmentedTabs(
                         text = tab.label,
                         style = AstralTypography.SubtitleMeta.copy(
                             color = if (selected) primaryAccent else AstralColors.TextSecondary,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

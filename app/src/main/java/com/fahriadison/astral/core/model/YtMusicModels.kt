@@ -1,6 +1,7 @@
 package com.fahriadison.astral.core.model
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 enum class StreamAudioQuality(
     val label: String,
@@ -84,6 +85,7 @@ data class YtSearchPage(
         get() = tracks.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty()
 }
 
+@Serializable
 data class YtResolvedStream(
     val url: String,
     val headers: Map<String, String>,
@@ -93,4 +95,6 @@ data class YtResolvedStream(
     val channelCount: Int?,
     val mimeType: String,
     val clientProfile: String,
+    val durationMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
 )

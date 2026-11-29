@@ -16,13 +16,13 @@ import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 
 /**
- * Typography tokens pairing clean geometric sans with tabular-numeral monospace
- * for technical audio telemetry and playback timestamps (PRD Section 4.2).
+ * Typography tokens using system default Roboto font with BitChord-inspired lighter weight
+ * hierarchy (SemiBold -> Medium, Medium -> Normal) and tabular numerals for telemetry.
  */
 object AstralTypography {
     val DisplayTitle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         letterSpacing = (-0.5).sp,
@@ -30,23 +30,23 @@ object AstralTypography {
     )
 
     val TrackTitleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Medium,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         color = AstralColors.TextPrimary,
     )
 
     val TrackTitleList = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 20.sp,
         color = AstralColors.TextPrimary,
     )
 
     val SubtitleMeta = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 18.sp,
@@ -54,8 +54,8 @@ object AstralTypography {
     )
 
     val TechBadgeMono = TextStyle(
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.4.sp,

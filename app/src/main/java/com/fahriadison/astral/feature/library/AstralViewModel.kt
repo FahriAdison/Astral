@@ -1409,6 +1409,10 @@ class AstralViewModel(
         _dataTransferNotice.value = null
     }
 
+    fun flushPlaybackSession() {
+        playbackManager.flushSessionPosition()
+    }
+
     private fun filterAndSortTracks(
         tracks: List<Track>,
         query: String,

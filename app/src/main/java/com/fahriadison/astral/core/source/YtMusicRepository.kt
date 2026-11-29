@@ -14,13 +14,17 @@ import com.fahriadison.astral.core.model.YtResolvedStream
 import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtSearchPage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -57,6 +61,10 @@ class YtMusicRepository(
 
     private val appContext = context.applicationContext
     private val homeMutex = Mutex()
+    private val streamHydrationMutex = Mutex()
+    private val repoScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+    )
     private val innerTubeDelegate = lazy(innerTubeProvider)
     private val innerTube: InnerTubeClient by innerTubeDelegate
 
@@ -64,7 +72,16 @@ class YtMusicRepository(
     val homeFeed: StateFlow<YtHomeFeedState> = _homeFeed.asStateFlow()
 
     @Volatile
+    private var streamCacheHydrated: Boolean = false
+
+    @Volatile
     private var cachedHomeTracks: List<Track> = emptyList()
+
+    init {
+        repoScope.launch {
+            runCatching { hydratePersistedStreamsIfNeeded() }
+        }
+    }
 
     override suspend fun loadTracks(): List<Track> {
         if (cachedHomeTracks.isEmpty() && !_homeFeed.value.hasLoadedOnce) {
@@ -111,13 +128,13 @@ class YtMusicRepository(
                     val chartsRes = chartsDef.await()
                     val releasesRes = releasesDef.await()
 
-                    val homeShelves = homeRes.getOrNull()
+                    val homeShelvesRaw = homeRes.getOrNull()
                         ?.let { InnerTubeParser.parseHomeShelves(it).first }
                         .orEmpty()
-                    val chartsShelves = chartsRes.getOrNull()
+                    val chartsShelvesRaw = chartsRes.getOrNull()
                         ?.let { InnerTubeParser.parseHomeShelves(it).first }
                         .orEmpty()
-                    val releasesShelves = releasesRes.getOrNull()
+                    val releasesShelvesRaw = releasesRes.getOrNull()
                         ?.let { InnerTubeParser.parseHomeShelves(it).first }
                         .orEmpty()
 
@@ -128,6 +145,10 @@ class YtMusicRepository(
                             ?: releasesRes.exceptionOrNull()
                         throw (firstErr ?: IllegalStateException("Gagal memuat YouTube Music"))
                     }
+
+                    val homeShelves = enrichShelvesWithCachedDurations(homeShelvesRaw)
+                    val chartsShelves = enrichShelvesWithCachedDurations(chartsShelvesRaw)
+                    val releasesShelves = enrichShelvesWithCachedDurations(releasesShelvesRaw)
 
                     cachedHomeTracks = (homeShelves + chartsShelves + releasesShelves)
                         .flatMap { it.items }
@@ -163,7 +184,9 @@ class YtMusicRepository(
         if (trimmed.isEmpty()) return@withContext Result.success(YtSearchPage())
         try {
             val raw = innerTube.search(queryText = trimmed, params = filter.params)
-            Result.success(InnerTubeParser.parseSearchPage(raw))
+            val parsed = InnerTubeParser.parseSearchPage(raw)
+            val enrichedTracks = enrichAndCacheBrowseTracks(parsed.tracks)
+            Result.success(parsed.copy(tracks = enrichedTracks))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -204,7 +227,9 @@ class YtMusicRepository(
                     }
                 }
             }
-            Result.success(detail)
+            val enrichedTracks = enrichAndCacheBrowseTracks(detail.tracks)
+            val enrichedShelves = enrichShelvesWithCachedDurations(detail.shelves)
+            Result.success(detail.copy(tracks = enrichedTracks, shelves = enrichedShelves))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -221,7 +246,8 @@ class YtMusicRepository(
             val resp = innerTube.browse(continuation = token)
             val fallbackAlbum = if (detail.kind == YtBrowseKind.ALBUM) detail.title else null
             val fallbackAlbumId = if (detail.kind == YtBrowseKind.ALBUM) detail.browseId else null
-            Result.success(InnerTubeParser.parseContinuationTracks(resp, fallbackAlbum, fallbackAlbumId))
+            val (rawTracks, nextToken) = InnerTubeParser.parseContinuationTracks(resp, fallbackAlbum, fallbackAlbumId)
+            Result.success(enrichAndCacheBrowseTracks(rawTracks) to nextToken)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -239,7 +265,7 @@ class YtMusicRepository(
         try {
             val resp = innerTube.next(videoId = videoId, playlistId = playlistId)
             val tracks = InnerTubeParser.parseWatchQueue(resp)
-            Result.success(tracks)
+            Result.success(enrichAndCacheBrowseTracks(tracks))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -258,8 +284,8 @@ class YtMusicRepository(
 
     fun updateEnabled(enabled: Boolean) {
         ytEnabled = enabled
-        if (!enabled && innerTubeDelegate.isInitialized()) {
-            innerTube.clearStreamCache()
+        if (!enabled) {
+            clearStreamCache()
         }
     }
 
@@ -277,6 +303,16 @@ class YtMusicRepository(
         return innerTube.getCachedAudioStream(videoId, quality)
     }
 
+    suspend fun peekOrHydrateCachedStream(videoId: String): YtResolvedStream? {
+        val prefs = preferencesRepository.preferences.first()
+        ytEnabled = prefs.ytMusicEnabled
+        cachedWifiQuality = prefs.ytAudioQualityWifi
+        cachedCellularQuality = prefs.ytAudioQualityCellular
+        if (!prefs.ytMusicEnabled) return null
+        hydratePersistedStreamsIfNeeded()
+        return peekCachedStream(videoId)
+    }
+
     suspend fun resolvePlayableStream(
         videoId: String,
         excludedProfiles: Set<String> = emptySet(),
@@ -292,12 +328,27 @@ class YtMusicRepository(
         } else {
             prefs.ytAudioQualityWifi
         }
-        return innerTube.resolveAudioStream(
+        hydratePersistedStreamsIfNeeded()
+        if (!forceRefresh && excludedProfiles.isEmpty()) {
+            innerTube.getCachedAudioStream(videoId, quality)?.let { return it }
+        }
+        val resolved = innerTube.resolveAudioStream(
             videoId = videoId,
             quality = quality,
             excludedProfiles = excludedProfiles,
             forceRefresh = forceRefresh,
         ).getOrNull()
+        if (resolved != null) {
+            repoScope.launch {
+                runCatching {
+                    preferencesRepository.upsertPersistedYtStream(videoId, quality.name, resolved)
+                    if (resolved.durationMs > 0L) {
+                        onlineTrackDao.updateDurationIfMissing("ytm:$videoId", resolved.durationMs)
+                    }
+                }
+            }
+        }
+        return resolved
     }
 
     fun invalidateSessionAndCache(videoId: String? = null) {
@@ -305,6 +356,11 @@ class YtMusicRepository(
             innerTube.invalidateSession()
             if (!videoId.isNullOrBlank()) {
                 innerTube.evictVideoStream(videoId)
+            }
+        }
+        if (!videoId.isNullOrBlank()) {
+            repoScope.launch {
+                runCatching { preferencesRepository.evictPersistedYtStream(videoId) }
             }
         }
     }
@@ -322,11 +378,92 @@ class YtMusicRepository(
         if (innerTubeDelegate.isInitialized()) {
             innerTube.evictVideoStream(videoId)
         }
+        repoScope.launch {
+            runCatching { preferencesRepository.evictPersistedYtStream(videoId) }
+        }
     }
 
     fun clearStreamCache() {
         if (innerTubeDelegate.isInitialized()) {
             innerTube.clearStreamCache()
+        }
+        repoScope.launch {
+            runCatching { preferencesRepository.evictPersistedYtStream(null) }
+        }
+    }
+
+    private suspend fun hydratePersistedStreamsIfNeeded() {
+        if (streamCacheHydrated) return
+        streamHydrationMutex.withLock {
+            if (streamCacheHydrated) return@withLock
+            val persisted = runCatching { preferencesRepository.getPersistedYtStreams() }.getOrDefault(emptyList())
+            val nowMs = System.currentTimeMillis()
+            if (persisted.isNotEmpty()) {
+                val client = innerTube
+                persisted.forEach { entry ->
+                    val q = runCatching { StreamAudioQuality.valueOf(entry.qualityName) }.getOrNull()
+                    if (q != null && entry.stream.expiresAtMs > nowMs) {
+                        client.seedCachedStream(entry.videoId, q, entry.stream, nowMs)
+                    }
+                }
+            }
+            streamCacheHydrated = true
+        }
+    }
+
+    private suspend fun enrichAndCacheBrowseTracks(tracks: List<Track>): List<Track> {
+        if (tracks.isEmpty()) return tracks
+        return runCatching {
+            val ids = tracks.map { it.id }.distinct()
+            val cachedDurationById = ids.chunked(250)
+                .flatMap { chunk -> onlineTrackDao.getByIdsChunk(chunk) }
+                .associate { it.id to it.durationMs }
+            val enriched = tracks.map { track ->
+                if (track.durationMs > 0L) {
+                    track
+                } else {
+                    val cachedDur = cachedDurationById[track.id] ?: 0L
+                    if (cachedDur > 0L) track.copy(durationMs = cachedDur) else track
+                }
+            }
+            val nowMs = System.currentTimeMillis()
+            val toPersist = enriched.mapNotNull { track ->
+                if (!track.isYouTubeMusic) return@mapNotNull null
+                val videoId = track.uri.substringAfter("astral://ytmusic/track/", "")
+                    .ifBlank { track.id.removePrefix("ytm:") }
+                    .takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                OnlineSourceRepository.buildYtCacheEntity(
+                    track = track,
+                    videoId = videoId,
+                    nowMs = nowMs,
+                    isFavorite = track.isFavorite,
+                )
+            }
+            if (toPersist.isNotEmpty()) {
+                onlineTrackDao.cacheTracksPreservingFavorites(toPersist)
+            }
+            enriched
+        }.getOrDefault(tracks)
+    }
+
+    private suspend fun enrichShelvesWithCachedDurations(shelves: List<YtHomeShelf>): List<YtHomeShelf> {
+        if (shelves.isEmpty()) return shelves
+        val tracks = shelves.flatMap { it.items }.mapNotNull { InnerTubeParser.shelfItemToTrack(it) }
+        if (tracks.isEmpty()) return shelves
+        val enrichedByVideoId = enrichAndCacheBrowseTracks(tracks)
+            .associateBy { it.uri.substringAfter("astral://ytmusic/track/", "") }
+        return shelves.map { shelf ->
+            shelf.copy(
+                items = shelf.items.map { item ->
+                    val vid = item.videoId ?: return@map item
+                    val resolvedDur = enrichedByVideoId[vid]?.durationMs ?: 0L
+                    if (item.durationMs <= 0L && resolvedDur > 0L) {
+                        item.copy(durationMs = resolvedDur)
+                    } else {
+                        item
+                    }
+                },
+            )
         }
     }
 

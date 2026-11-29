@@ -156,7 +156,7 @@ fun AstralPrimaryButton(
             text = text,
             style = AstralTypography.TrackTitleList.copy(
                 color = if (enabled) MaterialTheme.colorScheme.onPrimary else AstralColors.TextSecondary,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
             ),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -280,7 +280,7 @@ fun AstralFilterChip(
                 text = label,
                 style = AstralTypography.SubtitleMeta.copy(
                     color = textColor,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                 ),
                 maxLines = 1,
             )
@@ -390,7 +390,7 @@ fun AstralBottomNav(
                             text = destination.label,
                             color = tint,
                             fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

@@ -104,6 +104,11 @@ class OnlineSourceRepository(
         ids.mapNotNull { map[it] }
     }
 
+    suspend fun updateOnlineTrackDuration(trackId: String, durationMs: Long) = withContext(Dispatchers.IO) {
+        if (durationMs <= 0L || trackId.isBlank()) return@withContext
+        onlineTrackDao.updateDurationIfMissing(trackId, durationMs)
+    }
+
     private fun extractYtVideoId(track: Track): String {
         return track.uri.substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
             .ifBlank { track.id.removePrefix("ytm:") }
@@ -113,30 +118,44 @@ class OnlineSourceRepository(
         videoId: String,
         nowMs: Long,
         isFavorite: Boolean,
-    ): OnlineTrackEntity {
-        return OnlineTrackEntity(
-            id = id,
-            serverId = OnlineTrackEntity.YT_MUSIC_SERVER_ID,
-            serverName = "YouTube Music",
-            remoteTrackId = videoId,
-            title = title,
-            artist = artist,
-            album = album,
-            albumId = albumId,
-            durationMs = durationMs,
-            trackNumber = trackNumber,
-            sizeBytes = sizeBytes,
-            mimeType = mimeType,
-            artworkUri = artworkUri,
-            codec = audioSpec?.codec ?: "YT STREAM",
-            bitDepth = audioSpec?.bitDepth,
-            sampleRateHz = audioSpec?.sampleRateHz,
-            bitrateKbps = audioSpec?.bitrateKbps,
-            channelCount = audioSpec?.channelCount,
-            cachedAtEpochMs = nowMs,
-            isFavorite = isFavorite,
-            artistBrowseId = artistBrowseId,
-            albumBrowseId = albumBrowseId,
-        )
+    ): OnlineTrackEntity = buildYtCacheEntity(
+        track = this,
+        videoId = videoId,
+        nowMs = nowMs,
+        isFavorite = isFavorite,
+    )
+
+    companion object {
+        fun buildYtCacheEntity(
+            track: Track,
+            videoId: String,
+            nowMs: Long,
+            isFavorite: Boolean,
+        ): OnlineTrackEntity {
+            return OnlineTrackEntity(
+                id = track.id,
+                serverId = OnlineTrackEntity.YT_MUSIC_SERVER_ID,
+                serverName = "YouTube Music",
+                remoteTrackId = videoId,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                albumId = track.albumId,
+                durationMs = track.durationMs,
+                trackNumber = track.trackNumber,
+                sizeBytes = track.sizeBytes,
+                mimeType = track.mimeType,
+                artworkUri = track.artworkUri,
+                codec = track.audioSpec?.codec ?: "YT STREAM",
+                bitDepth = track.audioSpec?.bitDepth,
+                sampleRateHz = track.audioSpec?.sampleRateHz,
+                bitrateKbps = track.audioSpec?.bitrateKbps,
+                channelCount = track.audioSpec?.channelCount,
+                cachedAtEpochMs = nowMs,
+                isFavorite = isFavorite,
+                artistBrowseId = track.artistBrowseId,
+                albumBrowseId = track.albumBrowseId,
+            )
+        }
     }
 }

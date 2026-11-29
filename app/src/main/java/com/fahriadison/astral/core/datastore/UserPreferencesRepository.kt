@@ -27,6 +27,7 @@ import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
+import com.fahriadison.astral.core.model.YtResolvedStream
 import com.fahriadison.astral.core.source.AstralBackupPreferences
 import com.fahriadison.astral.core.source.AudioFileFilter
 import kotlinx.coroutines.CancellationException
@@ -34,13 +35,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.roundToInt
+
+@Serializable
+data class PersistedYtStreamEntry(
+    val videoId: String,
+    val qualityName: String,
+    val stream: YtResolvedStream,
+)
 
 private val Context.astralDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "astral_preferences",
@@ -520,6 +530,43 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.LAST_SCAN_EPOCH_MS] = epochMs }
     }
 
+    suspend fun getPersistedYtStreams(nowMs: Long = System.currentTimeMillis()): List<PersistedYtStreamEntry> {
+        val raw = runCatching { dataStore.data.first()[Keys.CACHED_YT_STREAMS_JSON] }.getOrNull()
+        return decodePersistedYtStreams(raw).filter { it.stream.expiresAtMs > nowMs }
+    }
+
+    suspend fun upsertPersistedYtStream(
+        videoId: String,
+        qualityName: String,
+        stream: YtResolvedStream,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        if (videoId.isBlank() || stream.expiresAtMs <= nowMs) return
+        dataStore.edit { prefs ->
+            val current = decodePersistedYtStreams(prefs[Keys.CACHED_YT_STREAMS_JSON])
+                .filter { it.stream.expiresAtMs > nowMs && !(it.videoId == videoId && it.qualityName == qualityName) }
+            val updated = (current + PersistedYtStreamEntry(videoId, qualityName, stream)).takeLast(8)
+            prefs[Keys.CACHED_YT_STREAMS_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun evictPersistedYtStream(videoId: String? = null) {
+        dataStore.edit { prefs ->
+            if (videoId.isNullOrBlank()) {
+                prefs.remove(Keys.CACHED_YT_STREAMS_JSON)
+            } else {
+                val filtered = decodePersistedYtStreams(prefs[Keys.CACHED_YT_STREAMS_JSON])
+                    .filterNot { it.videoId == videoId }
+                prefs[Keys.CACHED_YT_STREAMS_JSON] = json.encodeToString(filtered)
+            }
+        }
+    }
+
+    private fun decodePersistedYtStreams(raw: String?): List<PersistedYtStreamEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<PersistedYtStreamEntry>>(raw) }.getOrDefault(emptyList())
+    }
+
     private fun decodeQueue(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
@@ -659,6 +706,7 @@ class UserPreferencesRepository(context: Context) {
         val YT_MUSIC_ENABLED = booleanPreferencesKey("yt_music_enabled")
         val YT_AUDIO_QUALITY_WIFI = stringPreferencesKey("yt_audio_quality_wifi")
         val YT_AUDIO_QUALITY_CELLULAR = stringPreferencesKey("yt_audio_quality_cellular")
+        val CACHED_YT_STREAMS_JSON = stringPreferencesKey("cached_yt_streams_json")
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
     }
 }

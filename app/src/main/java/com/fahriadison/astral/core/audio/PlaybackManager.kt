@@ -484,7 +484,6 @@ class PlaybackManager(
                     mc.setMediaItems(latest.activeQueue.map(::toMediaItem), startIndex, startPos)
                     mc.prepare()
                     mc.play()
-                    restoredStartPositionMs = 0L
                     recordActivePlayIfNeeded(latest.currentEntry?.track)
                     return@withLock
                 }
@@ -664,6 +663,12 @@ class PlaybackManager(
                 )
             }
         }
+    }
+
+    fun flushSessionPosition() {
+        val pos = activeConnectedController()?.currentPosition?.takeIf { it >= 0L }
+            ?: _playbackState.value.positionMs
+        persistSessionNow(positionMs = pos)
     }
 
     fun flushSessionBlocking(positionMs: Long) {
@@ -929,17 +934,43 @@ class PlaybackManager(
                     val trackMissing = prefs.lastTrackId != null &&
                         activeTracks.none { it.id == prefs.lastTrackId }
                     val restoredTrack = snapshot.currentEntry?.track
-                    val safePosition = if (trackMissing) {
-                        0L
-                    } else {
-                        restoredTrack?.let {
-                            prefs.lastPositionMs.coerceIn(0L, it.durationMs.coerceAtLeast(0L))
+                    // Clamp to the cached stream duration when the track duration is unknown,
+                    // otherwise a stale saved position could seek past the stream end.
+                    val cachedStreamDur = restoredTrack
+                        ?.takeIf { it.isYouTubeMusic }
+                        ?.let {
+                            ytMusicRepository.peekCachedStream(it.id.removePrefix("ytm:"))?.durationMs ?: 0L
                         } ?: 0L
+                    val safePosition = when {
+                        trackMissing || restoredTrack == null -> 0L
+                        restoredTrack.durationMs > 0L -> prefs.lastPositionMs.coerceIn(0L, restoredTrack.durationMs)
+                        cachedStreamDur > 0L -> prefs.lastPositionMs.coerceIn(0L, cachedStreamDur)
+                        else -> 0L
                     }
 
                     restoredStartPositionMs = safePosition
                     publishQueueSnapshot(snapshot, positionMs = safePosition)
                     triggerActiveTrackEnrichment(restoredTrack, playerFormat = null)
+                    if (restoredTrack?.isYouTubeMusic == true) {
+                        val videoId = restoredTrack.uri
+                            .substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
+                            .ifBlank { restoredTrack.id.removePrefix("ytm:") }
+                        if (videoId.isNotBlank()) {
+                            ioScope.launch {
+                                val cached = ytMusicRepository.peekOrHydrateCachedStream(videoId)
+                                if (cached != null && cached.durationMs > 0L) {
+                                    onlineSourceRepository.updateOnlineTrackDuration(restoredTrack.id, cached.durationMs)
+                                    _playbackState.update { state ->
+                                        if (state.currentTrack?.id == restoredTrack.id && state.durationMs <= 0L) {
+                                            state.copy(durationMs = cached.durationMs)
+                                        } else {
+                                            state
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1046,17 +1077,36 @@ class PlaybackManager(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
                         retriedYtEntryId = null
+                        restoredStartPositionMs = 0L
                     }
+                    var backfillOnlineTrackId: String? = null
+                    var backfillDurationMs = 0L
                     _playbackState.update { state ->
+                        val resolvedDur = resolveDuration(mc, state.currentTrack)
+                            .takeIf { it > 0L } ?: state.durationMs
+                        val track = state.currentTrack
+                        if (playbackState == Player.STATE_READY &&
+                            track?.isOnline == true &&
+                            track.durationMs <= 0L &&
+                            resolvedDur > 0L
+                        ) {
+                            backfillOnlineTrackId = track.id
+                            backfillDurationMs = resolvedDur
+                        }
                         state.copy(
                             isBuffering = playbackState == Player.STATE_BUFFERING,
-                            durationMs = resolveDuration(mc, state.currentTrack),
+                            durationMs = resolvedDur,
                             playbackError = if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY) {
                                 null
                             } else {
                                 state.playbackError
                             },
                         )
+                    }
+                    backfillOnlineTrackId?.let { id ->
+                        ioScope.launch {
+                            onlineSourceRepository.updateOnlineTrackDuration(id, backfillDurationMs)
+                        }
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         lastRecordedTrackId = null
@@ -1134,15 +1184,25 @@ class PlaybackManager(
                     if (matched) {
                         val updated = queueEngine.setCurrentIndex(idx)
                         val activeTrack = updated.currentEntry?.track
+                        val rawPos = mc.currentPosition.coerceAtLeast(0L)
+                        val effectivePos = if (
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                            rawPos == 0L &&
+                            restoredStartPositionMs > 0L
+                        ) {
+                            restoredStartPositionMs
+                        } else {
+                            rawPos
+                        }
                         publishQueueSnapshot(
                             updated,
-                            positionMs = mc.currentPosition.coerceAtLeast(0L),
+                            positionMs = effectivePos,
                         )
                         if (mc.playWhenReady || mc.isPlaying) {
                             recordActivePlayIfNeeded(activeTrack)
                         }
                         triggerActiveTrackEnrichment(activeTrack, playerFormat = null)
-                        persistSessionNow(positionMs = mc.currentPosition.coerceAtLeast(0L))
+                        persistSessionNow(positionMs = effectivePos)
                     }
                 }
 
@@ -1287,11 +1347,13 @@ class PlaybackManager(
             _lyricsResult.value = LyricsResult()
         }
         _playbackState.update { previous ->
+            val trackDur = currentTrack?.durationMs ?: 0L
+            val effectiveDur = if (sameTrack) maxOf(trackDur, previous.durationMs) else trackDur
             previous.copy(
                 queue = snapshot.activeQueue,
                 currentIndex = snapshot.currentIndex,
                 positionMs = positionMs,
-                durationMs = currentTrack?.durationMs ?: 0L,
+                durationMs = effectiveDur,
                 isShuffled = snapshot.isShuffled,
                 repeatMode = snapshot.repeatMode,
                 sourceLabel = snapshot.sourceLabel,
@@ -1560,7 +1622,13 @@ class PlaybackManager(
                 bitrateKbps = bitrate,
             )
             if (_playbackState.value.currentTrack?.id == track.id) {
-                _playbackState.update { it.copy(activeAudioSpec = merged) }
+                val cachedDur = cachedStream?.durationMs ?: 0L
+                _playbackState.update { cur ->
+                    cur.copy(
+                        activeAudioSpec = merged,
+                        durationMs = if (cur.durationMs <= 0L && cachedDur > 0L) cachedDur else cur.durationMs,
+                    )
+                }
             }
             return
         }

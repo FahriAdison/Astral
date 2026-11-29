@@ -135,7 +135,7 @@ fun SleepTimerSheet(
                             text = badgeText,
                             style = AstralTypography.TrackTitleLarge.copy(
                                 color = accent,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                             ),
                         )
                     }

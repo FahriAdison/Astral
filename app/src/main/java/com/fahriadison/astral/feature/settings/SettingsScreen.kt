@@ -1180,7 +1180,7 @@ private fun renderMarkdownLite(raw: String): AnnotatedString {
             when {
                 trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
                     val headingText = trimmed.dropWhile { it == '#' }.trimStart()
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = AstralColors.TextPrimary)) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = AstralColors.TextPrimary)) {
                         appendInlineMarkdown(headingText)
                     }
                 }
@@ -1204,7 +1204,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(text: String) {
         if (i + 1 < n && text[i] == '*' && text[i + 1] == '*') {
             val end = text.indexOf("**", startIndex = i + 2)
             if (end > i + 2) {
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
                     append(text.substring(i + 2, end))
                 }
                 i = end + 2
@@ -1216,7 +1216,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(text: String) {
             if (end > i + 1) {
                 withStyle(
                     SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = FontFamily.Default,
                         background = AstralColors.Surface2,
                     ),
                 ) {

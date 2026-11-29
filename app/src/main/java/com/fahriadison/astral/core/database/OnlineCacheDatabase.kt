@@ -139,6 +139,7 @@ interface OnlineTrackDao {
                 incoming
             } else {
                 incoming.copy(
+                    durationMs = incoming.durationMs.takeIf { it > 0L } ?: existing.durationMs,
                     codec = incoming.codec.takeIf { it.isNotBlank() && it != "YT STREAM" } ?: existing.codec,
                     bitDepth = incoming.bitDepth ?: existing.bitDepth,
                     sampleRateHz = incoming.sampleRateHz ?: existing.sampleRateHz,
@@ -154,6 +155,9 @@ interface OnlineTrackDao {
             upsertAll(chunk)
         }
     }
+
+    @Query("UPDATE online_tracks SET durationMs = :durationMs WHERE id = :trackId AND durationMs <= 0")
+    suspend fun updateDurationIfMissing(trackId: String, durationMs: Long)
 
     @Upsert
     suspend fun upsertAll(items: List<OnlineTrackEntity>)

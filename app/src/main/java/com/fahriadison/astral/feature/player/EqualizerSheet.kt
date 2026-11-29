@@ -281,7 +281,7 @@ fun EqualizerSheet(
                         text = formatSignedDb(eqConfig.preampDb),
                         style = AstralTypography.TechBadgeMono.copy(
                             color = if (eqConfig.enabled) accent else AstralColors.TextSecondary,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                         ),
                     )
                 }
