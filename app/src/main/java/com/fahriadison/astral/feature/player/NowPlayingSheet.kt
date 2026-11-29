@@ -1840,7 +1840,7 @@ private fun StatsForNerdsPanel(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = Color(0x7010141E),
-        shape = RoundedCornerShape(AstralShapeTokens.CardCorner),
+        shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner),
         border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
     ) {
         Column(
