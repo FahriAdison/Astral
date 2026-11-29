@@ -1371,7 +1371,7 @@ private fun NowPlayingProgressSection(
     trackId: String,
     positionMs: Long,
     durationMs: Long,
-    waveformAmplitudes: List<Float>,
+    waveformAmplitudes: FloatArray,
     onSeekToFraction: (Float) -> Unit,
 ) {
     var scrubFraction by remember(trackId) { mutableStateOf<Float?>(null) }
