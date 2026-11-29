@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -145,6 +146,10 @@ fun PlaylistsScreen(
         FAVORITES_SELECTION -> uiState.favoriteTracks
         null -> emptyList()
         else -> userPlaylistTracks
+    }
+    var playlistSearchQuery by rememberSaveable(selectedPlaylistId) { mutableStateOf("") }
+    val visibleDetailTracks = remember(activeDetailTracks, playlistSearchQuery) {
+        filterPlaylistTracks(activeDetailTracks, playlistSearchQuery)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -356,51 +361,89 @@ fun PlaylistsScreen(
                 FAVORITES_SELECTION -> "FAVORITES"
                 else -> selectedUserPlaylist?.name?.uppercase() ?: "PLAYLIST"
             }
-            Row(
+            OutlinedTextField(
+                value = playlistSearchQuery,
+                onValueChange = { playlistSearchQuery = it },
+                placeholder = {
+                    Text(
+                        text = "Cari judul atau artis di playlist",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                    )
+                },
+                trailingIcon = if (playlistSearchQuery.isNotEmpty()) {
+                    {
+                        AstralIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Hapus pencarian playlist",
+                            onClick = { playlistSearchQuery = "" },
+                        )
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
-                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
-            ) {
-                AstralPrimaryButton(
-                    text = "Putar",
-                    icon = Icons.Rounded.PlayArrow,
-                    onClick = { viewModel.playTracks(activeDetailTracks, 0, detailSourceName) },
-                    modifier = Modifier.weight(1f),
+            )
+            if (visibleDetailTracks.isEmpty()) {
+                AstralEmptyState(
+                    title = "Tidak ada lagu yang cocok",
+                    reason = "Coba kata kunci judul atau artis lain.",
+                    actionLabel = "Hapus Filter",
+                    onAction = { playlistSearchQuery = "" },
+                    icon = Icons.Rounded.Search,
                 )
-                AstralSecondaryButton(
-                    text = "Shuffle",
-                    icon = Icons.Rounded.Shuffle,
-                    onClick = { viewModel.shufflePlayTracks(activeDetailTracks, detailSourceName) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
-                verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
-            ) {
-                itemsIndexed(
-                    items = activeDetailTracks,
-                    key = { _, track -> track.id },
-                ) { index, track ->
-                    val currentPlaylistId = selectedPlaylistId
-                    val sourceName = when (currentPlaylistId) {
-                        FAVORITES_SELECTION -> "FAVORITES"
-                        else -> selectedUserPlaylist?.name?.uppercase() ?: "PLAYLIST"
-                    }
-                    TrackRow(
-                        track = track,
-                        isActiveTrack = track.id == activeTrackId,
-                        onClick = { viewModel.playTracks(activeDetailTracks, index, sourceName) },
-                        onToggleFavorite = { viewModel.toggleFavorite(track) },
-                        onMoreClick = { selectedTrackId = track.id },
-                        onRemoveFromPlaylist = if (currentPlaylistId != null && currentPlaylistId > 0L) {
-                            { viewModel.removeTrackFromPlaylist(currentPlaylistId, track.id) }
-                        } else {
-                            null
-                        },
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = AstralSpacing.ScreenHorizontal, vertical = AstralSpacing.Xs),
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                ) {
+                    AstralPrimaryButton(
+                        text = "Putar",
+                        icon = Icons.Rounded.PlayArrow,
+                        onClick = { viewModel.playTracks(visibleDetailTracks, 0, detailSourceName) },
+                        modifier = Modifier.weight(1f),
                     )
+                    AstralSecondaryButton(
+                        text = "Shuffle",
+                        icon = Icons.Rounded.Shuffle,
+                        onClick = { viewModel.shufflePlayTracks(visibleDetailTracks, detailSourceName) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
+                ) {
+                    itemsIndexed(
+                        items = visibleDetailTracks,
+                        key = { _, track -> track.id },
+                    ) { index, track ->
+                        val currentPlaylistId = selectedPlaylistId
+                        TrackRow(
+                            track = track,
+                            isActiveTrack = track.id == activeTrackId,
+                            onClick = { viewModel.playTracks(visibleDetailTracks, index, detailSourceName) },
+                            onToggleFavorite = { viewModel.toggleFavorite(track) },
+                            onMoreClick = { selectedTrackId = track.id },
+                            onRemoveFromPlaylist = if (currentPlaylistId != null && currentPlaylistId > 0L) {
+                                { viewModel.removeTrackFromPlaylist(currentPlaylistId, track.id) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -597,4 +640,16 @@ private fun PlaylistNameDialog(
             }
         },
     )
+}
+
+/**
+ * Filters playlist tracks locally by case-insensitive title or artist substring without network IO.
+ */
+internal fun filterPlaylistTracks(tracks: List<Track>, query: String): List<Track> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty() || tracks.isEmpty()) return tracks
+    return tracks.filter { track ->
+        track.title.contains(trimmed, ignoreCase = true) ||
+            track.artist.contains(trimmed, ignoreCase = true)
+    }
 }

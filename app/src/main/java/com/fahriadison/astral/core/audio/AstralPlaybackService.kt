@@ -16,7 +16,6 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -41,7 +40,6 @@ import com.fahriadison.astral.core.di.AppContainer
 import com.fahriadison.astral.core.model.AudioOutputRouteType
 import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqualizerRuntimeStatus
-import com.fahriadison.astral.core.model.VocalInstrumentalConfig
 import com.fahriadison.astral.core.model.YtResolvedStream
 import com.fahriadison.astral.widget.AstralWidgetSyncManager
 import com.google.common.util.concurrent.ListenableFuture
@@ -79,7 +77,6 @@ class AstralPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private lateinit var playbackManager: PlaybackManager
     private lateinit var equalizerController: AstralEqualizerController
-    private lateinit var vocalInstrumentalController: VocalInstrumentalController
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
     private var prewarmedVideoId: String? = null
@@ -256,7 +253,6 @@ class AstralPlaybackService : MediaSessionService() {
         val container = (application as AstralApp).container
         playbackManager = container.playbackManager
         equalizerController = container.equalizerController
-        vocalInstrumentalController = container.vocalInstrumentalController
         runCatching { container.usbAudioDeviceMonitor.start() }
         container.bluetoothAudioMonitor.onRouteChanged = { snap ->
             syncRouteToPipeline(container, snap)
@@ -283,9 +279,8 @@ class AstralPlaybackService : MediaSessionService() {
                 equalizerController.status,
                 container.usbDacStatus,
                 equalizerController.replayGainStatus,
-                vocalInstrumentalController.config,
-            ) { eqCfg, eqStat, usbStatus, rgGainDb, vocalCfg ->
-                formatDspStatus(eqCfg, eqStat, usbStatus.isBitPerfectActive, rgGainDb, vocalCfg)
+            ) { eqCfg, eqStat, usbStatus, rgGainDb ->
+                formatDspStatus(eqCfg, eqStat, usbStatus.isBitPerfectActive, rgGainDb)
             }
                 .distinctUntilChanged()
                 .catch { e ->
@@ -350,7 +345,6 @@ class AstralPlaybackService : MediaSessionService() {
                 val normalSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf<AudioProcessor>(vocalInstrumentalController.audioProcessor))
                     .build()
                 return BitPerfectRoutingSink(
                     context = context,
@@ -359,7 +353,6 @@ class AstralPlaybackService : MediaSessionService() {
                     onStatusChanged = { status -> container.usbDacStatus.value = status },
                     onBitPerfectBypassChanged = { bypass ->
                         equalizerController.setBitPerfectBypass(bypass)
-                        vocalInstrumentalController.setBitPerfectBypass(bypass)
                     },
                     bluetoothMonitor = container.bluetoothAudioMonitor,
                     onSinkConfigChanged = { bufBytes, sr, bits, channels, resamplerLabel ->
@@ -546,7 +539,6 @@ class AstralPlaybackService : MediaSessionService() {
         bitPerfectSink?.usbBitPerfectEnabled = false
         bitPerfectSink = null
         equalizerController.setBitPerfectBypass(false)
-        vocalInstrumentalController.setBitPerfectBypass(false)
         playbackManager.flushSessionBlocking(exoPlayer?.currentPosition ?: 0L)
         serviceScope.cancel()
         sessionListeners.clear()
@@ -600,7 +592,6 @@ class AstralPlaybackService : MediaSessionService() {
         eqStatus: EqualizerRuntimeStatus,
         bitPerfectBypassed: Boolean,
         replayGainDb: Float? = null,
-        vocalConfig: VocalInstrumentalConfig = VocalInstrumentalConfig(),
     ): String {
         if (bitPerfectBypassed) return "Bypassed (Bit-Perfect)"
         val parts = buildList {
@@ -614,9 +605,6 @@ class AstralPlaybackService : MediaSessionService() {
                     .firstOrNull { it.id == eqConfig.presetId }?.name
                     ?: eqConfig.presetId.replaceFirstChar { it.uppercase() }
                 add("10-Band $engine · $presetName")
-            }
-            if (vocalConfig.isActive) {
-                add("Karaoke/Vocal (Inst ${vocalConfig.instrumentalBalance}% · Vox ${vocalConfig.voiceFocus}%)")
             }
             replayGainDb?.let { g ->
                 val sign = if (g >= 0f) "+" else ""

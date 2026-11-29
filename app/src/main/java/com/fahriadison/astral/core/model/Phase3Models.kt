@@ -67,15 +67,6 @@ data class BluetoothCodecRuntimeStatus(
 )
 
 @Immutable
-data class VocalInstrumentalConfig(
-    val instrumentalBalance: Int = 0,
-    val voiceFocus: Int = 0,
-) {
-    val isActive: Boolean
-        get() = instrumentalBalance > 0 || voiceFocus > 0
-}
-
-@Immutable
 data class AudioPipelineStatus(
     val decoderName: String? = null,
     val audioTrackSampleRateHz: Int? = null,

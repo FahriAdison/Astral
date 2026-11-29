@@ -2,6 +2,7 @@ package com.fahriadison.astral.feature.player
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -9,8 +10,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -144,6 +147,7 @@ import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.SleepTimerState
 import com.fahriadison.astral.core.model.SleepTimerType
 import com.fahriadison.astral.core.model.AudioPipelineStatus
+import com.fahriadison.astral.core.model.AudioSpec
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
@@ -161,6 +165,7 @@ private val LowRamSheetSpec = tween<Float>(
     easing = FastOutSlowInEasing,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NowPlayingSheet(
     visible: Boolean,
@@ -184,6 +189,7 @@ fun NowPlayingSheet(
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onEditTags: (Track) -> Unit,
+    onOpenArtist: (Track) -> Unit = {},
     onSetPlaybackSpeed: (Float) -> Unit = {},
     onSetPreservePitch: (Boolean) -> Unit = {},
     usbDacStatus: UsbDacRuntimeStatus = UsbDacRuntimeStatus(),
@@ -198,6 +204,7 @@ fun NowPlayingSheet(
     val sheetAnimSpec = if (isLowRam) LowRamSheetSpec else SheetSpringSpec
 
     var showAudioInfo by rememberSaveable { mutableStateOf(false) }
+    var showStatsForNerds by rememberSaveable { mutableStateOf(false) }
     var showFullLyrics by rememberSaveable { mutableStateOf(false) }
     var showSpeedSheet by rememberSaveable { mutableStateOf(false) }
 
@@ -459,9 +466,9 @@ fun NowPlayingSheet(
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Lg))
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                                verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
                             ) {
                                 AudioTelemetryPill(
                                     audioSpec = playbackState.activeAudioSpec ?: track.audioSpec,
@@ -522,6 +529,68 @@ fun NowPlayingSheet(
                                         )
                                     }
                                 }
+                                Surface(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+                                        .clip(speedPillShape)
+                                        .clickable(role = Role.Button) { showStatsForNerds = !showStatsForNerds },
+                                    color = if (showStatsForNerds) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                    } else {
+                                        Color(0x52121622)
+                                    },
+                                    shape = speedPillShape,
+                                    border = BorderStroke(
+                                        AstralShapeTokens.HairlineStroke,
+                                        if (showStatsForNerds) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                        } else {
+                                            AstralColors.BorderSubtle
+                                        },
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = "Stats for nerds",
+                                            tint = if (showStatsForNerds) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                AstralColors.TextPrimary.copy(alpha = 0.88f)
+                                            },
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Stats",
+                                            style = AstralTypography.TechBadgeMono.copy(
+                                                color = if (showStatsForNerds) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    AstralColors.TextPrimary.copy(alpha = 0.90f)
+                                                },
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = showStatsForNerds,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically(),
+                            ) {
+                                StatsForNerdsPanel(
+                                    rows = buildStatsForNerdsLines(
+                                        track = track,
+                                        activeAudioSpec = playbackState.activeAudioSpec,
+                                        pipeline = audioPipelineStatus,
+                                    ),
+                                    modifier = Modifier.padding(top = AstralSpacing.Sm),
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(AstralSpacing.Md))
@@ -541,6 +610,7 @@ fun NowPlayingSheet(
                                     modifier = Modifier.weight(1f),
                                     label = "now_playing_metadata",
                                 ) { displayed ->
+                                    val artistTarget = resolveArtistNavTarget(displayed)
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         Text(
                                             text = displayed.title,
@@ -554,14 +624,42 @@ fun NowPlayingSheet(
                                             },
                                         )
                                         Spacer(modifier = Modifier.height(3.dp))
-                                        Text(
-                                            text = "${displayed.artist} · ${displayed.album}",
-                                            style = AstralTypography.SubtitleMeta.copy(
-                                                color = AstralColors.TextPrimary.copy(alpha = 0.82f),
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = displayed.artist,
+                                                style = AstralTypography.SubtitleMeta.copy(
+                                                    color = AstralColors.TextPrimary.copy(
+                                                        alpha = if (artistTarget != null) 0.92f else 0.82f,
+                                                    ),
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .weight(1f, fill = false)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .clickable(
+                                                        enabled = artistTarget != null,
+                                                        role = Role.Button,
+                                                    ) {
+                                                        onOpenArtist(displayed)
+                                                    }
+                                                    .padding(vertical = 2.dp),
+                                            )
+                                            if (displayed.album.isNotBlank()) {
+                                                Text(
+                                                    text = " · ${displayed.album}",
+                                                    style = AstralTypography.SubtitleMeta.copy(
+                                                        color = AstralColors.TextPrimary.copy(alpha = 0.72f),
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 AstralIconButton(
@@ -1662,6 +1760,113 @@ private fun SpeedControlSheet(
                             uncheckedTrackColor = AstralColors.Surface2,
                             uncheckedBorderColor = AstralColors.BorderSubtle,
                         ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal sealed interface ArtistNavTarget {
+    data class YtBrowse(val browseId: String) : ArtistNavTarget
+    data class LocalArtist(val artistName: String) : ArtistNavTarget
+}
+
+internal fun resolveArtistNavTarget(track: Track): ArtistNavTarget? {
+    val browseId = track.artistBrowseId?.trim()?.takeIf { it.isNotEmpty() }
+    if (track.isYouTubeMusic && browseId != null) {
+        return ArtistNavTarget.YtBrowse(browseId)
+    }
+    val artist = track.artist.trim()
+    if (artist.isEmpty() || artist.equals("Unknown Artist", ignoreCase = true)) {
+        return null
+    }
+    return ArtistNavTarget.LocalArtist(artist)
+}
+
+internal fun buildStatsForNerdsLines(
+    track: Track,
+    activeAudioSpec: AudioSpec?,
+    pipeline: AudioPipelineStatus,
+): List<Pair<String, String>> {
+    val spec = activeAudioSpec ?: track.audioSpec
+    return buildList {
+        val formatParts = buildList {
+            val codec = spec?.codec?.takeIf { it.isNotBlank() }?.uppercase(Locale.US)
+                ?: track.mimeType.takeIf { it.isNotBlank() }?.uppercase(Locale.US)
+                ?: if (track.isYouTubeMusic) "YT STREAM" else null
+            codec?.let(::add)
+            spec?.bitDepth?.takeIf { it > 0 }?.let { add("${it}-bit") }
+            pipeline.audioTrackEncoding?.takeIf { it.isNotBlank() }?.let(::add)
+            val ch = spec?.channelCount ?: pipeline.audioTrackChannels
+            if (ch != null && ch > 0) add("${ch}ch")
+        }
+        if (formatParts.isNotEmpty()) {
+            add("Format" to formatParts.joinToString(" · "))
+        }
+
+        val rateParts = buildList {
+            val sr = (spec?.sampleRateHz ?: pipeline.audioTrackSampleRateHz)?.takeIf { it > 0 }
+            if (sr != null) {
+                val khz = if (sr % 1000 == 0) "${sr / 1000} kHz" else String.format(Locale.US, "%.1f kHz", sr / 1000.0)
+                add(khz)
+            }
+            spec?.bitrateKbps?.takeIf { it > 0 }?.let { add("$it kbps") }
+        }
+        if (rateParts.isNotEmpty()) {
+            add("Rate / Bitrate" to rateParts.joinToString(" · "))
+        }
+
+        val bufferParts = buildList {
+            pipeline.bufferDurationMs?.takeIf { it >= 0 }?.let { add("$it ms") }
+            pipeline.bufferSizeBytes?.takeIf { it > 0 }?.let { bytes ->
+                add(if (bytes >= 1024) "${bytes / 1024} KB" else "$bytes B")
+            }
+        }
+        if (bufferParts.isNotEmpty()) {
+            add("Buffer / Latency" to bufferParts.joinToString(" · "))
+        }
+
+        pipeline.decoderName?.takeIf { it.isNotBlank() }?.let { add("Decoder" to it) }
+        pipeline.outputTransportLabel.takeIf { it.isNotBlank() }?.let { add("Output" to it) }
+    }
+}
+
+@Composable
+private fun StatsForNerdsPanel(
+    rows: List<Pair<String, String>>,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = Color(0x7010141E),
+        shape = RoundedCornerShape(AstralShapeTokens.CardCorner),
+        border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = AstralSpacing.Md, vertical = AstralSpacing.Sm),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            rows.forEach { (label, value) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label,
+                        style = AstralTypography.SubtitleMeta.copy(
+                            color = AstralColors.TextSecondary,
+                        ),
+                    )
+                    Text(
+                        text = value,
+                        style = AstralTypography.TechBadgeMono.copy(
+                            color = AstralColors.TextPrimary.copy(alpha = 0.92f),
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = AstralSpacing.Md),
                     )
                 }
             }

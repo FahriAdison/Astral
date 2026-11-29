@@ -11,8 +11,6 @@ import com.fahriadison.astral.core.audio.AudioTagEditor
 import com.fahriadison.astral.core.audio.BluetoothAudioMonitor
 import com.fahriadison.astral.core.audio.PlaybackManager
 import com.fahriadison.astral.core.audio.UsbAudioDeviceMonitor
-import com.fahriadison.astral.core.audio.VocalDspMode
-import com.fahriadison.astral.core.audio.VocalInstrumentalController
 import com.fahriadison.astral.core.datastore.UserPreferences
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.di.AppContainer
@@ -43,7 +41,6 @@ import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.model.UsbDacTransportMode
-import com.fahriadison.astral.core.model.VocalInstrumentalConfig
 import com.fahriadison.astral.core.model.YtBrowseDetail
 import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtSearchPage
@@ -172,7 +169,6 @@ class AstralViewModel(
     private val preferencesRepository: UserPreferencesRepository,
     private val playbackManager: PlaybackManager,
     private val equalizerController: AstralEqualizerController,
-    private val vocalInstrumentalController: VocalInstrumentalController,
     private val audioTagEditor: AudioTagEditor,
     private val onlineSourceRepository: OnlineSourceRepository,
     private val ytMusicRepository: YtMusicRepository,
@@ -188,8 +184,6 @@ class AstralViewModel(
     val sleepTimerState: StateFlow<SleepTimerState> = playbackManager.sleepTimerState
     val eqConfig: StateFlow<EqConfig> = equalizerController.eqConfig
     val eqStatus: StateFlow<EqualizerRuntimeStatus> = equalizerController.status
-    val vocalInstrumentalConfig: StateFlow<VocalInstrumentalConfig> = vocalInstrumentalController.config
-    val vocalDspMode: StateFlow<VocalDspMode> = vocalInstrumentalController.dspMode
     val usbDacStatus: StateFlow<UsbDacRuntimeStatus> = usbDacStatusMutableFlow.asStateFlow()
     val audioPipelineStatus: StateFlow<AudioPipelineStatus> = audioPipelineStatusMutableFlow.asStateFlow()
     val appUpdateState: StateFlow<AppUpdaterUiState> = appUpdater.state
@@ -284,7 +278,6 @@ class AstralViewModel(
                 old.lastScanEpochMs == new.lastScanEpochMs &&
                 old.customEqPresets == new.customEqPresets &&
                 old.audioBoostPercent == new.audioBoostPercent &&
-                old.vocalInstrumentalConfig == new.vocalInstrumentalConfig &&
                 old.replayGainEnabled == new.replayGainEnabled &&
                 old.replayGainMode == new.replayGainMode &&
                 old.playbackSpeed == new.playbackSpeed &&
@@ -924,28 +917,6 @@ class AstralViewModel(
         equalizerController.reset(keepEnabled = true)
     }
 
-    fun previewVocalInstrumental(instrumentalBalance: Int, voiceFocus: Int) {
-        vocalInstrumentalController.updateLivePreview(
-            VocalInstrumentalConfig(
-                instrumentalBalance = instrumentalBalance,
-                voiceFocus = voiceFocus,
-            ),
-        )
-    }
-
-    fun commitVocalInstrumental(instrumentalBalance: Int, voiceFocus: Int) {
-        vocalInstrumentalController.commitConfig(
-            VocalInstrumentalConfig(
-                instrumentalBalance = instrumentalBalance,
-                voiceFocus = voiceFocus,
-            ),
-        )
-    }
-
-    fun resetVocalInstrumental() {
-        vocalInstrumentalController.reset()
-    }
-
     fun startSleepTimerMinutes(minutes: Int) {
         playbackManager.startSleepTimerMinutes(minutes)
     }
@@ -1534,7 +1505,6 @@ class AstralViewModelFactory(
                 preferencesRepository = container.preferencesRepository,
                 playbackManager = container.playbackManager,
                 equalizerController = container.equalizerController,
-                vocalInstrumentalController = container.vocalInstrumentalController,
                 audioTagEditor = container.audioTagEditor,
                 onlineSourceRepository = container.onlineSourceRepository,
                 ytMusicRepository = container.ytMusicRepository,

@@ -1,6 +1,7 @@
 package com.fahriadison.astral.feature.player
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.verticalDrag
@@ -22,12 +23,16 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -49,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -61,6 +67,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.fahriadison.astral.core.designsystem.AstralColors
@@ -105,6 +113,7 @@ fun EqualizerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showSavePresetDialog by rememberSaveable { mutableStateOf(false) }
+    var numericTarget by remember { mutableStateOf<EqNumericTarget?>(null) }
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
     val accent = MaterialTheme.colorScheme.primary
@@ -267,7 +276,7 @@ fun EqualizerSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Preamp Gain",
                             style = AstralTypography.TrackTitleList,
@@ -277,13 +286,24 @@ fun EqualizerSheet(
                             style = AstralTypography.SubtitleMeta,
                         )
                     }
-                    Text(
-                        text = formatSignedDb(eqConfig.preampDb),
-                        style = AstralTypography.TechBadgeMono.copy(
-                            color = if (eqConfig.enabled) accent else AstralColors.TextSecondary,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = eqConfig.enabled) {
+                                numericTarget = EqNumericTarget.Preamp(eqConfig.preampDb)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Text(
+                            text = formatSignedDb(eqConfig.preampDb),
+                            style = AstralTypography.TechBadgeMono.copy(
+                                color = if (eqConfig.enabled) accent else AstralColors.TextSecondary,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        )
+                    }
                 }
                 var pendingPreampDb by remember(eqConfig.preampDb) {
                     mutableFloatStateOf(eqConfig.preampDb)
@@ -338,13 +358,21 @@ fun EqualizerSheet(
                 ) {
                     for (idx in 0 until EqConstants.BAND_COUNT) {
                         val gain = eqConfig.bandGainsDb.getOrElse(idx) { 0f }
+                        val bandLabel = EqConstants.BAND_LABELS[idx]
                         EqBandFader(
-                            label = EqConstants.BAND_LABELS[idx],
+                            label = bandLabel,
                             gainDb = gain,
                             enabled = eqConfig.enabled,
                             accentColor = accent,
                             onPreviewGain = { next -> onPreviewBand(idx, next) },
                             onCommitGain = { next -> onCommitBand(idx, next) },
+                            onTapValueLabel = {
+                                numericTarget = EqNumericTarget.Band(
+                                    bandIndex = idx,
+                                    bandLabel = bandLabel,
+                                    initialDb = gain,
+                                )
+                            },
                         )
                     }
                 }
@@ -388,6 +416,26 @@ fun EqualizerSheet(
                 ) {
                     Text("Batal")
                 }
+            },
+        )
+    }
+
+    numericTarget?.let { target ->
+        EqNumericInputDialog(
+            target = target,
+            onDismiss = { numericTarget = null },
+            onConfirm = { gainDb ->
+                when (target) {
+                    is EqNumericTarget.Preamp -> {
+                        onPreviewPreamp(gainDb)
+                        onCommitPreamp(gainDb)
+                    }
+                    is EqNumericTarget.Band -> {
+                        onPreviewBand(target.bandIndex, gainDb)
+                        onCommitBand(target.bandIndex, gainDb)
+                    }
+                }
+                numericTarget = null
             },
         )
     }
@@ -501,6 +549,7 @@ private fun EqBandFader(
     accentColor: Color,
     onPreviewGain: (Float) -> Unit,
     onCommitGain: (Float) -> Unit,
+    onTapValueLabel: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
     val currentEnabled by rememberUpdatedState(enabled)
@@ -518,14 +567,23 @@ private fun EqBandFader(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = formatCompactDb(gainDb),
-            style = AstralTypography.TechBadgeMono.copy(
-                color = if (enabled && gainDb != 0f) accentColor else AstralColors.TextSecondary,
-            ),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 32.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = enabled, onClick = onTapValueLabel),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = formatCompactDb(gainDb),
+                style = AstralTypography.TechBadgeMono.copy(
+                    color = if (enabled && gainDb != 0f) accentColor else AstralColors.TextSecondary,
+                ),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -649,12 +707,173 @@ private fun formatSignedDb(db: Float): String {
     }
 }
 
-private fun formatCompactDb(db: Float): String {
-    return if (db > 0.05f) {
-        String.format(Locale.US, "+%.0f", db)
-    } else if (db < -0.05f) {
-        String.format(Locale.US, "%.0f", db)
-    } else {
+private fun formatEditableDb(db: Float): String {
+    val clamped = ((db * 10f).roundToInt() / 10f)
+    return if (abs(clamped) < 0.05f) {
         "0"
+    } else {
+        String.format(Locale.US, "%.1f", clamped).trimEnd('0').trimEnd('.')
     }
+}
+
+private fun formatCompactDb(db: Float): String {
+    if (abs(db) < 0.05f) return "0"
+    val roundedOne = (db * 10f).roundToInt() / 10f
+    val hasDecimal = abs(roundedOne - roundedOne.roundToInt()) >= 0.05f
+    return if (hasDecimal) {
+        String.format(Locale.US, "%+.1f", roundedOne)
+    } else {
+        String.format(Locale.US, "%+.0f", roundedOne)
+    }
+}
+
+internal fun sanitizeEqNumericInput(raw: String): String {
+    val trimmed = raw.trim().replace(',', '.')
+    val out = StringBuilder()
+    var seenDot = false
+    for ((idx, ch) in trimmed.withIndex()) {
+        when {
+            ch in '0'..'9' -> out.append(ch)
+            (ch == '-' || ch == '+') && idx == 0 -> out.append(ch)
+            ch == '.' && !seenDot -> {
+                seenDot = true
+                out.append(ch)
+            }
+        }
+    }
+    return out.toString()
+}
+
+internal fun parseClampedEqGain(
+    raw: String,
+    minDb: Float,
+    maxDb: Float,
+): Float? {
+    val normalized = sanitizeEqNumericInput(raw)
+    val parsed = normalized.toFloatOrNull() ?: return null
+    if (!parsed.isFinite()) return null
+    val rounded = (parsed * 10f).roundToInt() / 10f
+    return rounded.coerceIn(minDb, maxDb)
+}
+
+private sealed interface EqNumericTarget {
+    val title: String
+    val minDb: Float
+    val maxDb: Float
+    val initialDb: Float
+
+    data class Preamp(override val initialDb: Float) : EqNumericTarget {
+        override val title: String = "Preamp Gain"
+        override val minDb: Float = EqConstants.MIN_PREAMP_DB
+        override val maxDb: Float = EqConstants.MAX_PREAMP_DB
+    }
+
+    data class Band(
+        val bandIndex: Int,
+        val bandLabel: String,
+        override val initialDb: Float,
+    ) : EqNumericTarget {
+        override val title: String = "Band $bandLabel Hz"
+        override val minDb: Float = EqConstants.MIN_BAND_GAIN_DB
+        override val maxDb: Float = EqConstants.MAX_BAND_GAIN_DB
+    }
+}
+
+@Composable
+private fun EqNumericInputDialog(
+    target: EqNumericTarget,
+    onDismiss: () -> Unit,
+    onConfirm: (Float) -> Unit,
+) {
+    var inputText by remember(target) { mutableStateOf(formatEditableDb(target.initialDb)) }
+    val parsedGain = parseClampedEqGain(inputText, target.minDb, target.maxDb)
+
+    fun stepBy(deltaDb: Float) {
+        val base = parsedGain ?: target.initialDb.coerceIn(target.minDb, target.maxDb)
+        val stepped = (((base + deltaDb) * 10f).roundToInt() / 10f).coerceIn(target.minDb, target.maxDb)
+        inputText = formatEditableDb(stepped)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AstralColors.Surface1,
+        titleContentColor = AstralColors.TextPrimary,
+        textContentColor = AstralColors.TextPrimary,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = target.title, style = AstralTypography.TrackTitleLarge)
+                Text(
+                    text = "Rentang ${target.minDb.toInt()} s/d +${target.maxDb.toInt()} dB",
+                    style = AstralTypography.SubtitleMeta,
+                )
+            }
+        },
+        text = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                FilledTonalButton(
+                    onClick = { stepBy(-1f) },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(0.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = AstralColors.Surface2,
+                        contentColor = AstralColors.TextPrimary,
+                    ),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Text("-1", style = AstralTypography.TechBadgeMono)
+                }
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { raw -> inputText = sanitizeEqNumericInput(raw) },
+                    singleLine = true,
+                    suffix = { Text("dB", style = AstralTypography.TechBadgeMono) },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (parsedGain != null) onConfirm(parsedGain)
+                        },
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = { stepBy(+1f) },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(0.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = AstralColors.Surface2,
+                        contentColor = AstralColors.TextPrimary,
+                    ),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Text("+1", style = AstralTypography.TechBadgeMono)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (parsedGain != null) onConfirm(parsedGain)
+                },
+                enabled = parsedGain != null,
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+            ) {
+                Text("OK")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+            ) {
+                Text("Batal")
+            }
+        },
+    )
 }

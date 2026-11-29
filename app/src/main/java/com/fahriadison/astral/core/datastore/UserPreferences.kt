@@ -9,7 +9,6 @@ import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
-import com.fahriadison.astral.core.model.VocalInstrumentalConfig
 
 @Immutable
 data class UserPreferences(
@@ -40,7 +39,6 @@ data class UserPreferences(
     val eqConfig: EqConfig = EqConfig(),
     val customEqPresets: List<EqPreset> = emptyList(),
     val audioBoostPercent: Int = 100,
-    val vocalInstrumentalConfig: VocalInstrumentalConfig = VocalInstrumentalConfig(),
     val replayGainEnabled: Boolean = false,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val playbackSpeed: Float = 1.0f,

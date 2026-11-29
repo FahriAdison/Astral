@@ -102,12 +102,14 @@ import com.fahriadison.astral.feature.library.LibraryScreen
 import com.fahriadison.astral.feature.library.LocalAstralEditTags
 import com.fahriadison.astral.feature.library.LocalAstralYtActions
 import com.fahriadison.astral.feature.library.YtBrowseDetailScreen
+import com.fahriadison.astral.feature.player.ArtistNavTarget
 import com.fahriadison.astral.feature.player.EqualizerSheet
 import com.fahriadison.astral.feature.player.MiniPlayerBar
 import com.fahriadison.astral.feature.player.NowPlayingSheet
 import com.fahriadison.astral.feature.player.QueueSheet
 import com.fahriadison.astral.feature.player.SleepTimerSheet
 import com.fahriadison.astral.feature.player.TagEditorSheet
+import com.fahriadison.astral.feature.player.resolveArtistNavTarget
 import com.fahriadison.astral.feature.search.SearchScreen
 import com.fahriadison.astral.feature.settings.SettingsScreen
 import com.fahriadison.astral.feature.settings.launchApkInstallFlow
@@ -565,6 +567,14 @@ fun AstralAppShell(
                 onOpenEqualizer = { showEqualizer = true },
                 onOpenSleepTimer = { showSleepTimer = true },
                 onEditTags = { track -> viewModel.openTagEditor(track) },
+                onOpenArtist = { track ->
+                    showNowPlaying = false
+                    when (val target = resolveArtistNavTarget(track)) {
+                        is ArtistNavTarget.YtBrowse -> openYtBrowse(target.browseId)
+                        is ArtistNavTarget.LocalArtist -> openArtistDetail(target.artistName)
+                        null -> Unit
+                    }
+                },
                 onSetPlaybackSpeed = { speed -> viewModel.setPlaybackSpeed(speed) },
                 onSetPreservePitch = { preserve -> viewModel.setPreservePitch(preserve) },
                 usbDacStatus = usbDacStatus,
