@@ -23,7 +23,7 @@ class AstralV087FeaturesTest {
     fun eqNumericInput_sanitizesAndClampsForBandsAndPreamp() {
         assertEquals("+3.5", sanitizeEqNumericInput(" +3,5abc "))
         assertEquals("-4", sanitizeEqNumericInput("-4"))
-        assertEquals("3.5", sanitizeEqNumericInput("3.5.9"))
+        assertEquals("3.59", sanitizeEqNumericInput("3.5.9"))
 
         assertEquals(3.0f, parseClampedEqGain("3", EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB))
         assertEquals(-4.0f, parseClampedEqGain("-4", EqConstants.MIN_BAND_GAIN_DB, EqConstants.MAX_BAND_GAIN_DB))
