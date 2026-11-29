@@ -199,18 +199,14 @@ class AstralV086FeaturesTest {
         }
         inBuf.flip()
         processor.queueInput(inBuf)
-        val first = processor.getOutput().order(ByteOrder.nativeOrder())
+        val first = processor.getOutput()
+        val firstArr = ShortArray(first.remaining() / 2) { first.getShort() }
         processor.queueEndOfStream()
-        val tail = processor.getOutput().order(ByteOrder.nativeOrder())
-        val firstCount = first.remaining() / 2
-        val tailCount = tail.remaining() / 2
-        val out = ShortArray(firstCount + tailCount)
-        for (i in 0 until firstCount) {
-            out[i] = first.getShort()
-        }
-        for (i in 0 until tailCount) {
-            out[firstCount + i] = tail.getShort()
-        }
+        val tail = processor.getOutput()
+        val tailArr = ShortArray(tail.remaining() / 2) { tail.getShort() }
+        val out = ShortArray(firstArr.size + tailArr.size)
+        firstArr.copyInto(out)
+        tailArr.copyInto(out, firstArr.size)
         return out
     }
 
