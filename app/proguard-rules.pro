@@ -67,3 +67,17 @@
 -keepclasseswithmembernames class com.fahriadison.astral.core.audio.NativeAAudioBridge {
     native <methods>;
 }
+
+# JTransforms / JLargeArrays (avoid R8 warnings for desktop Unsafe refs under Android)
+-dontwarn sun.misc.Unsafe
+-dontwarn java.lang.management.**
+-dontwarn pl.edu.icm.jlargearrays.**
+-dontwarn org.jtransforms.**
+-keep class org.jtransforms.fft.FloatFFT_1D { *; }
+-keep class pl.edu.icm.jlargearrays.ConcurrencyUtils { *; }
+
+# Jetpack Glance ActionCallback subclasses instantiated via reflection
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    public <init>();
+}
+-keep class com.fahriadison.astral.widget.AstralMediaWidgetReceiver { *; }

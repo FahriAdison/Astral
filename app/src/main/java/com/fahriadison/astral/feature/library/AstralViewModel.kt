@@ -11,6 +11,7 @@ import com.fahriadison.astral.core.audio.AudioTagEditor
 import com.fahriadison.astral.core.audio.BluetoothAudioMonitor
 import com.fahriadison.astral.core.audio.PlaybackManager
 import com.fahriadison.astral.core.audio.UsbAudioDeviceMonitor
+import com.fahriadison.astral.core.audio.VocalDspMode
 import com.fahriadison.astral.core.audio.VocalInstrumentalController
 import com.fahriadison.astral.core.datastore.UserPreferences
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
@@ -69,12 +70,14 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -186,6 +189,7 @@ class AstralViewModel(
     val eqConfig: StateFlow<EqConfig> = equalizerController.eqConfig
     val eqStatus: StateFlow<EqualizerRuntimeStatus> = equalizerController.status
     val vocalInstrumentalConfig: StateFlow<VocalInstrumentalConfig> = vocalInstrumentalController.config
+    val vocalDspMode: StateFlow<VocalDspMode> = vocalInstrumentalController.dspMode
     val usbDacStatus: StateFlow<UsbDacRuntimeStatus> = usbDacStatusMutableFlow.asStateFlow()
     val audioPipelineStatus: StateFlow<AudioPipelineStatus> = audioPipelineStatusMutableFlow.asStateFlow()
     val appUpdateState: StateFlow<AppUpdaterUiState> = appUpdater.state
@@ -328,30 +332,82 @@ class AstralViewModel(
                         ),
                     )
                     val result = ytMusicRepository.searchUnified(query, filter)
+                    val page = result.getOrNull()
+                    if (page == null) {
+                        val error = result.exceptionOrNull()
+                        emit(
+                            YtSearchUiState(
+                                query = query,
+                                filter = filter,
+                                isLoading = false,
+                                page = YtSearchPage(),
+                                errorMessage = error?.message ?: "Gagal mencari di YouTube Music",
+                                hasSearched = true,
+                            ),
+                        )
+                        return@flow
+                    }
                     emit(
-                        result.fold(
-                            onSuccess = { page ->
-                                YtSearchUiState(
-                                    query = query,
-                                    filter = filter,
-                                    isLoading = false,
-                                    page = page,
-                                    errorMessage = null,
-                                    hasSearched = true,
-                                )
-                            },
-                            onFailure = { error ->
-                                YtSearchUiState(
-                                    query = query,
-                                    filter = filter,
-                                    isLoading = false,
-                                    page = YtSearchPage(),
-                                    errorMessage = error.message ?: "Gagal mencari di YouTube Music",
-                                    hasSearched = true,
-                                )
-                            },
+                        YtSearchUiState(
+                            query = query,
+                            filter = filter,
+                            isLoading = false,
+                            page = page,
+                            errorMessage = null,
+                            hasSearched = true,
                         ),
                     )
+                    var currentTracks = page.tracks
+                    val missingIds = currentTracks.asSequence()
+                        .filter { it.durationMs <= 0L }
+                        .map { it.id }
+                        .distinct()
+                        .toList()
+                    if (missingIds.isNotEmpty()) {
+                        val cachedById = runCatching {
+                            onlineSourceRepository.getCachedTracksByIds(missingIds)
+                                .associateBy { it.id }
+                        }.getOrDefault(emptyMap())
+                        val mergedNow = mergeMissingTrackDurations(currentTracks, cachedById)
+                        if (mergedNow != currentTracks) {
+                            currentTracks = mergedNow
+                            emit(
+                                YtSearchUiState(
+                                    query = query,
+                                    filter = filter,
+                                    isLoading = false,
+                                    page = page.copy(tracks = currentTracks),
+                                    errorMessage = null,
+                                    hasSearched = true,
+                                ),
+                            )
+                        }
+                        if (currentTracks.any { it.durationMs <= 0L }) {
+                            emitAll(
+                                onlineSourceRepository.youtubeCachedTracks
+                                    .transformWhile<List<Track>, YtSearchUiState> { cachedList ->
+                                        val nextTracks = mergeMissingTrackDurations(
+                                            tracks = currentTracks,
+                                            cachedById = cachedList.associateBy { it.id },
+                                        )
+                                        if (nextTracks != currentTracks) {
+                                            currentTracks = nextTracks
+                                            emit(
+                                                YtSearchUiState(
+                                                    query = query,
+                                                    filter = filter,
+                                                    isLoading = false,
+                                                    page = page.copy(tracks = currentTracks),
+                                                    errorMessage = null,
+                                                    hasSearched = true,
+                                                ),
+                                            )
+                                        }
+                                        currentTracks.any { it.durationMs <= 0L }
+                                    },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1491,4 +1547,30 @@ class AstralViewModelFactory(
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
+}
+
+/**
+ * Merges cached [Track.durationMs] values into tracks still missing duration metadata (`<= 0L`),
+ * preserving original order and all other search-time fields without network calls.
+ */
+internal fun mergeMissingTrackDurations(
+    tracks: List<Track>,
+    cachedById: Map<String, Track>,
+): List<Track> {
+    if (tracks.isEmpty() || cachedById.isEmpty()) return tracks
+    var changed = false
+    val merged = tracks.map { track ->
+        if (track.durationMs > 0L) {
+            track
+        } else {
+            val cachedDurationMs = cachedById[track.id]?.durationMs ?: 0L
+            if (cachedDurationMs > 0L) {
+                changed = true
+                track.copy(durationMs = cachedDurationMs)
+            } else {
+                track
+            }
+        }
+    }
+    return if (changed) merged else tracks
 }

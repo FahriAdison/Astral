@@ -43,6 +43,7 @@ import com.fahriadison.astral.core.model.EqConfig
 import com.fahriadison.astral.core.model.EqualizerRuntimeStatus
 import com.fahriadison.astral.core.model.VocalInstrumentalConfig
 import com.fahriadison.astral.core.model.YtResolvedStream
+import com.fahriadison.astral.widget.AstralWidgetSyncManager
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CancellationException
@@ -523,6 +524,8 @@ class AstralPlaybackService : MediaSessionService() {
                 ),
             )
             .build()
+        isServiceRunning = true
+        AstralWidgetSyncManager.attach(this, serviceScope)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -537,6 +540,8 @@ class AstralPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
+        AstralWidgetSyncManager.detach(this)
         val appContainer = (application as AstralApp).container
         bitPerfectSink?.usbBitPerfectEnabled = false
         bitPerfectSink = null
@@ -765,6 +770,10 @@ class AstralPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
         private const val NOTIFICATION_CHANNEL_ID = "astral_playback"
         private const val BACK_RESTART_THRESHOLD_MS = 10_000L
         private const val YT_RESOLVE_TIMEOUT_MS = 2_800L

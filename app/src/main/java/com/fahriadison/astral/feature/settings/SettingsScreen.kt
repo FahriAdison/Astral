@@ -78,6 +78,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fahriadison.astral.BuildConfig
+import com.fahriadison.astral.core.audio.VocalDspMode
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralFilterChip
 import com.fahriadison.astral.core.designsystem.AstralIconButton
@@ -132,6 +133,7 @@ fun SettingsScreen(
     val usbDacStatus by viewModel.usbDacStatus.collectAsStateWithLifecycle()
     val audioPipelineStatus by viewModel.audioPipelineStatus.collectAsStateWithLifecycle()
     val vocalConfig by viewModel.vocalInstrumentalConfig.collectAsStateWithLifecycle()
+    val vocalDspMode by viewModel.vocalDspMode.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val dataTransferNotice by viewModel.dataTransferNotice.collectAsStateWithLifecycle()
     val prefs = uiState.preferences
@@ -457,6 +459,7 @@ fun SettingsScreen(
                 )
                 VocalInstrumentalSectionBlock(
                     config = vocalConfig,
+                    dspMode = vocalDspMode,
                     isBitPerfectActive = usbDacStatus.isBitPerfectActive,
                     channelCount = audioPipelineStatus.audioTrackChannels,
                     onPreview = viewModel::previewVocalInstrumental,
@@ -1188,6 +1191,7 @@ private fun AppUpdaterSectionBlock(
 @Composable
 private fun VocalInstrumentalSectionBlock(
     config: VocalInstrumentalConfig,
+    dspMode: VocalDspMode,
     isBitPerfectActive: Boolean,
     channelCount: Int?,
     onPreview: (Int, Int) -> Unit,
@@ -1225,8 +1229,12 @@ private fun VocalInstrumentalSectionBlock(
             }
         }
         Text(
-            text = "Efek DSP center-channel (mid-side 200 Hz - 5 kHz), bukan AI stem separation. Otomatis bypass saat Bit-Perfect atau audio non-stereo.",
+            text = "Efek DSP center-channel (STFT per-bin / mid-side), bukan AI stem separation. Otomatis bypass saat Bit-Perfect atau audio non-stereo.",
             style = AstralTypography.SubtitleMeta,
+        )
+        Text(
+            text = "Mode: ${dspMode.label}",
+            style = AstralTypography.TechBadgeMono.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
         )
         if (isBitPerfectActive) {
             Text(

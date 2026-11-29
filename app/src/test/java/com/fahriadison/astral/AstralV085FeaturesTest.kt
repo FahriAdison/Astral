@@ -23,7 +23,7 @@ class AstralV085FeaturesTest {
 
     @Test
     fun vocalProcessor_bypassesNonStereoFormatsAndBitPerfect() {
-        val processor = VocalInstrumentalAudioProcessor()
+        val processor = VocalInstrumentalAudioProcessor(initialStftCapable = false)
 
         val monoOut = processor.configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT))
         assertEquals(AudioProcessor.AudioFormat.NOT_SET, monoOut)
@@ -57,7 +57,7 @@ class AstralV085FeaturesTest {
 
     @Test
     fun vocalProcessor_instrumentalCancels1kHzCenterPreserving80HzBassAndSides() {
-        val processor = VocalInstrumentalAudioProcessor()
+        val processor = VocalInstrumentalAudioProcessor(initialStftCapable = false)
         processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         processor.flush()
         processor.updateParameters(VocalInstrumentalConfig(instrumentalBalance = 100, voiceFocus = 0))
@@ -85,7 +85,7 @@ class AstralV085FeaturesTest {
 
     @Test
     fun vocalProcessor_voiceFocusSuppresses1kHzSidesPreservingCenterAndSupportsFloatPcm() {
-        val processor = VocalInstrumentalAudioProcessor()
+        val processor = VocalInstrumentalAudioProcessor(initialStftCapable = false)
         processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         processor.flush()
         processor.updateParameters(VocalInstrumentalConfig(instrumentalBalance = 0, voiceFocus = 100))
@@ -103,7 +103,7 @@ class AstralV085FeaturesTest {
         val rmsOutCenter = rmsRange(outCenter, startFrame = 500)
         assertTrue("Expected center vocals preserved, in=$rmsInCenter out=$rmsOutCenter", rmsOutCenter > rmsInCenter * 0.85)
 
-        val floatProcessor = VocalInstrumentalAudioProcessor()
+        val floatProcessor = VocalInstrumentalAudioProcessor(initialStftCapable = false)
         val floatFmt = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT)
         assertEquals(floatFmt, floatProcessor.configure(floatFmt))
         floatProcessor.flush()
@@ -116,8 +116,10 @@ class AstralV085FeaturesTest {
         }
         inFloatBuf.flip()
         floatProcessor.queueInput(inFloatBuf)
-        val outFloatBuf = floatProcessor.getOutput()
-        assertEquals(8 * 64, outFloatBuf.remaining())
+        var totalFloatBytes = floatProcessor.getOutput().remaining()
+        floatProcessor.queueEndOfStream()
+        totalFloatBytes += floatProcessor.getOutput().remaining()
+        assertEquals(8 * 64, totalFloatBytes)
     }
 
     @Test
@@ -207,10 +209,24 @@ class AstralV085FeaturesTest {
         }
         inBuf.flip()
         processor.queueInput(inBuf)
-        val outBuf = processor.getOutput().order(ByteOrder.nativeOrder())
-        val out = ShortArray(outBuf.remaining() / 2)
-        for (i in out.indices) {
-            out[i] = outBuf.getShort()
+        val firstBuf = processor.getOutput().order(ByteOrder.nativeOrder())
+        val firstCount = firstBuf.remaining() / 2
+        if (firstCount >= input.size) {
+            val out = ShortArray(firstCount)
+            for (i in out.indices) {
+                out[i] = firstBuf.getShort()
+            }
+            return out
+        }
+        processor.queueEndOfStream()
+        val tailBuf = processor.getOutput().order(ByteOrder.nativeOrder())
+        val tailCount = tailBuf.remaining() / 2
+        val out = ShortArray(firstCount + tailCount)
+        for (i in 0 until firstCount) {
+            out[i] = firstBuf.getShort()
+        }
+        for (i in 0 until tailCount) {
+            out[firstCount + i] = tailBuf.getShort()
         }
         return out
     }

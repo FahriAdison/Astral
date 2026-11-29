@@ -16,6 +16,7 @@ import com.fahriadison.astral.core.audio.WaveformExtractor
 import com.fahriadison.astral.core.database.AstralDatabase
 import com.fahriadison.astral.core.database.OnlineCacheDatabase
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
+import com.fahriadison.astral.core.designsystem.AstralDeviceCapabilities
 import com.fahriadison.astral.core.model.AudioPipelineStatus
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.core.updater.GitHubAppUpdater
@@ -128,7 +129,10 @@ class AppContainer(context: Context) {
     }
 
     val vocalInstrumentalController: VocalInstrumentalController by lazy {
-        VocalInstrumentalController(preferencesRepository)
+        VocalInstrumentalController(
+            preferencesRepository = preferencesRepository,
+            isLowRamDevice = AstralDeviceCapabilities.isLowRamDevice(appContext),
+        )
     }
 
     val usbAudioDeviceMonitor: UsbAudioDeviceMonitor by lazy {

@@ -16,8 +16,8 @@ android {
         applicationId = "com.fahriadison.astral"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.8.5"
+        versionCode = 18
+        versionName = "0.8.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -114,6 +114,8 @@ dependencies {
     implementation(libs.haze)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.glance.appwidget)
+    implementation(libs.jtransforms)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
