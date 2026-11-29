@@ -20,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jtransforms.fft.FloatFFT_1D
-import pl.edu.icm.jlargearrays.ConcurrencyUtils
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.acos
@@ -496,11 +495,8 @@ class VocalInstrumentalAudioProcessor(
         private var totalEmittedFrames: Long = 0L
 
         init {
-            // Pin JLargeArrays to a single worker path on caller thread to prevent pool spawns.
-            try {
-                ConcurrencyUtils.setNumberOfThreads(1)
-            } catch (_: Throwable) {
-            }
+            // FFT size is small (N=2048): JTransforms single-frame cost is tiny
+            // and no thread-pool pinning is needed on the audio thread.
         }
 
         fun reset() {
