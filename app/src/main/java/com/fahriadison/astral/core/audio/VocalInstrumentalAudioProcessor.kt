@@ -120,20 +120,23 @@ class VocalInstrumentalAudioProcessor : BaseAudioProcessor() {
             return
         }
 
+        val instTarget = inst / 100f
+        val voiceTarget = voice / 100f
         if (!wasProcessingLastBuffer) {
             if (configuredSampleRateHz != inputAudioFormat.sampleRate && inputAudioFormat.sampleRate > 0) {
                 updateCoefficients(inputAudioFormat.sampleRate)
             }
             resetFilterStates()
             wasProcessingLastBuffer = true
+            // First processing buffer after bypass/config: snap to target (no glide lag).
+            instSmooth = instTarget
+            voiceSmooth = voiceTarget
+        } else {
+            // One-pole smoothing while streaming continuously (sliders mid-playback)
+            // to avoid zipper noise.
+            instSmooth += (instTarget - instSmooth) * SMOOTHING_ALPHA
+            voiceSmooth += (voiceTarget - voiceSmooth) * SMOOTHING_ALPHA
         }
-
-        val instTarget = inst / 100f
-        val voiceTarget = voice / 100f
-        // One-pole smoothing towards the target ratio avoids zipper noise
-        // when sliders move during playback.
-        instSmooth += (instTarget - instSmooth) * SMOOTHING_ALPHA
-        voiceSmooth += (voiceTarget - voiceSmooth) * SMOOTHING_ALPHA
         val instRatio = instSmooth
         val voiceRatio = voiceSmooth
         val encoding = inputAudioFormat.encoding
