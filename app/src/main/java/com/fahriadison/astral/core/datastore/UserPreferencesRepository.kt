@@ -27,6 +27,7 @@ import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
+import com.fahriadison.astral.core.model.VocalInstrumentalConfig
 import com.fahriadison.astral.core.model.YtResolvedStream
 import com.fahriadison.astral.core.source.AstralBackupPreferences
 import com.fahriadison.astral.core.source.AudioFileFilter
@@ -98,6 +99,10 @@ class UserPreferencesRepository(context: Context) {
                     eqConfig = decodeEqConfig(prefs),
                     customEqPresets = decodeCustomEqPresets(prefs[Keys.CUSTOM_EQ_PRESETS_JSON]),
                     audioBoostPercent = (prefs[Keys.AUDIO_BOOST_PERCENT] ?: 100).coerceIn(100, 200),
+                    vocalInstrumentalConfig = VocalInstrumentalConfig(
+                        instrumentalBalance = (prefs[Keys.VOCAL_INST_BALANCE] ?: 0).coerceIn(0, 100),
+                        voiceFocus = (prefs[Keys.VOCAL_VOICE_FOCUS] ?: 0).coerceIn(0, 100),
+                    ),
                     replayGainEnabled = prefs[Keys.REPLAY_GAIN_ENABLED] ?: false,
                     replayGainMode = decodeReplayGainMode(prefs[Keys.REPLAY_GAIN_MODE]),
                     playbackSpeed = snapPlaybackSpeed(prefs[Keys.PLAYBACK_SPEED] ?: 1.0f),
@@ -126,6 +131,10 @@ class UserPreferencesRepository(context: Context) {
 
     val eqConfigFlow: Flow<EqConfig> = preferences
         .map { it.eqConfig }
+        .distinctUntilChanged()
+
+    val vocalInstrumentalConfigFlow: Flow<VocalInstrumentalConfig> = preferences
+        .map { it.vocalInstrumentalConfig }
         .distinctUntilChanged()
 
     val totalListenedMsFlow: Flow<Long> = preferences
@@ -364,6 +373,13 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.AUDIO_BOOST_PERCENT] = clamped }
     }
 
+    suspend fun setVocalInstrumentalConfig(config: VocalInstrumentalConfig) {
+        dataStore.edit { prefs ->
+            prefs[Keys.VOCAL_INST_BALANCE] = config.instrumentalBalance.coerceIn(0, 100)
+            prefs[Keys.VOCAL_VOICE_FOCUS] = config.voiceFocus.coerceIn(0, 100)
+        }
+    }
+
     suspend fun setReplayGainEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.REPLAY_GAIN_ENABLED] = enabled }
     }
@@ -444,6 +460,8 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] = backupPrefs.pauseOnHeadsetDisconnect
             prefs[Keys.REMEMBER_LAST_QUEUE] = backupPrefs.rememberLastQueue
             prefs[Keys.AUDIO_BOOST_PERCENT] = ((backupPrefs.audioBoostPercent.coerceIn(100, 200) / 5) * 5)
+            prefs[Keys.VOCAL_INST_BALANCE] = backupPrefs.vocalInstrumentalBalance.coerceIn(0, 100)
+            prefs[Keys.VOCAL_VOICE_FOCUS] = backupPrefs.vocalVoiceFocus.coerceIn(0, 100)
             prefs[Keys.REPLAY_GAIN_ENABLED] = backupPrefs.replayGainEnabled
             prefs[Keys.REPLAY_GAIN_MODE] = decodeReplayGainMode(backupPrefs.replayGainMode).name
             prefs[Keys.PLAYBACK_SPEED] = snapPlaybackSpeed(backupPrefs.playbackSpeed)
@@ -695,6 +713,8 @@ class UserPreferencesRepository(context: Context) {
         val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
         val CUSTOM_EQ_PRESETS_JSON = stringPreferencesKey("custom_eq_presets_json")
         val AUDIO_BOOST_PERCENT = intPreferencesKey("audio_boost_percent")
+        val VOCAL_INST_BALANCE = intPreferencesKey("vocal_inst_balance")
+        val VOCAL_VOICE_FOCUS = intPreferencesKey("vocal_voice_focus")
         val REPLAY_GAIN_ENABLED = booleanPreferencesKey("replay_gain_enabled")
         val REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")

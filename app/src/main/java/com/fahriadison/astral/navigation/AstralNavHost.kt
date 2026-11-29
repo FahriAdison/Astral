@@ -1,27 +1,49 @@
 package com.fahriadison.astral.navigation
 
+import android.content.Intent
+import android.net.Uri
 import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -30,11 +52,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.fahriadison.astral.core.updater.AppUpdateStatus
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -51,11 +76,16 @@ import com.fahriadison.astral.core.designsystem.AstralGlassSurface
 import com.fahriadison.astral.core.designsystem.AstralGlassTier
 import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralNavDestination
+import com.fahriadison.astral.core.designsystem.AstralShapeTokens
+import com.fahriadison.astral.core.designsystem.AstralSpacing
+import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.BackdropScrimProfile
 import com.fahriadison.astral.core.designsystem.LocalAstralBottomBarPadding
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.designsystem.rememberLiquidGlassCapabilities
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.updater.AppUpdateStatus
+import com.fahriadison.astral.core.updater.GitHubReleaseInfo
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import com.fahriadison.astral.core.model.LibrarySourceMode
@@ -80,6 +110,9 @@ import com.fahriadison.astral.feature.player.SleepTimerSheet
 import com.fahriadison.astral.feature.player.TagEditorSheet
 import com.fahriadison.astral.feature.search.SearchScreen
 import com.fahriadison.astral.feature.settings.SettingsScreen
+import com.fahriadison.astral.feature.settings.launchApkInstallFlow
+import com.fahriadison.astral.feature.settings.renderMarkdownLite
+import java.util.Locale
 
 object AstralRoutes {
     const val HOME = "home"
@@ -164,6 +197,35 @@ fun AstralAppShell(
     val audioPipelineStatus by viewModel.audioPipelineStatus.collectAsStateWithLifecycle()
     val totalListenedMinutes by viewModel.totalListenedMinutes.collectAsStateWithLifecycle()
     val tagEditorState by viewModel.tagEditorState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    var dismissedUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
+    var reopenUpdateDialog by rememberSaveable { mutableStateOf(false) }
+    var dialogInstallNote by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val unknownSourceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.onInstallPermissionReturned()
+    }
+
+    val activeUpdateRelease = appUpdateState.release?.takeIf {
+        isDialogEligibleUpdateStatus(appUpdateState.status)
+    }
+    val showUpdateDialog = shouldShowAutoUpdatePopup(
+        status = appUpdateState.status,
+        releaseVersion = activeUpdateRelease?.versionName,
+        ignoredVersion = uiState.preferences.ignoredUpdateVersion,
+        dismissedInSessionVersion = dismissedUpdateVersion,
+        reopenRequested = reopenUpdateDialog,
+    )
+    val showPersistentUpdateBadge = shouldShowPersistentUpdateBadge(
+        status = appUpdateState.status,
+        releaseVersion = activeUpdateRelease?.versionName,
+        ignoredVersion = uiState.preferences.ignoredUpdateVersion,
+        dialogVisible = showUpdateDialog,
+    )
 
     LaunchedEffect(playbackState.currentTrack == null) {
         if (playbackState.currentTrack == null) {
@@ -329,9 +391,7 @@ fun AstralAppShell(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                NavHost(
-                    navController = navController,
-                    startDestination = AstralRoutes.HOME,
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
@@ -341,6 +401,24 @@ fun AstralAppShell(
                             bottom = navHostBottomPadding,
                         ),
                 ) {
+                    if (showPersistentUpdateBadge && activeUpdateRelease != null) {
+                        UpdateAvailableBadgeBar(
+                            release = activeUpdateRelease,
+                            status = appUpdateState.status,
+                            downloadProgress = appUpdateState.downloadProgress,
+                            onClick = {
+                                dialogInstallNote = null
+                                reopenUpdateDialog = true
+                            },
+                        )
+                    }
+                    NavHost(
+                        navController = navController,
+                        startDestination = AstralRoutes.HOME,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
             composable(AstralRoutes.HOME) {
                 HomeScreen(
                     uiState = uiState,
@@ -458,7 +536,8 @@ fun AstralAppShell(
                     onOpenBrowse = ::openYtBrowse,
                 )
             }
-        }
+                    }
+                }
             }
         }
         }
@@ -504,38 +583,39 @@ fun AstralAppShell(
             )
         }
 
-        val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
-        var dismissedUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
-        val availableUpdate = (appUpdateState.release?.versionName)
-            ?.takeIf { appUpdateState.status == AppUpdateStatus.UPDATE_AVAILABLE }
-            ?.takeIf { it != uiState.preferences.ignoredUpdateVersion }
-            ?.takeIf { it != dismissedUpdateVersion }
-        if (availableUpdate != null) {
-            val release = appUpdateState.release
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { dismissedUpdateVersion = availableUpdate },
-                title = {
-                    androidx.compose.material3.Text("Pembaruan tersedia: v$availableUpdate")
+        if (showUpdateDialog && activeUpdateRelease != null) {
+            AppUpdateChangelogDialog(
+                release = activeUpdateRelease,
+                status = appUpdateState.status,
+                downloadProgress = appUpdateState.downloadProgress,
+                downloadedBytes = appUpdateState.downloadedBytes,
+                totalBytes = appUpdateState.totalBytes,
+                installNote = dialogInstallNote,
+                onDownload = {
+                    dialogInstallNote = null
+                    viewModel.downloadUpdateApk()
                 },
-                text = {
-                    androidx.compose.material3.Text(
-                        (release?.changelog ?: "").take(600).ifBlank {
-                            "Versi baru tersedia di GitHub."
-                        } + if ((release?.changelog ?: "").length > 600) "..." else "",
+                onInstall = {
+                    dialogInstallNote = null
+                    launchApkInstallFlow(
+                        context = context,
+                        viewModel = viewModel,
+                        onNeedsPermission = { settingsIntent ->
+                            unknownSourceLauncher.launch(settingsIntent)
+                        },
+                        onStatusMessage = { msg -> dialogInstallNote = msg },
                     )
                 },
-                confirmButton = {
-                    androidx.compose.material3.TextButton(onClick = { viewModel.downloadUpdateApk() }) {
-                        androidx.compose.material3.Text("Unduh")
+                onOpenReleasePage = { url ->
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
                     }
                 },
-                dismissButton = {
-                    androidx.compose.material3.TextButton(onClick = {
-                        viewModel.ignoreUpdateVersion(availableUpdate)
-                        dismissedUpdateVersion = availableUpdate
-                    }) {
-                        androidx.compose.material3.Text("Nanti")
-                    }
+                onDismissForSession = {
+                    dismissedUpdateVersion = activeUpdateRelease.versionName
+                    reopenUpdateDialog = false
                 },
             )
         }
@@ -574,4 +654,262 @@ fun AstralAppShell(
             onSave = viewModel::saveEditedTags,
         )
     }
+}
+
+internal fun isDialogEligibleUpdateStatus(status: AppUpdateStatus): Boolean =
+    status == AppUpdateStatus.UPDATE_AVAILABLE ||
+        status == AppUpdateStatus.DOWNLOADING ||
+        status == AppUpdateStatus.READY_TO_INSTALL ||
+        status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+
+internal fun shouldShowAutoUpdatePopup(
+    status: AppUpdateStatus,
+    releaseVersion: String?,
+    ignoredVersion: String?,
+    dismissedInSessionVersion: String?,
+    reopenRequested: Boolean,
+): Boolean {
+    if (releaseVersion.isNullOrBlank() || !isDialogEligibleUpdateStatus(status)) return false
+    if (reopenRequested) return true
+    if (releaseVersion == ignoredVersion) return false
+    return releaseVersion != dismissedInSessionVersion
+}
+
+internal fun shouldShowPersistentUpdateBadge(
+    status: AppUpdateStatus,
+    releaseVersion: String?,
+    ignoredVersion: String?,
+    dialogVisible: Boolean,
+): Boolean {
+    if (releaseVersion.isNullOrBlank() || !isDialogEligibleUpdateStatus(status)) return false
+    if (dialogVisible) return false
+    return releaseVersion != ignoredVersion
+}
+
+@Composable
+private fun UpdateAvailableBadgeBar(
+    release: GitHubReleaseInfo,
+    status: AppUpdateStatus,
+    downloadProgress: Float?,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner)
+    val accent = MaterialTheme.colorScheme.primary
+    val pct = downloadProgress?.let { (it * 100).toInt().coerceIn(0, 100) }
+    val headline = when (status) {
+        AppUpdateStatus.DOWNLOADING -> if (pct != null) {
+            "Mengunduh update v${release.versionName} ($pct%)"
+        } else {
+            "Mengunduh update v${release.versionName}..."
+        }
+        AppUpdateStatus.READY_TO_INSTALL,
+        AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
+        -> "Update v${release.versionName} siap diinstal"
+        else -> "Update v${release.versionName} tersedia"
+    }
+    val actionTag = when (status) {
+        AppUpdateStatus.DOWNLOADING -> "PROGRES"
+        AppUpdateStatus.READY_TO_INSTALL,
+        AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
+        -> "INSTAL"
+        else -> "LIHAT"
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = AstralSpacing.ScreenHorizontal,
+                vertical = AstralSpacing.Xs,
+            )
+            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .clip(shape)
+            .clickable(onClick = onClick),
+        color = AstralColors.Surface2,
+        shape = shape,
+        border = BorderStroke(
+            width = AstralShapeTokens.HairlineStroke,
+            color = accent.copy(alpha = 0.45f),
+        ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AstralSpacing.Md, vertical = AstralSpacing.Sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = headline,
+                    style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = actionTag,
+                    style = AstralTypography.TechBadgeMono.copy(color = accent),
+                )
+            }
+            if (status == AppUpdateStatus.DOWNLOADING) {
+                if (downloadProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { downloadProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = accent,
+                        trackColor = AstralColors.Surface1,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = accent,
+                        trackColor = AstralColors.Surface1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateChangelogDialog(
+    release: GitHubReleaseInfo,
+    status: AppUpdateStatus,
+    downloadProgress: Float?,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    installNote: String?,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
+    onOpenReleasePage: (String) -> Unit,
+    onDismissForSession: () -> Unit,
+) {
+    val isDownloading = status == AppUpdateStatus.DOWNLOADING
+    val isReadyToInstall = status == AppUpdateStatus.READY_TO_INSTALL ||
+        status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+    val titleText = when {
+        isReadyToInstall -> "Pembaruan siap dipasang: v${release.versionName}"
+        isDownloading -> "Mengunduh pembaruan: v${release.versionName}"
+        else -> "Pembaruan tersedia: v${release.versionName}"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismissForSession,
+        containerColor = AstralColors.Surface1,
+        titleContentColor = AstralColors.TextPrimary,
+        textContentColor = AstralColors.TextPrimary,
+        title = {
+            Text(
+                text = titleText,
+                style = AstralTypography.TrackTitleLarge,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
+                if (release.apkSizeBytes > 0L) {
+                    val mbText = String.format(Locale.US, "%.1f MB", release.apkSizeBytes / (1024.0 * 1024.0))
+                    Text(
+                        text = "${release.apkName ?: "APK"} · $mbText",
+                        style = AstralTypography.TechBadgeMono,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = remember(release.changelog) { renderMarkdownLite(release.changelog) },
+                        style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+                    )
+                }
+                if (isDownloading) {
+                    if (downloadProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = AstralColors.Surface2,
+                        )
+                        val curMb = String.format(Locale.US, "%.1f", downloadedBytes / (1024.0 * 1024.0))
+                        val totalMb = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                        Text(
+                            text = "Mengunduh APK: $curMb MB / $totalMb MB (${(downloadProgress * 100).toInt()}%)",
+                            style = AstralTypography.TechBadgeMono,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = AstralColors.Surface2,
+                        )
+                    }
+                }
+                if (!installNote.isNullOrBlank()) {
+                    Text(
+                        text = installNote,
+                        style = AstralTypography.SubtitleMeta,
+                        color = AstralColors.TextSecondary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                isReadyToInstall -> {
+                    TextButton(
+                        onClick = onInstall,
+                        modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                    ) {
+                        Text("Instal")
+                    }
+                }
+                isDownloading -> {
+                    TextButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                    ) {
+                        Text("Mengunduh...")
+                    }
+                }
+                release.apkUrl != null -> {
+                    TextButton(
+                        onClick = onDownload,
+                        modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                    ) {
+                        Text("Unduh")
+                    }
+                }
+                else -> {
+                    TextButton(
+                        onClick = { onOpenReleasePage(release.htmlUrl) },
+                        modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                    ) {
+                        Text("Buka Rilis")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismissForSession,
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+            ) {
+                Text(if (isDownloading) "Sembunyikan" else "Nanti")
+            }
+        },
+    )
 }

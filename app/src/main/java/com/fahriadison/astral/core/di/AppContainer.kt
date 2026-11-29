@@ -11,6 +11,7 @@ import com.fahriadison.astral.core.audio.LrcLibClient
 import com.fahriadison.astral.core.audio.PlaybackManager
 import com.fahriadison.astral.core.audio.ReplayGainAnalyzer
 import com.fahriadison.astral.core.audio.UsbAudioDeviceMonitor
+import com.fahriadison.astral.core.audio.VocalInstrumentalController
 import com.fahriadison.astral.core.audio.WaveformExtractor
 import com.fahriadison.astral.core.database.AstralDatabase
 import com.fahriadison.astral.core.database.OnlineCacheDatabase
@@ -124,6 +125,10 @@ class AppContainer(context: Context) {
 
     val equalizerController: AstralEqualizerController by lazy {
         AstralEqualizerController(preferencesRepository)
+    }
+
+    val vocalInstrumentalController: VocalInstrumentalController by lazy {
+        VocalInstrumentalController(preferencesRepository)
     }
 
     val usbAudioDeviceMonitor: UsbAudioDeviceMonitor by lazy {

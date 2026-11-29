@@ -570,6 +570,11 @@ class GitHubAppUpdater(
     companion object {
         private const val LATEST_RELEASE_API =
             "https://api.github.com/repos/FahriAdison/Astral/releases?per_page=15"
+        const val ERROR_RETRY_INTERVAL_MS = 5L * 60L * 1000L
+        const val NORMAL_CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
+
+        fun nextAutoCheckDelayMs(status: AppUpdateStatus): Long =
+            if (status == AppUpdateStatus.ERROR) ERROR_RETRY_INTERVAL_MS else NORMAL_CHECK_INTERVAL_MS
 
         fun isRemoteVersionNewer(remoteVersion: String, currentVersion: String): Boolean {
             return compareSemVer(remoteVersion, currentVersion) > 0

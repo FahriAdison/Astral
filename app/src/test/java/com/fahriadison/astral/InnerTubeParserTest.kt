@@ -324,6 +324,148 @@ class InnerTubeParserTest {
     }
 
     @Test
+    fun parseIndonesianLocaleDotDurations_acrossSearchBrowseFixedOverlayAndA11y() {
+        assertEquals(268_000L, InnerTubeParser.parseDurationTextToMs("4.28"))
+        assertEquals(181_000L, InnerTubeParser.parseDurationTextToMs("3.01"))
+        assertEquals(3_725_000L, InnerTubeParser.parseDurationTextToMs("1.02.05"))
+        assertEquals(268_000L, InnerTubeParser.parseDurationMsFromSubtitle("Lagu • Artis • 4.28"))
+        assertEquals(0L, InnerTubeParser.parseDurationMsFromSubtitle("Lagu • LIVE • 4.28"))
+
+        val searchIdJson = """
+            {
+              "contents": {
+                "tabbedSearchResultsRenderer": {
+                  "tabs": [
+                    {
+                      "tabRenderer": {
+                        "content": {
+                          "sectionListRenderer": {
+                            "contents": [
+                              {
+                                "musicShelfRenderer": {
+                                  "contents": [
+                                    {
+                                      "musicResponsiveListItemRenderer": {
+                                        "playlistItemData": { "videoId": "id_vid_1" },
+                                        "flexColumns": [
+                                          { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Senja" }] } } },
+                                          {
+                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                              "text": {
+                                                "runs": [
+                                                  { "text": "Lagu" },
+                                                  { "text": " • " },
+                                                  { "text": "Nadhif" },
+                                                  { "text": " • " },
+                                                  { "text": "4.28" }
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val searchPage = InnerTubeParser.parseSearchPage(json.parseToJsonElement(searchIdJson).jsonObject)
+        assertEquals(1, searchPage.tracks.size)
+        assertEquals(268_000L, searchPage.tracks.single().durationMs)
+        assertEquals("Nadhif", searchPage.tracks.single().artist)
+
+        val playlistIdJson = """
+            {
+              "header": {
+                "musicResponsiveHeaderRenderer": {
+                  "title": { "runs": [{ "text": "Musik Santai ID" }] }
+                }
+              },
+              "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                  "secondaryContents": {
+                    "sectionListRenderer": {
+                      "contents": [
+                        {
+                          "musicPlaylistShelfRenderer": {
+                            "contents": [
+                              {
+                                "musicResponsiveListItemRenderer": {
+                                  "playlistItemData": { "videoId": "pl_fixed_dot" },
+                                  "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Pagi" }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "1,1 rb x diputar" }] } } }
+                                  ],
+                                  "fixedColumns": [
+                                    { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "3.01" }] } } }
+                                  ]
+                                }
+                              },
+                              {
+                                "musicResponsiveListItemRenderer": {
+                                  "playlistItemData": { "videoId": "pl_overlay_dot" },
+                                  "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Hujan" }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Raisa" }] } } }
+                                  ],
+                                  "overlay": {
+                                    "musicItemThumbnailOverlayRenderer": {
+                                      "thumbnailOverlayTimeStatusRenderer": {
+                                        "text": { "simpleText": "4.28" }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              {
+                                "musicResponsiveListItemRenderer": {
+                                  "playlistItemData": { "videoId": "pl_a11y_dot" },
+                                  "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Malam" }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Tulus" }] } } }
+                                  ],
+                                  "fixedColumns": [
+                                    {
+                                      "musicResponsiveListItemFixedColumnRenderer": {
+                                        "text": {
+                                          "runs": [{ "text": "-" }],
+                                          "accessibility": { "accessibilityData": { "label": "Durasi 3.01" } }
+                                        }
+                                      }
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val detail = InnerTubeParser.parseBrowseDetail(
+            "VLPL_id_dot",
+            json.parseToJsonElement(playlistIdJson).jsonObject,
+        )
+        assertEquals(3, detail.tracks.size)
+        assertEquals(181_000L, detail.tracks[0].durationMs)
+        assertEquals(268_000L, detail.tracks[1].durationMs)
+        assertEquals(181_000L, detail.tracks[2].durationMs)
+    }
+
+    @Test
     fun upscaleArtworkUrl_upgradesGoogleSizesAndPreservesNonGoogleUrls() {
         assertEquals(
             "https://lh3.googleusercontent.com/abc=w720-h720-l90-rj",

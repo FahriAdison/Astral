@@ -883,8 +883,12 @@ object InnerTubeParser {
         if (!DURATION_REGEX.matches(cleaned)) return 0L
         val parts = cleaned.split(':').mapNotNull { it.trim().toLongOrNull() }
         val seconds = when (parts.size) {
-            2 -> parts[0] * 60L + parts[1]
-            3 -> parts[0] * 3_600L + parts[1] * 60L + parts[2]
+            2 -> if (parts[1] < 60L) parts[0] * 60L + parts[1] else 0L
+            3 -> if (parts[1] < 60L && parts[2] < 60L) {
+                parts[0] * 3_600L + parts[1] * 60L + parts[2]
+            } else {
+                0L
+            }
             else -> 0L
         }
         return (seconds * 1_000L).coerceAtLeast(0L)
@@ -950,10 +954,18 @@ object InnerTubeParser {
             .any { part -> LIVE_PREMIERE_REGEX.matches(part) }
     }
 
-    private fun cleanDurationToken(raw: String): String =
-        raw.replace('\u00A0', ' ')
+    private fun cleanDurationToken(raw: String): String {
+        val cleaned = raw.replace('\u00A0', ' ')
             .replace(INVISIBLE_FORMAT_REGEX, "")
             .trim()
+        return DOT_DURATION_REGEX.replace(cleaned) { match ->
+            val prefix = match.groupValues[1]
+            val p1 = match.groupValues[2]
+            val p2 = match.groupValues[3]
+            val p3 = match.groupValues[4]
+            if (p3.isNotEmpty()) "$prefix$p1:$p2:$p3" else "$prefix$p1:$p2"
+        }
+    }
 
     private fun cleanArtistFromSubtitle(subtitle: String): String {
         val parts = subtitle.split(SUBTITLE_SPLIT_REGEX).map(::cleanDurationToken).filter(String::isNotBlank)
@@ -1037,6 +1049,7 @@ object InnerTubeParser {
     }
 
     private val DURATION_REGEX = Regex("""^\d+:\d{2}(?::\d{2})?$""")
+    private val DOT_DURATION_REGEX = Regex("""(^|[\s•·|,;(:\[])(\d+)\.(\d{2})(?:\.(\d{2}))?(?=$|[\s•·|,;).:\]])""")
     private val DURATION_CAPTURE_REGEX = Regex("""(?<!\d)(\d+:\d{2}(?::\d{2})?)(?!\d)""")
     private val SUBTITLE_SPLIT_REGEX = Regex("""\s*[•·|]\s*""")
     private val INVISIBLE_FORMAT_REGEX = Regex("[\u200B-\u200F\u202A-\u202E\uFEFF]")
@@ -1047,7 +1060,7 @@ object InnerTubeParser {
     private val YEAR_REGEX = Regex("""^\d{4}$""")
     private val GOOGLE_WH_REGEX = Regex("""w\d+-h\d+""")
     private val GOOGLE_S_REGEX = Regex("""=s\d+""")
-    private val TALLY_REGEX = Regex("""^[\d.,]+\s*[KMB]?\s+(?:plays|views|likes|songs|tracks|subscribers|putaran|x\s+diputar).*$""", RegexOption.IGNORE_CASE)
+    private val TALLY_REGEX = Regex("""^[\d.,]+\s*(?:[KMB]|rb|jt)?\s+(?:plays|views|likes|songs|tracks|subscribers|putaran|x\s+diputar).*$""", RegexOption.IGNORE_CASE)
 
     private val HEADER_RENDERERS = listOf(
         "musicResponsiveHeaderRenderer",

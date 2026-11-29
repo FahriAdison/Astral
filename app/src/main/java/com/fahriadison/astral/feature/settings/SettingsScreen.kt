@@ -1,6 +1,7 @@
 package com.fahriadison.astral.feature.settings
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -58,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -94,6 +96,7 @@ import com.fahriadison.astral.core.model.EqPresets
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
+import com.fahriadison.astral.core.model.VocalInstrumentalConfig
 import com.fahriadison.astral.core.updater.ApkInstallLaunchResult
 import com.fahriadison.astral.core.updater.AppUpdateStatus
 import com.fahriadison.astral.core.updater.AppUpdaterUiState
@@ -102,6 +105,7 @@ import com.fahriadison.astral.feature.library.AstralViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class FolderRuleType {
     WHITELIST,
@@ -127,6 +131,7 @@ fun SettingsScreen(
 
     val usbDacStatus by viewModel.usbDacStatus.collectAsStateWithLifecycle()
     val audioPipelineStatus by viewModel.audioPipelineStatus.collectAsStateWithLifecycle()
+    val vocalConfig by viewModel.vocalInstrumentalConfig.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val dataTransferNotice by viewModel.dataTransferNotice.collectAsStateWithLifecycle()
     val prefs = uiState.preferences
@@ -450,6 +455,19 @@ fun SettingsScreen(
                     thickness = AstralShapeTokens.HairlineStroke,
                     color = AstralColors.BorderSubtle,
                 )
+                VocalInstrumentalSectionBlock(
+                    config = vocalConfig,
+                    isBitPerfectActive = usbDacStatus.isBitPerfectActive,
+                    channelCount = audioPipelineStatus.audioTrackChannels,
+                    onPreview = viewModel::previewVocalInstrumental,
+                    onCommit = viewModel::commitVocalInstrumental,
+                    onReset = viewModel::resetVocalInstrumental,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
                 SettingToggleRow(
                     title = "Lewati Hening (Skip Silence)",
                     description = "Percepat segmen senyap di bawah -45 dBFS via playbackParameters, otomatis nonaktif pada Bit-Perfect.",
@@ -721,24 +739,14 @@ fun SettingsScreen(
                     },
                     onInstallApk = {
                         installStatusNote = null
-                        when (val launch = viewModel.buildUpdateInstallLaunch(context)) {
-                            is ApkInstallLaunchResult.ReadyIntent -> {
-                                runCatching { context.startActivity(launch.intent) }
-                                    .onFailure { err ->
-                                        installStatusNote = err.message ?: "Gagal membuka pemasang paket."
-                                    }
-                            }
-                            is ApkInstallLaunchResult.NeedsUnknownSourcePermission -> {
-                                installStatusNote = "Izinkan instalasi dari sumber tidak dikenal pada Pengaturan, lalu ketuk Pasang Pembaruan."
-                                runCatching { unknownSourceLauncher.launch(launch.settingsIntent) }
-                                    .onFailure {
-                                        installStatusNote = "Buka Pengaturan Keamanan untuk mengizinkan pemasangan APK."
-                                    }
-                            }
-                            is ApkInstallLaunchResult.Failure -> {
-                                installStatusNote = launch.message
-                            }
-                        }
+                        launchApkInstallFlow(
+                            context = context,
+                            viewModel = viewModel,
+                            onNeedsPermission = { settingsIntent ->
+                                unknownSourceLauncher.launch(settingsIntent)
+                            },
+                            onStatusMessage = { msg -> installStatusNote = msg },
+                        )
                     },
                     onOpenReleasePage = { url ->
                         runCatching {
@@ -943,7 +951,11 @@ private fun AppUpdaterSectionBlock(
     val isIgnored = release != null &&
         ignoredVersion != null &&
         ignoredVersion == release.versionName &&
-        state.status == AppUpdateStatus.UPDATE_AVAILABLE
+        (
+            state.status == AppUpdateStatus.UPDATE_AVAILABLE ||
+                state.status == AppUpdateStatus.READY_TO_INSTALL ||
+                state.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+            )
 
     Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
         Row(
@@ -1149,7 +1161,10 @@ private fun AppUpdaterSectionBlock(
                     )
                 }
 
-                if (state.status == AppUpdateStatus.UPDATE_AVAILABLE) {
+                if (state.status == AppUpdateStatus.UPDATE_AVAILABLE ||
+                    state.status == AppUpdateStatus.READY_TO_INSTALL ||
+                    state.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
@@ -1159,7 +1174,7 @@ private fun AppUpdaterSectionBlock(
                             modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
                         ) {
                             Text(
-                                text = "Abaikan Versi Ini",
+                                text = "Jangan tampilkan versi ini",
                                 style = AstralTypography.SubtitleMeta,
                             )
                         }
@@ -1170,7 +1185,165 @@ private fun AppUpdaterSectionBlock(
     }
 }
 
-private fun renderMarkdownLite(raw: String): AnnotatedString {
+@Composable
+private fun VocalInstrumentalSectionBlock(
+    config: VocalInstrumentalConfig,
+    isBitPerfectActive: Boolean,
+    channelCount: Int?,
+    onPreview: (Int, Int) -> Unit,
+    onCommit: (Int, Int) -> Unit,
+    onReset: () -> Unit,
+) {
+    var pendingInst by remember(config.instrumentalBalance) {
+        mutableIntStateOf(config.instrumentalBalance)
+    }
+    var pendingVoice by remember(config.voiceFocus) {
+        mutableIntStateOf(config.voiceFocus)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Karaoke & Vocal",
+                style = AstralTypography.TrackTitleList,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    pendingInst = 0
+                    pendingVoice = 0
+                    onReset()
+                },
+                enabled = config.isActive || pendingInst > 0 || pendingVoice > 0,
+                modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+            ) {
+                Text("Reset")
+            }
+        }
+        Text(
+            text = "Efek DSP center-channel (mid-side 200 Hz - 5 kHz), bukan AI stem separation. Otomatis bypass saat Bit-Perfect atau audio non-stereo.",
+            style = AstralTypography.SubtitleMeta,
+        )
+        if (isBitPerfectActive) {
+            Text(
+                text = "Status: Bypass aktif (USB DAC Bit-Perfect).",
+                style = AstralTypography.TechBadgeMono.copy(color = MaterialTheme.colorScheme.primary),
+            )
+        } else if (channelCount != null && channelCount != 2) {
+            Text(
+                text = "Status: Bypass otomatis ($channelCount channel bukan stereo).",
+                style = AstralTypography.TechBadgeMono,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+        VocalBalanceSliderRow(
+            title = "Instrumental",
+            description = "Kurangi vokal tengah (0% normal, 100% cancel penuh + bass <120 Hz terjaga).",
+            percent = pendingInst,
+            onValueChange = { next ->
+                pendingInst = next
+                onPreview(next, pendingVoice)
+            },
+            onValueChangeFinished = {
+                onCommit(pendingInst, pendingVoice)
+            },
+        )
+        VocalBalanceSliderRow(
+            title = "Voice Focus",
+            description = "Tekan sisi stereo di band vokal (0% normal, 100% sisi senyap).",
+            percent = pendingVoice,
+            onValueChange = { next ->
+                pendingVoice = next
+                onPreview(pendingInst, next)
+            },
+            onValueChangeFinished = {
+                onCommit(pendingInst, pendingVoice)
+            },
+        )
+    }
+}
+
+@Composable
+private fun VocalBalanceSliderRow(
+    title: String,
+    description: String,
+    percent: Int,
+    onValueChange: (Int) -> Unit,
+    onValueChangeFinished: () -> Unit,
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = AstralTypography.TrackTitleList,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "$percent%",
+                style = AstralTypography.TechBadgeMono.copy(
+                    color = if (percent > 0) MaterialTheme.colorScheme.primary else AstralColors.TextSecondary,
+                ),
+            )
+        }
+        Text(
+            text = description,
+            style = AstralTypography.SubtitleMeta,
+        )
+        Slider(
+            value = percent.toFloat(),
+            onValueChange = { raw ->
+                val snapped = raw.roundToInt().coerceIn(0, 100)
+                if (snapped != percent) {
+                    onValueChange(snapped)
+                }
+            },
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = 0f..100f,
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = AstralColors.ScrubberInactive,
+            ),
+        )
+    }
+}
+
+internal fun launchApkInstallFlow(
+    context: Context,
+    viewModel: AstralViewModel,
+    onNeedsPermission: (Intent) -> Unit,
+    onStatusMessage: (String) -> Unit,
+) {
+    when (val launch = viewModel.buildUpdateInstallLaunch(context)) {
+        is ApkInstallLaunchResult.ReadyIntent -> {
+            runCatching { context.startActivity(launch.intent) }
+                .onFailure { err ->
+                    onStatusMessage(err.message ?: "Gagal membuka pemasang paket.")
+                }
+        }
+        is ApkInstallLaunchResult.NeedsUnknownSourcePermission -> {
+            onStatusMessage("Izinkan instalasi dari sumber tidak dikenal pada Pengaturan, lalu ketuk Pasang Pembaruan.")
+            runCatching { onNeedsPermission(launch.settingsIntent) }
+                .onFailure {
+                    onStatusMessage("Buka Pengaturan Keamanan untuk mengizinkan pemasangan APK.")
+                }
+        }
+        is ApkInstallLaunchResult.Failure -> {
+            onStatusMessage(launch.message)
+        }
+    }
+}
+
+internal fun renderMarkdownLite(raw: String): AnnotatedString {
     val normalized = raw.replace("\r\n", "\n").trim()
     if (normalized.isEmpty()) return AnnotatedString("")
     return buildAnnotatedString {
