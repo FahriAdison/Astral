@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="astral-icon.png" width="120" alt="Astral icon">
+  <img src="astral-icon.png" width="140" alt="Astral icon">
 </p>
 
 <h1 align="center">Astral</h1>
@@ -34,7 +34,7 @@ Astral is an offline-first music player for Android built with Kotlin, Jetpack C
 
 ---
 
-## ✨ Why Astral
+## Why Astral
 
 | | Astral | Typical player apps |
 |---|---|---|
@@ -43,29 +43,29 @@ Astral is an offline-first music player for Android built with Kotlin, Jetpack C
 | Audio output | USB DAC bit-perfect, Bluetooth Hi-Res (LDAC, aptX HD) | Standard output |
 | Audio info | Full pipeline telemetry (decoder, route, codec, buffer) | Hidden |
 | Interface | Liquid Glass, artwork backdrops, adaptive text size | Fixed themes |
-| Updates | In-app updater via GitHub Releases | Store-dependent |
+| Updates | In-app updater with full release notes via GitHub Releases | Store-dependent |
 
-## 🚀 Features
+## Features
 
 - **Local library** — MediaStore scan (FLAC, MP3, WAV, OPUS, M4A, OGG, ALAC), Room persistence with differential updates, folder whitelist/blacklist, Home with Continue Listening and listening stats.
-- **Library & Folders** — Tracks, Albums, Artists, Favorites, Playlists with sorting; hierarchical folder browser; unified local + YouTube Music search with source badges.
+- **Library & Folders** — Tracks, Albums, Artists, Favorites, Playlists with sorting and in-playlist search; hierarchical folder browser; unified local + YouTube Music search with source badges.
 - **YouTube Music, zero setup** — public InnerTube endpoints, multi-profile stream resolution with automatic 403/410 recovery, charts, albums, artists, radio, unified queue with local tracks, per-network quality settings.
 - **Queue, three tiers** — Your Queue / Context / Autoplay-Radio. Shuffle preserves hand-queued tracks; the queue survives restarts.
 - **Audio output** — USB DAC bit-perfect via native AAudio (Android 14+ bit-perfect mixer), Bluetooth Hi-Res codec detection and routing, automatic pause on headset disconnect.
 - **ReplayGain** — EBU R128 loudness normalization, Track/Album mode, applied through DynamicsProcessing, automatically bypassed in bit-perfect mode.
 - **Gain Boost** — up to 200% (+6 dB) with a soft limiter to prevent clipping; automatically bypassed in bit-perfect mode.
-- **Equalizer & Tag Editor** — 10-band EQ with presets and limiter; metadata editor for MP3, FLAC, M4A, OGG.
+- **Equalizer & Tag Editor** — 10-band EQ with presets and limiter; every band and the preamp accept direct numeric input, so precise values are one tap away instead of fiddly slider drags; metadata editor for MP3, FLAC, M4A, OGG.
 - **Lyrics** — synced `.lrc` sidecars, embedded tag fallback, optional LrcLib, rendered on a transparent liquid-glass panel.
 - **Audio Pipeline sheet** — live decoder, output route, bit depth, buffer size, Bluetooth codec negotiation. For people who like numbers.
 - **Playback extras** — speed 0.5×–2.0× with pitch preserve, skip silence, playlist export to `.m3u8`, backup & restore of playlists/favorites/settings/EQ presets as JSON.
 - **Personalization** — Liquid Glass or solid Obsidian surface, Pure OLED Black, full-bleed artwork backdrop, custom player backdrop and app wallpaper from your own photos, text size Small/Medium/Large.
-- **In-app updater** — checks GitHub Releases on launch and periodically; download and install without leaving the app.
+- **In-app updater** — checks GitHub Releases on launch and periodically; full changelog shown in the update dialog and in Settings, scrollable; download and install without leaving the app.
 
-## 📥 Download
+## Download
 
 Grab the APK from the [Releases page](https://github.com/FahriAdison/Astral/releases). Every release ships with a `.sha256` sidecar you can verify before installing. The in-app updater notifies you when a new build is out.
 
-## ❓ FAQ
+## FAQ
 
 <details>
 <summary><strong>What is Astral?</strong></summary>
@@ -127,7 +127,7 @@ No. Everything is stored on-device. The only network traffic is YouTube Music st
 <summary><strong>How do I update the app?</strong></summary>
 <br>
 
-Settings → About & Updates, or just wait: the app checks GitHub Releases on launch and every few hours, then offers to download and install.
+Settings → About & Updates, or just wait: the app checks GitHub Releases on launch and every few hours, then offers to download and install. Release notes are shown right in the update dialog.
 
 </details>
 
@@ -147,7 +147,7 @@ No. APKs come from the [Releases page](https://github.com/FahriAdison/Astral/rel
 
 </details>
 
-## 🛠️ Building
+## Building
 
 Requirements: JDK 17, Android SDK Platform 35.
 
@@ -159,7 +159,7 @@ cd Astral
 
 Signed release builds run in CI via the companion builder repository `codexgpt497-ai/astral-builder`.
 
-## 🙏 Credits
+## Credits
 
 Independent clean-room implementation. Architectural patterns were studied conceptually from:
 
@@ -167,6 +167,6 @@ Independent clean-room implementation. Architectural patterns were studied conce
 - [BitChord](https://github.com/kushagrasinghx/BitChord) - Media3 service conventions, artwork backdrop and lyrics panel concepts
 - [Haze](https://github.com/chrisbanes/haze) - single-pass Compose backdrop blur
 
-## ⚖️ Disclaimer
+## Disclaimer
 
 Astral is an unofficial open-source client, not affiliated with, endorsed by, or a product of Google LLC or YouTube. Public browse, search, radio, and stream metadata are accessed without API keys or account login, solely for personal audio streaming. All streamed audio, artwork, and metadata remain the property of their respective artists, labels, and copyright holders. Astral enforces streaming-only playback with no download or media-ripping features and makes no ad-blocking claims.

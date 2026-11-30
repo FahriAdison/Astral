@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="astral-icon.png" width="120" alt="Astral icon">
+  <img src="astral-icon.png" width="140" alt="Astral icon">
 </p>
 
 <h1 align="center">Astral</h1>
@@ -34,7 +34,7 @@ Astral adalah pemutar musik offline-first untuk Android yang dibangun dengan Kot
 
 ---
 
-## ✨ Kenapa Astral
+## Kenapa Astral
 
 | | Astral | Aplikasi pemutar biasa |
 |---|---|---|
@@ -45,27 +45,27 @@ Astral adalah pemutar musik offline-first untuk Android yang dibangun dengan Kot
 | Antarmuka | Liquid Glass, backdrop artwork, ukuran teks adaptif | Tema statis |
 | Pembaruan | Updater in-app via GitHub Releases | Tergantung store |
 
-## 🚀 Fitur
+## Fitur
 
 - **Library lokal** — scan MediaStore (FLAC, MP3, WAV, OPUS, M4A, OGG, ALAC), persistensi Room dengan update diferensial, whitelist/blacklist folder, Home dengan Lanjutkan Mendengarkan dan statistik dengar.
-- **Library & Folder** — Lagu, Album, Artis, Favorit, Playlist dengan sorting; folder browser hierarkis; pencarian gabungan lokal + YouTube Music dengan badge sumber.
+- **Library & Folder** — Lagu, Album, Artis, Favorit, Playlist dengan sorting dan pencarian di dalam playlist; folder browser hierarkis; pencarian gabungan lokal + YouTube Music dengan badge sumber.
 - **YouTube Music, nol setup** — endpoint publik InnerTube, resolusi stream multi-profil dengan pemulihan 403/410 otomatis, Charts, album, artis, radio, antrean gabungan dengan lagu lokal, kualitas per-jaringan.
 - **Antrean, tiga tingkat** — Antrean Kamu / Konteks / Autoplay-Radio. Shuffle tetap menjaga lagu yang kamu antrekan manual; antrean bertahan setelah restart.
 - **Output audio** — USB DAC bit-perfect via native AAudio (mixer bit-perfect Android 14+), deteksi dan routing codec Bluetooth Hi-Res, jeda otomatis saat headset dilepas.
 - **ReplayGain** — normalisasi loudness EBU R128, mode Track/Album, diterapkan lewat DynamicsProcessing, otomatis bypass di mode bit-perfect.
 - **Gain Boost** — sampai 200% (+6 dB) dengan soft limiter anti-clipping; otomatis bypass di mode bit-perfect.
-- **Equalizer & Tag Editor** — EQ 10-band dengan preset dan limiter; editor metadata untuk MP3, FLAC, M4A, OGG.
+- **Equalizer & Tag Editor** — EQ 10-band dengan preset dan limiter; setiap band dan preamp bisa diisi angka langsung, nilai presis hanya satu ketukan tanpa geser slider; editor metadata untuk MP3, FLAC, M4A, OGG.
 - **Lirik** — `.lrc` sinkron, fallback tag embedded, LrcLib opsional, ditampilkan di panel liquid-glass transparan.
 - **Pipeline Audio** — decoder langsung, rute output, bit depth, buffer, negosiasi codec Bluetooth. Buat yang suka angka.
 - **Ekstra playback** — kecepatan 0,5×–2,0× dengan pitch preserve, skip silence, ekspor playlist ke `.m3u8`, backup & restore playlist/favorit/pengaturan/preset EQ sebagai JSON.
 - **Personalisasi** — Liquid Glass atau Obsidian Solid, Pure OLED Black, backdrop artwork full-bleed, backdrop player dan wallpaper aplikasi dari foto sendiri, ukuran teks Kecil/Sedang/Besar.
-- **Updater in-app** — cek GitHub Releases saat dibuka dan berkala; unduh dan install tanpa keluar aplikasi.
+- **Updater in-app** — cek GitHub Releases saat dibuka dan berkala; changelog lengkap tampil di dialog pembaruan dan di Settings, bisa di-scroll; unduh dan install tanpa keluar aplikasi.
 
-## 📥 Unduh
+## Unduh
 
 Ambil APK dari [halaman Releases](https://github.com/FahriAdison/Astral/releases). Setiap rilis disertai file `.sha256` untuk verifikasi sebelum install. Updater in-app akan memberi tahu saat ada build baru.
 
-## ❓ FAQ
+## FAQ
 
 <details>
 <summary><strong>Apa itu Astral?</strong></summary>
@@ -147,7 +147,7 @@ Tidak. APK resmi hanya dari [halaman Releases](https://github.com/FahriAdison/As
 
 </details>
 
-## 🛠️ Build dari Sumber
+## Build dari Sumber
 
 Kebutuhan: JDK 17, Android SDK Platform 35.
 
@@ -159,7 +159,7 @@ cd Astral
 
 Build release bertanda tangan dijalankan di CI lewat repo builder pendamping `codexgpt497-ai/astral-builder`.
 
-## 🙏 Kredit
+## Kredit
 
 Implementasi clean-room independen. Pola arsitektur dipelajari secara konseptual dari:
 
@@ -167,6 +167,6 @@ Implementasi clean-room independen. Pola arsitektur dipelajari secara konseptual
 - [BitChord](https://github.com/kushagrasinghx/BitChord) - konvensi service Media3, konsep backdrop artwork dan panel lirik
 - [Haze](https://github.com/chrisbanes/haze) - blur backdrop Compose single-pass
 
-## ⚖️ Disclaimer
+## Disclaimer
 
 Astral adalah klien open-source tidak resmi, bukan berafiliasi dengan, didukung oleh, atau merupakan produk Google LLC atau YouTube. Data browse, pencarian, radio, dan streaming publik diakses tanpa API key atau login akun, semata untuk streaming audio pribadi. Semua audio, artwork, dan metadata tetap milik artis, label, dan pemilik hak cipta masing-masing. Astral menerapkan streaming-only tanpa fitur download atau rip media dan tidak membuat klaim pemblokiran iklan.
