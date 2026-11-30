@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,6 +41,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -66,7 +71,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -76,6 +83,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.fahriadison.astral.BuildConfig
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralFilterChip
@@ -704,6 +714,17 @@ fun SettingsScreen(
                     text = "Pemutar audio lokal, USB DAC Bit-Perfect, Bluetooth Hi-Res, serta streaming YouTube Music berbasis Kotlin, Jetpack Compose, dan AndroidX Media3.",
                     style = AstralTypography.SubtitleMeta,
                 )
+                Spacer(modifier = Modifier.height(AstralSpacing.Md))
+                DeveloperProfileCard(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(DEVELOPER_GITHUB_URL))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                )
                 HorizontalDivider(
                     color = AstralColors.BorderSubtle,
                     modifier = Modifier.padding(vertical = AstralSpacing.Md),
@@ -1064,29 +1085,68 @@ private fun AppUpdaterSectionBlock(
                     )
                 }
 
-                Text(
-                    text = "CHANGELOG",
-                    style = AstralTypography.TechBadgeMono,
-                )
-
-                Box(
+                var changelogExpanded by rememberSaveable(release.versionName) { mutableStateOf(false) }
+                val changelogCardShape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner)
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 200.dp)
-                        .clip(RoundedCornerShape(AstralShapeTokens.SurfaceCorner))
+                        .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+                        .clip(changelogCardShape)
                         .background(AstralColors.Surface1)
                         .border(
                             width = AstralShapeTokens.HairlineStroke,
                             color = AstralColors.BorderSubtle,
-                            shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner),
+                            shape = changelogCardShape,
                         )
-                        .padding(AstralSpacing.Sm)
-                        .verticalScroll(rememberScrollState()),
+                        .clickable(role = Role.Button) { changelogExpanded = !changelogExpanded }
+                        .padding(horizontal = AstralSpacing.Sm, vertical = AstralSpacing.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = remember(release.changelog) { renderMarkdownLite(release.changelog) },
-                        style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+                        text = "CHANGELOG v${release.versionName}",
+                        style = AstralTypography.TechBadgeMono.copy(color = AstralColors.TextPrimary),
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (changelogExpanded) "Tutup" else "Lihat",
+                            style = AstralTypography.SubtitleMeta,
+                        )
+                        Icon(
+                            imageVector = if (changelogExpanded) {
+                                Icons.Rounded.KeyboardArrowUp
+                            } else {
+                                Icons.Rounded.KeyboardArrowDown
+                            },
+                            contentDescription = if (changelogExpanded) "Tutup changelog" else "Lihat changelog",
+                            tint = AstralColors.TextSecondary,
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = changelogExpanded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .clip(changelogCardShape)
+                            .background(AstralColors.Surface1)
+                            .border(
+                                width = AstralShapeTokens.HairlineStroke,
+                                color = AstralColors.BorderSubtle,
+                                shape = changelogCardShape,
+                            )
+                            .padding(AstralSpacing.Sm)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = remember(release.changelog) { renderMarkdownLite(release.changelog) },
+                            style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+                        )
+                    }
                 }
 
                 if (state.status == AppUpdateStatus.DOWNLOADING) {
@@ -1194,9 +1254,65 @@ internal fun launchApkInstallFlow(
     }
 }
 
+internal const val CHANGELOG_FALLBACK_TEXT = "Lihat changelog di GitHub"
+private const val DEVELOPER_GITHUB_NAME = "FahriAdison"
+private const val DEVELOPER_GITHUB_HANDLE = "@FahriAdison"
+private const val DEVELOPER_GITHUB_URL = "https://github.com/FahriAdison"
+private const val DEVELOPER_GITHUB_AVATAR_URL = "https://github.com/FahriAdison.png"
+
+private val BADGE_LINK_REGEX = Regex("""\[!\[[^\]]*]\([^)]*\)]\([^)]*\)""")
+private val MARKDOWN_IMAGE_REGEX = Regex("""!\[[^\]]*]\([^)]*\)""")
+private val HTML_IMG_REGEX = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]+)]\([^)]+\)""")
+private val CHECKBOX_MARKER_REGEX = Regex("""\[[xX\s]]\s*""")
+private val HORIZONTAL_RULE_REGEX = Regex("""^([-*_])\1{2,}$""")
+
+/**
+ * Strips badges, markdown/HTML images, task checkboxes, and link URLs from GitHub
+ * release notes while keeping readable headings, bullets, inline styling, and fallback copy.
+ */
+internal fun sanitizeChangelogMarkdown(raw: String): String {
+    val unified = raw.replace("\r\n", "\n").trim()
+    if (unified.isEmpty()) return CHANGELOG_FALLBACK_TEXT
+
+    val cleanedLines = ArrayList<String>()
+    var prevBlank = true
+    for (rawLine in unified.lines()) {
+        var line = rawLine
+            .replace(BADGE_LINK_REGEX, "")
+            .replace(MARKDOWN_IMAGE_REGEX, "")
+            .replace(HTML_IMG_REGEX, "")
+            .replace(MARKDOWN_LINK_REGEX, "$1")
+            .replace(CHECKBOX_MARKER_REGEX, "")
+            .trimEnd()
+
+        val trimmed = line.trim()
+        if (HORIZONTAL_RULE_REGEX.matches(trimmed)) {
+            continue
+        }
+        if (trimmed.isEmpty()) {
+            if (!prevBlank) {
+                cleanedLines.add("")
+                prevBlank = true
+            }
+            continue
+        }
+        cleanedLines.add(line)
+        prevBlank = false
+    }
+
+    while (cleanedLines.isNotEmpty() && cleanedLines.last().isEmpty()) {
+        cleanedLines.removeAt(cleanedLines.lastIndex)
+    }
+    return if (cleanedLines.isEmpty()) {
+        CHANGELOG_FALLBACK_TEXT
+    } else {
+        cleanedLines.joinToString("\n")
+    }
+}
+
 internal fun renderMarkdownLite(raw: String): AnnotatedString {
-    val normalized = raw.replace("\r\n", "\n").trim()
-    if (normalized.isEmpty()) return AnnotatedString("")
+    val normalized = sanitizeChangelogMarkdown(raw)
     return buildAnnotatedString {
         val lines = normalized.lines()
         lines.forEachIndexed { idx, line ->
@@ -1208,7 +1324,7 @@ internal fun renderMarkdownLite(raw: String): AnnotatedString {
                         appendInlineMarkdown(headingText)
                     }
                 }
-                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> {
                     append("• ")
                     appendInlineMarkdown(trimmed.drop(2))
                 }
@@ -1218,6 +1334,86 @@ internal fun renderMarkdownLite(raw: String): AnnotatedString {
                 append('\n')
             }
         }
+    }
+}
+
+@Composable
+private fun DeveloperProfileCard(
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val cardShape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner)
+    val avatarRequest = remember(context) {
+        ImageRequest.Builder(context)
+            .data(DEVELOPER_GITHUB_AVATAR_URL)
+            .crossfade(true)
+            .build()
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
+            .clip(cardShape)
+            .background(AstralColors.Surface2)
+            .border(
+                width = AstralShapeTokens.HairlineStroke,
+                color = AstralColors.BorderSubtle,
+                shape = cardShape,
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = AstralSpacing.Md, vertical = AstralSpacing.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(AstralColors.Surface1)
+                .border(
+                    width = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Person,
+                contentDescription = null,
+                tint = AstralColors.TextSecondary,
+                modifier = Modifier.size(22.dp),
+            )
+            AsyncImage(
+                model = avatarRequest,
+                contentDescription = "Avatar $DEVELOPER_GITHUB_NAME",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = DEVELOPER_GITHUB_NAME,
+                style = AstralTypography.TrackTitleList,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = DEVELOPER_GITHUB_HANDLE,
+                style = AstralTypography.SubtitleMeta.copy(color = MaterialTheme.colorScheme.primary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Developer",
+                style = AstralTypography.TechBadgeMono,
+                maxLines = 1,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = "Buka profil GitHub",
+            tint = AstralColors.TextSecondary,
+        )
     }
 }
 

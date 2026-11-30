@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -826,6 +828,9 @@ private fun AppUpdateChangelogDialog(
             )
         },
         text = {
+            val maxChangelogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.40f)
+                .coerceIn(180.dp, 360.dp)
+            val changelogShape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner)
             Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
                 if (release.apkSizeBytes > 0L) {
                     val mbText = String.format(Locale.US, "%.1f MB", release.apkSizeBytes / (1024.0 * 1024.0))
@@ -834,10 +839,22 @@ private fun AppUpdateChangelogDialog(
                         style = AstralTypography.TechBadgeMono,
                     )
                 }
-                Column(
+                Text(
+                    text = "APA YANG BERUBAH",
+                    style = AstralTypography.TechBadgeMono,
+                )
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
+                        .heightIn(max = maxChangelogHeight)
+                        .clip(changelogShape)
+                        .background(AstralColors.Surface2)
+                        .border(
+                            width = AstralShapeTokens.HairlineStroke,
+                            color = AstralColors.BorderSubtle,
+                            shape = changelogShape,
+                        )
+                        .padding(AstralSpacing.Sm)
                         .verticalScroll(rememberScrollState()),
                 ) {
                     Text(
