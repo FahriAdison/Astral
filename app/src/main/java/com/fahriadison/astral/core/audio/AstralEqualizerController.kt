@@ -227,15 +227,17 @@ class AstralEqualizerController(
             ).build()
 
             val dp = DynamicsProcessing(0, sessionId, dpConfig)
+            // Root cause guard: previous 10:1 / 1ms / -0.5 dB limiter let transients and stacked
+            // EQ + Gain Boost exceed 0 dBFS, causing hard-clipping crackle on wired headsets.
             val safetyLimiter = DynamicsProcessing.Limiter(
                 true,
                 true,
                 0,
-                1f,
-                60f,
-                10f,
-                -0.5f,
-                0f,
+                LIMITER_ATTACK_TIME_MS,
+                LIMITER_RELEASE_TIME_MS,
+                LIMITER_RATIO,
+                LIMITER_THRESHOLD_DB,
+                LIMITER_POST_GAIN_DB,
             )
             dp.setLimiterAllChannelsTo(safetyLimiter)
             dynamicsProcessing = dp
@@ -292,14 +294,14 @@ class AstralEqualizerController(
     private fun applyConfigToActiveEffect(config: EqConfig) {
         val effectiveConfig = if (bitPerfectBypass) config.copy(enabled = false) else config
         val effectiveRgDb = if (!bitPerfectBypass && replayGainEnabled) replayGainDb else 0f
-        val boostDb = if (!bitPerfectBypass && audioBoostPercent > 100) {
-            (20f * log10(audioBoostPercent / 100f)).coerceIn(0f, 6.02f)
-        } else {
-            0f
-        }
         val rgActive = !bitPerfectBypass && replayGainEnabled
         val boostActive = !bitPerfectBypass && audioBoostPercent > 100
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val boostDb = computeBoostGainDb(
+                audioBoostPercent = audioBoostPercent,
+                bitPerfectBypass = bitPerfectBypass,
+                hasLimiter = true,
+            )
             dynamicsProcessing?.let { dp ->
                 runCatching {
                     applyToDynamicsProcessing(
@@ -313,6 +315,11 @@ class AstralEqualizerController(
                 }
             }
         } else {
+            val boostDb = computeBoostGainDb(
+                audioBoostPercent = audioBoostPercent,
+                bitPerfectBypass = bitPerfectBypass,
+                hasLimiter = false,
+            )
             legacyEqualizer?.let { eq ->
                 runCatching {
                     applyToLegacyEqualizer(
@@ -335,10 +342,14 @@ class AstralEqualizerController(
         rgActive: Boolean = !bitPerfectBypass && replayGainEnabled,
         rgGainDb: Float = if (rgActive) replayGainDb else 0f,
         boostActive: Boolean = !bitPerfectBypass && audioBoostPercent > 100,
-        boostGainDb: Float = if (boostActive) (20f * log10(audioBoostPercent / 100f)).coerceIn(0f, 6.02f) else 0f,
+        boostGainDb: Float = computeBoostGainDb(audioBoostPercent, bitPerfectBypass, hasLimiter = true),
     ) {
         val preamp = if (config.enabled) config.preampDb else 0f
-        val totalInputGainDb = (preamp + rgGainDb + boostGainDb).coerceIn(-24f, 24f)
+        val totalInputGainDb = computeSafeTotalInputGainDb(
+            preampDb = preamp,
+            rgGainDb = rgGainDb,
+            boostGainDb = boostGainDb,
+        )
         dp.setInputGainAllChannelsTo(totalInputGainDb)
         for (bandIndex in 0 until EqConstants.BAND_COUNT) {
             val cutoffHz = EqConstants.CUTOFF_FREQUENCIES_HZ[bandIndex]
@@ -355,8 +366,8 @@ class AstralEqualizerController(
         rgActive: Boolean = !bitPerfectBypass && replayGainEnabled,
         rgGainDb: Float = if (rgActive) replayGainDb else 0f,
         boostActive: Boolean = !bitPerfectBypass && audioBoostPercent > 100,
-        // Legacy Equalizer has no limiter: cap boost at +3 dB to avoid clipping/distortion.
-        boostGainDb: Float = if (boostActive) (20f * log10(audioBoostPercent / 100f)).coerceIn(0f, 3f) else 0f,
+        // Legacy Equalizer has no limiter: cap boost at +3 dB and net gain at +4.5 dB to avoid clipping.
+        boostGainDb: Float = computeBoostGainDb(audioBoostPercent, bitPerfectBypass, hasLimiter = false),
     ) {
         val bandCount = eq.numberOfBands.toInt()
         val range = eq.bandLevelRange
@@ -366,7 +377,12 @@ class AstralEqualizerController(
         for (b in 0 until bandCount) {
             val centerHz = (eq.getCenterFreq(b.toShort()) / 1000f).coerceAtLeast(20f)
             val bandGain = if (config.enabled) sampleTenBandGainAt(config.bandGainsDb, centerHz) else 0f
-            val gainDb = bandGain + preamp + rgGainDb + boostGainDb
+            val gainDb = computeLegacyBandGainDb(
+                bandGainDb = bandGain,
+                preampDb = preamp,
+                rgGainDb = rgGainDb,
+                boostGainDb = boostGainDb,
+            )
             val targetMb = (gainDb * 100f).roundToInt().coerceIn(minMb, maxMb).toShort()
             eq.setBandLevel(b.toShort(), targetMb)
         }
@@ -392,5 +408,42 @@ class AstralEqualizerController(
         dynamicsProcessing = null
         runCatching { legacyEqualizer?.release() }
         legacyEqualizer = null
+    }
+
+    companion object {
+        internal const val LIMITER_ATTACK_TIME_MS = 0.1f
+        internal const val LIMITER_RELEASE_TIME_MS = 80f
+        internal const val LIMITER_RATIO = 100f
+        internal const val LIMITER_THRESHOLD_DB = -1.0f
+        internal const val LIMITER_POST_GAIN_DB = 0f
+        internal const val MAX_SAFE_TOTAL_INPUT_GAIN_DB = 12f
+        internal const val MAX_LEGACY_NET_GAIN_DB = 4.5f
+
+        internal fun computeBoostGainDb(
+            audioBoostPercent: Int,
+            bitPerfectBypass: Boolean,
+            hasLimiter: Boolean,
+        ): Float {
+            if (bitPerfectBypass || audioBoostPercent <= 100) return 0f
+            val maxBoostDb = if (hasLimiter) 6.02f else 3f
+            return (20f * log10(audioBoostPercent / 100f)).coerceIn(0f, maxBoostDb)
+        }
+
+        internal fun computeSafeTotalInputGainDb(
+            preampDb: Float,
+            rgGainDb: Float,
+            boostGainDb: Float,
+        ): Float {
+            return (preampDb + rgGainDb + boostGainDb).coerceIn(-24f, MAX_SAFE_TOTAL_INPUT_GAIN_DB)
+        }
+
+        internal fun computeLegacyBandGainDb(
+            bandGainDb: Float,
+            preampDb: Float,
+            rgGainDb: Float,
+            boostGainDb: Float,
+        ): Float {
+            return (bandGainDb + preampDb + rgGainDb + boostGainDb).coerceIn(-15f, MAX_LEGACY_NET_GAIN_DB)
+        }
     }
 }

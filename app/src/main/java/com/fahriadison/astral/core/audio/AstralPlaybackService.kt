@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -342,9 +343,17 @@ class AstralPlaybackService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink? {
+                // Conservative PCM AudioTrack headroom (350ms min / 4x multiplier) prevents
+                // wired earphone underrun crackle during UI/decoder scheduling jitter.
+                val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(350_000)
+                    .setMaxPcmBufferDurationUs(1_000_000)
+                    .setPcmBufferMultiplicationFactor(4)
+                    .build()
                 val normalSink = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .build()
                 return BitPerfectRoutingSink(
                     context = context,
@@ -568,6 +577,11 @@ class AstralPlaybackService : MediaSessionService() {
             val updatedResampler = when {
                 snap.routeType != AudioOutputRouteType.BLUETOOTH_A2DP &&
                     (cur.resamplerStatus.startsWith("Bluetooth") || cur.resamplerStatus.startsWith("BT ")) ->
+                    "Android Audio Mixer"
+                snap.routeType != AudioOutputRouteType.USB_DAC &&
+                    (cur.resamplerStatus.startsWith("AAudio") ||
+                        cur.resamplerStatus.startsWith("USB ") ||
+                        cur.resamplerStatus.startsWith("Bypassed")) ->
                     "Android Audio Mixer"
                 snap.routeType == AudioOutputRouteType.BLUETOOTH_A2DP &&
                     snap.bluetoothStatus.isHiResCodec &&

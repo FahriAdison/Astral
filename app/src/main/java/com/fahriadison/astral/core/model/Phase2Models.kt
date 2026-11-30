@@ -19,7 +19,17 @@ data class LyricsResult(
     val lines: List<LyricLine> = emptyList(),
     val source: LyricsSource = LyricsSource.NONE,
     val isSynced: Boolean = false,
-)
+    val trackId: String? = null,
+) {
+    fun matchesTrack(activeTrackId: String?): Boolean {
+        if (activeTrackId == null) return false
+        return trackId == null || trackId == activeTrackId
+    }
+}
+
+fun selectLyricsForTrack(result: LyricsResult, activeTrackId: String?): LyricsResult {
+    return if (result.matchesTrack(activeTrackId)) result else LyricsResult()
+}
 
 @Immutable
 @Serializable

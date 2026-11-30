@@ -132,6 +132,21 @@ Java_com_fahriadison_astral_core_audio_NativeAAudioBridge_nativeOpen(
         return -1003;
     }
 
+    // Root cause guard: LOW_LATENCY defaults active buffer size to ~2 bursts (2-4ms),
+    // which causes underrun crackle on USB-C wired earphones/dongles during UI/decoder load.
+    int32_t framesPerBurst = AAudioStream_getFramesPerBurst(stream);
+    int32_t capacityFrames = AAudioStream_getBufferCapacityInFrames(stream);
+    int32_t targetBufferFrames = sampleRate / 25;
+    if (framesPerBurst > 0 && framesPerBurst * 4 > targetBufferFrames) {
+        targetBufferFrames = framesPerBurst * 4;
+    }
+    if (capacityFrames > 0 && targetBufferFrames > capacityFrames) {
+        targetBufferFrames = capacityFrames;
+    }
+    if (targetBufferFrames > 0) {
+        AAudioStream_setBufferSizeInFrames(stream, targetBufferFrames);
+    }
+
     gHolder.stream = stream;
     gHolder.sampleRate = actualRate;
     gHolder.channelCount = actualCh;

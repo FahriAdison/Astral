@@ -1343,7 +1343,10 @@ class PlaybackManager(
     ) {
         val currentTrack = snapshot.currentEntry?.track
         val sameTrack = _playbackState.value.currentTrack?.id == currentTrack?.id
-        if (!sameTrack) {
+        if (!sameTrack ||
+            (_lyricsResult.value.trackId != null && _lyricsResult.value.trackId != currentTrack?.id)
+        ) {
+            lyricsJob?.cancel()
             _lyricsResult.value = LyricsResult()
         }
         _playbackState.update { previous ->
@@ -1442,8 +1445,14 @@ class PlaybackManager(
             if (extractionGeneration.get() == gen &&
                 _playbackState.value.currentTrack?.id == track.id
             ) {
-                _lyricsResult.value = result
-                _playbackState.update { it.copy(lyricsLines = result.lines) }
+                val cleanedLines = if (result.isSynced) {
+                    result.lines.distinctBy { it.timeMs to it.text }
+                } else {
+                    result.lines
+                }
+                val trackScoped = result.copy(lines = cleanedLines, trackId = track.id)
+                _lyricsResult.value = trackScoped
+                _playbackState.update { it.copy(lyricsLines = trackScoped.lines) }
             }
         }
     }

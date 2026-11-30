@@ -90,6 +90,7 @@ class BitPerfectRoutingSink(
     private var activeChannelCount: Int? = null
     private var activeMixerDevice: AudioDeviceInfo? = null
     private var activeMixerPlatformAttrs: PlatformAudioAttributes? = null
+    private var internalPreferredDevicePinned: Boolean = false
 
     @Volatile
     private var usingNativeAAudio: Boolean = false
@@ -173,10 +174,13 @@ class BitPerfectRoutingSink(
             lastInputFormat = inputFormat
             lastSpecifiedBufferSize = specifiedBufferSize
             lastOutputChannels = outputChannels
+            // Read usingNativeAAudio/pendingNativeClose before clearing pendingNativeClose,
+            // otherwise async USB disconnect leaves stale native stream unclosed.
+            closeNativeFirst = usingNativeAAudio || pendingNativeClose
             pendingNativeClose = false
             pendingNormalSinkFallback = false
             pendingMixerReset = false
-            closeNativeFirst = usingNativeAAudio || pendingNativeClose
+            internalPreferredDevicePinned = false
             clearMixerPreferenceLocked()
             usingNativeAAudio = false
             nativeStreamStarted = false
@@ -210,6 +214,7 @@ class BitPerfectRoutingSink(
                 super.setPreferredDevice(usbDevice)
                 super.setVolume(1f)
                 val snapshot = synchronized(stateLock) {
+                    internalPreferredDevicePinned = true
                     activeTransportMode = UsbDacTransportMode.BIT_PERFECT_MIXER
                     activeSampleRateHz = inputFormat.sampleRate.takeIf { it > 0 }
                     activeBitDepth = targetBitDepth
@@ -323,6 +328,7 @@ class BitPerfectRoutingSink(
             super.setPreferredDevice(usbDevice)
             super.setVolume(volumeToApply)
             val snapshot = synchronized(stateLock) {
+                internalPreferredDevicePinned = true
                 activeTransportMode = UsbDacTransportMode.USB_LEGACY_FALLBACK
                 activeSampleRateHz = inputFormat.sampleRate.takeIf { it > 0 }
                 activeBitDepth = targetBitDepth
@@ -379,6 +385,7 @@ class BitPerfectRoutingSink(
                 "BT Hi-Res Passthrough ($btCodec · $rateKhz)"
             }
             val snapshot = synchronized(stateLock) {
+                internalPreferredDevicePinned = true
                 activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
                 activeSampleRateHz = desiredRate
                 activeBitDepth = targetBtDepth
@@ -632,27 +639,41 @@ class BitPerfectRoutingSink(
         var channels: Int? = null
         synchronized(stateLock) {
             val currentMixerDev = activeMixerDevice
-            if (currentMixerDev != null) {
-                val routedDev = snapshot.audioDeviceInfo
-                val stillValid = routedDev != null &&
-                    routedDev.id == currentMixerDev.id &&
-                    when (snapshot.routeType) {
-                        AudioOutputRouteType.USB_DAC -> true
-                        AudioOutputRouteType.BLUETOOTH_A2DP -> snapshot.bluetoothStatus.isHiResCodec
-                        else -> false
-                    }
-                if (!stillValid) {
-                    clearMixerPreferenceLocked()
-                    clearedMixer = true
-                    if (activeTransportMode == UsbDacTransportMode.BIT_PERFECT_MIXER) {
-                        activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
-                        pendingMixerReset = true
-                    }
-                    bufSize = lastSpecifiedBufferSize
-                    sr = activeSampleRateHz
-                    bits = activeBitDepth
-                    channels = activeChannelCount
+            val routedDev = snapshot.audioDeviceInfo
+            val mixerStillValid = currentMixerDev != null &&
+                routedDev != null &&
+                routedDev.id == currentMixerDev.id &&
+                when (snapshot.routeType) {
+                    AudioOutputRouteType.USB_DAC -> true
+                    AudioOutputRouteType.BLUETOOTH_A2DP -> snapshot.bluetoothStatus.isHiResCodec
+                    else -> false
                 }
+            val shouldResetRoute = if (currentMixerDev != null) {
+                !mixerStillValid
+            } else {
+                requiresWiredRouteReset(
+                    snapshotRouteType = snapshot.routeType,
+                    isBtHiRes = snapshot.bluetoothStatus.isHiResCodec,
+                    internalDevicePinned = internalPreferredDevicePinned,
+                    activeMode = activeTransportMode,
+                )
+            }
+            // Root cause guard: wired 3.5mm transitions after BT Hi-Res / USB fallback left stale
+            // preferredDevice or mixer overrides active on normalSink, causing route glitches/crackle.
+            if (shouldResetRoute) {
+                clearMixerPreferenceLocked()
+                internalPreferredDevicePinned = false
+                clearedMixer = true
+                if (activeTransportMode == UsbDacTransportMode.BIT_PERFECT_MIXER ||
+                    activeTransportMode == UsbDacTransportMode.USB_LEGACY_FALLBACK
+                ) {
+                    activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
+                }
+                pendingMixerReset = true
+                bufSize = lastSpecifiedBufferSize
+                sr = activeSampleRateHz
+                bits = activeBitDepth
+                channels = activeChannelCount
             }
         }
         if (clearedMixer) {
@@ -766,6 +787,7 @@ class BitPerfectRoutingSink(
         var bufSize = 0
         var channels: IntArray? = null
         var vol = 1f
+        var fallbackDev: AudioDeviceInfo? = null
         var listenerRef: AudioSink.Listener? = null
 
         synchronized(stateLock) {
@@ -782,6 +804,7 @@ class BitPerfectRoutingSink(
             bufSize = lastSpecifiedBufferSize
             channels = lastOutputChannels
             vol = currentVolume
+            fallbackDev = lastPreferredDevice
             listenerRef = sinkListener
         }
 
@@ -798,7 +821,7 @@ class BitPerfectRoutingSink(
                 listenerRef = listenerRef,
             )
         } else if (resetMixer) {
-            super.setPreferredDevice(null)
+            super.setPreferredDevice(fallbackDev)
             super.setVolume(vol)
         }
     }
@@ -1120,6 +1143,21 @@ class BitPerfectRoutingSink(
         const val SILENCE_ENTER_THRESHOLD_DBFS = -45.0f
         const val SILENCE_EXIT_THRESHOLD_DBFS = -43.5f
         private const val SILENCE_MIN_HOLD_US = 180_000L
+
+        internal fun requiresWiredRouteReset(
+            snapshotRouteType: AudioOutputRouteType,
+            isBtHiRes: Boolean,
+            internalDevicePinned: Boolean,
+            activeMode: UsbDacTransportMode,
+        ): Boolean {
+            val isActiveUsbOrBtHiResRoute =
+                snapshotRouteType == AudioOutputRouteType.USB_DAC ||
+                    (snapshotRouteType == AudioOutputRouteType.BLUETOOTH_A2DP && isBtHiRes)
+            if (isActiveUsbOrBtHiResRoute) return false
+            return internalDevicePinned ||
+                activeMode == UsbDacTransportMode.BIT_PERFECT_MIXER ||
+                activeMode == UsbDacTransportMode.USB_LEGACY_FALLBACK
+        }
 
         internal fun computeBufferRmsDbfs(buffer: ByteBuffer, pcmEncoding: Int): Float? {
             val dup = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)

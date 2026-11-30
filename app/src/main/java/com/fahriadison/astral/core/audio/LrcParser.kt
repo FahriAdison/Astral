@@ -54,7 +54,9 @@ object LrcParser {
             }
         }
 
-        return entries.sortedBy { it.timeMs }
+        return entries
+            .sortedBy { it.timeMs }
+            .distinctBy { it.timeMs to it.text }
     }
 
     fun parseUnsynced(rawContent: String): List<LyricLine> {

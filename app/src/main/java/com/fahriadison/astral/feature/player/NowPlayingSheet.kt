@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -146,6 +147,7 @@ import dev.chrisbanes.haze.hazeSource
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.LyricsResult
 import com.fahriadison.astral.core.model.LyricsSource
+import com.fahriadison.astral.core.model.selectLyricsForTrack
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.SleepTimerState
@@ -222,6 +224,9 @@ fun NowPlayingSheet(
     var showStatsForNerds by rememberSaveable { mutableStateOf(false) }
     var showFullLyrics by rememberSaveable { mutableStateOf(false) }
     var showSpeedSheet by rememberSaveable { mutableStateOf(false) }
+    val effectiveLyrics = remember(lyricsResult, track.id) {
+        selectLyricsForTrack(lyricsResult, track.id)
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val fullHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
@@ -375,19 +380,32 @@ fun NowPlayingSheet(
                     }
                 }
 
-                Crossfade(
+                val lyricsOutMs = glassCaps.scaleDurationMs(90, minMs = 40)
+                val lyricsInMs = glassCaps.scaleDurationMs(140, minMs = 50)
+                // Exit before enter so InlineLyricPreviewBanner and FullScreenLyricsPane never stack visually.
+                AnimatedContent(
                     targetState = showFullLyrics,
-                    animationSpec = tween(
-                        durationMillis = glassCaps.scaleDurationMs(220, minMs = 80),
-                        easing = FastOutSlowInEasing,
-                    ),
+                    transitionSpec = {
+                        (fadeIn(
+                            animationSpec = tween(
+                                durationMillis = lyricsInMs,
+                                delayMillis = lyricsOutMs,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        ) togetherWith fadeOut(
+                            animationSpec = tween(
+                                durationMillis = lyricsOutMs,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        )).using(SizeTransform(clip = false))
+                    },
                     label = "player_lyrics_mode_switch",
                 ) { inLyricsMode ->
                     if (inLyricsMode) {
                         FullScreenLyricsPane(
                             track = track,
                             playbackState = playbackState,
-                            lyricsResult = lyricsResult,
+                            lyricsResult = effectiveLyrics,
                             isLiquid = isLiquid,
                             glassCaps = glassCaps,
                             hazeState = sheetHazeState,
@@ -686,7 +704,7 @@ fun NowPlayingSheet(
                             }
 
                             InlineLyricPreviewBanner(
-                                lyricsResult = lyricsResult,
+                                lyricsResult = effectiveLyrics,
                                 positionMs = playbackState.positionMs,
                                 isLiquid = isLiquid,
                                 glassCaps = glassCaps,
@@ -833,7 +851,7 @@ fun NowPlayingSheet(
                                     UtilityToggleButton(
                                         icon = Icons.Rounded.Lyrics,
                                         contentDescription = "Buka lirik layar penuh",
-                                        active = lyricsResult.lines.isNotEmpty(),
+                                        active = effectiveLyrics.lines.isNotEmpty(),
                                         onClick = { showFullLyrics = true },
                                         modifier = Modifier.weight(1f),
                                     )
