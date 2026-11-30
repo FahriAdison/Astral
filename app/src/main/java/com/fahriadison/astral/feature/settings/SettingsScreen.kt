@@ -952,6 +952,10 @@ private fun AppUpdaterSectionBlock(
 ) {
     val release = state.release
     val isBusy = state.status == AppUpdateStatus.CHECKING || state.status == AppUpdateStatus.DOWNLOADING
+    val hasPendingUpdate = state.status == AppUpdateStatus.UPDATE_AVAILABLE ||
+        state.status == AppUpdateStatus.DOWNLOADING ||
+        state.status == AppUpdateStatus.READY_TO_INSTALL ||
+        state.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
     val isIgnored = release != null &&
         ignoredVersion != null &&
         ignoredVersion == release.versionName &&
@@ -960,6 +964,9 @@ private fun AppUpdaterSectionBlock(
                 state.status == AppUpdateStatus.READY_TO_INSTALL ||
                 state.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
             )
+    val showReleaseDetails = release != null &&
+        !isIgnored &&
+        (hasPendingUpdate || state.status == AppUpdateStatus.UP_TO_DATE || state.status == AppUpdateStatus.IDLE)
 
     Column(verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm)) {
         Row(
@@ -1039,15 +1046,7 @@ private fun AppUpdaterSectionBlock(
                     Text("Tampilkan")
                 }
             }
-        } else if (
-            release != null &&
-            (
-                state.status == AppUpdateStatus.UPDATE_AVAILABLE ||
-                    state.status == AppUpdateStatus.DOWNLOADING ||
-                    state.status == AppUpdateStatus.READY_TO_INSTALL ||
-                    state.status == AppUpdateStatus.NEEDS_INSTALL_PERMISSION
-                )
-        ) {
+        } else if (showReleaseDetails && release != null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1077,7 +1076,7 @@ private fun AppUpdaterSectionBlock(
                     )
                 }
 
-                if (release.apkSizeBytes > 0L) {
+                if (hasPendingUpdate && release.apkSizeBytes > 0L) {
                     val mbText = String.format(Locale.US, "%.1f MB", release.apkSizeBytes / (1024.0 * 1024.0))
                     Text(
                         text = "${release.apkName ?: "APK"} · $mbText",
@@ -1181,7 +1180,7 @@ private fun AppUpdaterSectionBlock(
                         onClick = onInstallApk,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                } else if (release.apkUrl != null) {
+                } else if (state.status == AppUpdateStatus.UPDATE_AVAILABLE && release.apkUrl != null) {
                     AstralPrimaryButton(
                         text = "Unduh APK",
                         icon = Icons.Rounded.Download,

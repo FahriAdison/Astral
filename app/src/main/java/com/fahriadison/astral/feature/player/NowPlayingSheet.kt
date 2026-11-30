@@ -14,11 +14,14 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -98,6 +101,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -164,6 +168,17 @@ private val LowRamSheetSpec = tween<Float>(
     durationMillis = 120,
     easing = FastOutSlowInEasing,
 )
+
+private val LyricLeftOrigin = TransformOrigin(0f, 0.5f)
+private val LyricScrollSpringSpec = spring<Float>(
+    dampingRatio = 0.88f,
+    stiffness = 180f,
+)
+private val LyricLowRamScrollSpringSpec = spring<Float>(
+    dampingRatio = 0.92f,
+    stiffness = 260f,
+)
+private val LyricRowShape = RoundedCornerShape(12.dp)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -937,17 +952,35 @@ private fun FullScreenLyricsPane(
     LaunchedEffect(isUserScrolling, activeLyricIndex) {
         if (isUserScrolling) {
             delay(3_200L)
-            if (!listState.isScrollInProgress) {
-                isUserScrolling = false
+            while (listState.isScrollInProgress) {
+                delay(250L)
             }
+            isUserScrolling = false
         }
     }
 
     LaunchedEffect(activeLyricIndex, isUserScrolling, lyricsResult.isSynced) {
         if (lyricsResult.isSynced && !isUserScrolling && activeLyricIndex in lyricsResult.lines.indices) {
-            val viewportHeight = listState.layoutInfo.viewportSize.height
-            val centerOffset = if (viewportHeight > 0) -(viewportHeight * 0.34f).toInt() else -180
-            listState.animateScrollToItem(index = activeLyricIndex, scrollOffset = centerOffset)
+            val layoutInfo = listState.layoutInfo
+            val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeLyricIndex }
+            if (visibleItem != null) {
+                val delta = computeLyricCenterScrollDelta(
+                    viewportStartOffset = layoutInfo.viewportStartOffset,
+                    viewportEndOffset = layoutInfo.viewportEndOffset,
+                    itemOffset = visibleItem.offset,
+                    itemSize = visibleItem.size,
+                )
+                if (kotlin.math.abs(delta) > 2f) {
+                    listState.animateScrollBy(
+                        value = delta,
+                        animationSpec = if (glassCaps.isLowRam) LyricLowRamScrollSpringSpec else LyricScrollSpringSpec,
+                    )
+                }
+            } else {
+                val viewportHeight = layoutInfo.viewportSize.height
+                val centerOffset = if (viewportHeight > 0) -(viewportHeight * 0.42f).toInt() else -180
+                listState.animateScrollToItem(index = activeLyricIndex, scrollOffset = centerOffset)
+            }
         }
     }
 
@@ -1104,25 +1137,27 @@ private fun FullScreenLyricsPane(
                         val targetAlpha = when {
                             !lyricsResult.isSynced -> 0.90f
                             isActive -> 1.0f
-                            isPast -> 0.36f
-                            else -> 0.56f
+                            isPast -> 0.48f
+                            else -> 0.58f
                         }
-                        val lineAlpha = if (glassCaps.isLowRam) {
-                            targetAlpha
-                        } else {
-                            animateFloatAsState(
-                                targetValue = targetAlpha,
-                                animationSpec = tween(durationMillis = 220),
-                                label = "lyric_line_alpha",
-                            ).value
-                        }
-                        val rowShape = RoundedCornerShape(12.dp)
+                        val animDurationMs = if (glassCaps.isLowRam) 180 else 300
+                        val rowFocus by animateFloatAsState(
+                            targetValue = if (isActive) 1f else 0f,
+                            animationSpec = tween(durationMillis = animDurationMs, easing = FastOutSlowInEasing),
+                            label = "lyric_row_focus",
+                        )
+                        val lineAlpha by animateFloatAsState(
+                            targetValue = targetAlpha,
+                            animationSpec = tween(durationMillis = animDurationMs, easing = FastOutSlowInEasing),
+                            label = "lyric_line_alpha",
+                        )
+                        val lineScale = if (!lyricsResult.isSynced) 1.0f else 0.93f + (0.07f * rowFocus)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = AstralSpacing.MinTouchTarget)
-                                .clip(rowShape)
-                                .background(if (isActive) accent.copy(alpha = 0.22f) else Color.Transparent)
+                                .clip(LyricRowShape)
+                                .background(accent.copy(alpha = 0.20f * rowFocus))
                                 .clickable(
                                     enabled = lyricsResult.isSynced && line.timeMs >= 0L,
                                     role = Role.Button,
@@ -1135,22 +1170,20 @@ private fun FullScreenLyricsPane(
                         ) {
                             Text(
                                 text = line.text,
-                                style = if (isActive) {
-                                    MaterialTheme.typography.headlineSmall.copy(
-                                        fontSize = 23.sp,
-                                        lineHeight = 30.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = AstralColors.TextPrimary,
-                                    )
-                                } else {
-                                    MaterialTheme.typography.titleMedium.copy(
-                                        fontSize = 18.sp,
-                                        lineHeight = 25.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        color = AstralColors.TextPrimary.copy(alpha = lineAlpha),
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 21.sp,
+                                    lineHeight = 29.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AstralColors.TextPrimary,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        alpha = lineAlpha
+                                        scaleX = lineScale
+                                        scaleY = lineScale
+                                        transformOrigin = LyricLeftOrigin
+                                    },
                             )
                         }
                     }
@@ -1423,12 +1456,23 @@ private fun InlineLyricPreviewBanner(
             horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
         ) {
             Box(modifier = Modifier.weight(1f)) {
-                val enterMs = glassCaps.scaleDurationMs(180, minMs = 70)
-                val exitMs = glassCaps.scaleDurationMs(120, minMs = 50)
+                val enterMs = glassCaps.scaleDurationMs(280, minMs = 90)
+                val exitMs = glassCaps.scaleDurationMs(200, minMs = 60)
                 AnimatedContent(
                     targetState = activeLyricText ?: "...",
                     transitionSpec = {
-                        fadeIn(animationSpec = tween(enterMs)) togetherWith fadeOut(animationSpec = tween(exitMs))
+                        if (glassCaps.isLowRam) {
+                            fadeIn(animationSpec = tween(enterMs, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(animationSpec = tween(exitMs, easing = FastOutSlowInEasing))
+                        } else {
+                            (
+                                fadeIn(animationSpec = tween(enterMs, easing = FastOutSlowInEasing)) +
+                                    slideInVertically(animationSpec = tween(enterMs, easing = FastOutSlowInEasing)) { it / 3 }
+                                ) togetherWith (
+                                fadeOut(animationSpec = tween(exitMs, easing = FastOutSlowInEasing)) +
+                                    slideOutVertically(animationSpec = tween(exitMs, easing = FastOutSlowInEasing)) { -it / 3 }
+                                )
+                        }
                     },
                     label = "inline_lyric_preview",
                 ) { lineText ->
@@ -1872,4 +1916,19 @@ private fun StatsForNerdsPanel(
             }
         }
     }
+}
+
+/**
+ * Computes signed scroll delta in pixels to align an active lyric item vertically
+ * to the center of its LazyColumn viewport.
+ */
+internal fun computeLyricCenterScrollDelta(
+    viewportStartOffset: Int,
+    viewportEndOffset: Int,
+    itemOffset: Int,
+    itemSize: Int,
+): Float {
+    val viewportCenter = (viewportStartOffset + viewportEndOffset) * 0.5f
+    val itemCenter = itemOffset + itemSize * 0.5f
+    return itemCenter - viewportCenter
 }
