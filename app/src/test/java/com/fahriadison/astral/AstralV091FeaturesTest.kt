@@ -114,6 +114,7 @@ class AstralV091FeaturesTest {
                         title = "Chart Song",
                         subtitle = "Artist • 3:21",
                         artworkUrl = null,
+                        browseId = null,
                         videoId = "chart1",
                         kind = YtBrowseKind.TRACK,
                         durationMs = 201_000L,
