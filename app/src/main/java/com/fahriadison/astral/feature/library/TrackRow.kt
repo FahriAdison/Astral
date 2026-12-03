@@ -108,6 +108,23 @@ fun TrackSourceBadge(
             contentColor = AstralColors.TextSecondary
         }
     }
+    SmallTrackBadge(
+        label = label,
+        containerColor = containerColor,
+        borderColor = borderColor,
+        contentColor = contentColor,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SmallTrackBadge(
+    label: String,
+    containerColor: Color,
+    borderColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+) {
     Surface(
         modifier = modifier,
         color = containerColor,
@@ -171,6 +188,14 @@ fun TrackRow(
                     horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
                 ) {
                     TrackSourceBadge(track = track)
+                    if (track.isVideo) {
+                        SmallTrackBadge(
+                            label = "Video",
+                            containerColor = AstralColors.Surface2.copy(alpha = 0.85f),
+                            borderColor = AstralColors.BorderSubtle,
+                            contentColor = AstralColors.TextSecondary,
+                        )
+                    }
                     Text(
                         text = "${track.artist} · ${track.album}",
                         style = AstralTypography.SubtitleMeta,

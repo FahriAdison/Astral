@@ -330,6 +330,34 @@ class PlaybackManager(
         }
     }
 
+    fun replaceUpcomingWithRadio(
+        expectedTrackId: String,
+        radioTracks: List<Track>,
+        sourceLabel: String,
+    ) {
+        if (radioTracks.isEmpty()) return
+        mainScope.launch {
+            playbackMutex.withLock {
+                val before = queueEngine.currentSnapshot()
+                if (before.currentEntry?.track?.id != expectedTrackId) return@withLock
+                val snapshot = queueEngine.replaceUpcomingWithRadio(
+                    expectedTrackId = expectedTrackId,
+                    radioTracks = radioTracks,
+                    sourceLabel = sourceLabel,
+                )
+                if (snapshot === before) return@withLock
+                cacheYouTubeTracksSerialized(radioTracks)
+                publishQueueSnapshot(snapshot)
+                activeConnectedController()?.let { mc ->
+                    if (mc.mediaItemCount > 0) {
+                        syncAroundActiveItem(mc, snapshot)
+                    }
+                }
+                persistSessionNow()
+            }
+        }
+    }
+
     fun reorderQueue(fromIndex: Int, toIndex: Int) {
         mainScope.launch {
             playbackMutex.withLock {
@@ -1693,8 +1721,13 @@ class PlaybackManager(
     private fun recordActivePlayIfNeeded(track: Track?) {
         if (track == null || track.id == lastRecordedTrackId) return
         lastRecordedTrackId = track.id
+        val nowMs = System.currentTimeMillis()
+        if (track.isYouTubeMusic) {
+            cacheYouTubeTracksSerialized(listOf(track))
+        }
         ioScope.launch {
             libraryRepository.recordPlay(track.id)
+            runCatching { preferencesRepository.recordTrackPlay(track.id, nowMs) }
         }
     }
 

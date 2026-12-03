@@ -62,6 +62,7 @@ data class Track(
     val source: TrackSource = TrackSource.LOCAL,
     val artistBrowseId: String? = null,
     val albumBrowseId: String? = null,
+    val isVideo: Boolean = false,
     val replayGainTrackDb: Float? = null,
     val replayGainTrackPeak: Float? = null,
     val replayGainAlbumDb: Float? = null,

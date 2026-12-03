@@ -132,6 +132,14 @@ class UserPreferencesRepository(context: Context) {
         .map { it.totalListenedMs }
         .distinctUntilChanged()
 
+    val trackLastPlayedMsFlow: Flow<Map<String, Long>> = dataStore.data
+        .catch { exception ->
+            if (exception is CancellationException) throw exception
+            emit(emptyPreferences())
+        }
+        .map { prefs -> decodeTrackLastPlayed(prefs[Keys.TRACK_LAST_PLAYED_JSON]) }
+        .distinctUntilChanged()
+
     suspend fun setVisualStyle(style: AstralVisualStyle) {
         dataStore.edit { it[Keys.VISUAL_STYLE] = style.name }
     }
@@ -567,6 +575,31 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { json.decodeFromString<List<PersistedYtStreamEntry>>(raw) }.getOrDefault(emptyList())
     }
 
+    suspend fun recordTrackPlay(
+        trackId: String,
+        playedAtEpochMs: Long = System.currentTimeMillis(),
+    ) {
+        if (trackId.isBlank() || playedAtEpochMs <= 0L) return
+        dataStore.edit { prefs ->
+            val current = decodeTrackLastPlayed(prefs[Keys.TRACK_LAST_PLAYED_JSON]).toMutableMap()
+            current[trackId] = playedAtEpochMs
+            val trimmed = if (current.size > MAX_TRACK_LAST_PLAYED_ENTRIES) {
+                current.entries
+                    .sortedByDescending { it.value }
+                    .take(MAX_TRACK_LAST_PLAYED_ENTRIES)
+                    .associate { it.key to it.value }
+            } else {
+                current
+            }
+            prefs[Keys.TRACK_LAST_PLAYED_JSON] = json.encodeToString(trimmed)
+        }
+    }
+
+    private fun decodeTrackLastPlayed(raw: String?): Map<String, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrDefault(emptyMap())
+    }
+
     private fun decodeQueue(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
@@ -658,6 +691,8 @@ class UserPreferencesRepository(context: Context) {
     }
 
     companion object {
+        private const val MAX_TRACK_LAST_PLAYED_ENTRIES = 250
+
         fun snapPlaybackSpeed(speed: Float): Float {
             if (!speed.isFinite()) return 1.0f
             return ((speed.coerceIn(0.5f, 2.0f) * 4f).roundToInt() / 4f).coerceIn(0.5f, 2.0f)
@@ -707,6 +742,7 @@ class UserPreferencesRepository(context: Context) {
         val YT_AUDIO_QUALITY_WIFI = stringPreferencesKey("yt_audio_quality_wifi")
         val YT_AUDIO_QUALITY_CELLULAR = stringPreferencesKey("yt_audio_quality_cellular")
         val CACHED_YT_STREAMS_JSON = stringPreferencesKey("cached_yt_streams_json")
+        val TRACK_LAST_PLAYED_JSON = stringPreferencesKey("track_last_played_json")
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
     }
 }

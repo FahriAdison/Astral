@@ -106,6 +106,13 @@ class LibraryRepository(
             emit(emptyList())
         }
 
+    val recentPlayTimestampsFlow: Flow<Map<String, Long>> = historyDao.observeRecentPlayTimestamps()
+        .map { rows -> rows.associate { it.trackId to it.playedAtEpochMs } }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyMap())
+        }
+
     fun observeTracksInFolder(folderPath: String): Flow<List<Track>> {
         return trackDao.observeTracksInFolder(folderPath)
             .map { rows -> rows.map { it.toDomain() } }

@@ -7,6 +7,11 @@ import com.fahriadison.astral.core.database.entity.HistoryEntity
 import com.fahriadison.astral.core.database.entity.TrackEntity
 import kotlinx.coroutines.flow.Flow
 
+data class TrackLastPlayedRow(
+    val trackId: String,
+    val playedAtEpochMs: Long,
+)
+
 @Dao
 interface HistoryDao {
 
@@ -32,6 +37,9 @@ interface HistoryDao {
 
     @Query("SELECT * FROM play_history WHERE trackId = :trackId")
     suspend fun getHistoryEntry(trackId: String): HistoryEntity?
+
+    @Query("SELECT trackId, playedAtEpochMs FROM play_history ORDER BY playedAtEpochMs DESC LIMIT :limit")
+    fun observeRecentPlayTimestamps(limit: Int = 250): Flow<List<TrackLastPlayedRow>>
 
     @Upsert
     suspend fun upsertHistory(entry: HistoryEntity)

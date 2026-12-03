@@ -28,6 +28,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+private data class CachedRadioQueue(
+    val tracks: List<Track>,
+    val cachedAtMs: Long,
+)
 
 data class YtHomeFeedState(
     val isLoading: Boolean = false,
@@ -76,6 +82,8 @@ class YtMusicRepository(
 
     @Volatile
     private var cachedHomeTracks: List<Track> = emptyList()
+
+    private val radioCache = ConcurrentHashMap<String, CachedRadioQueue>()
 
     init {
         repoScope.launch {
@@ -176,6 +184,33 @@ class YtMusicRepository(
         }
     }
 
+    suspend fun loadTrendingCharts(forceRefresh: Boolean = false) = withContext(Dispatchers.IO) {
+        if (!ytEnabled) return@withContext
+        val current = _homeFeed.value
+        if (!forceRefresh && current.chartsShelves.isNotEmpty()) {
+            return@withContext
+        }
+        homeMutex.withLock {
+            val latest = _homeFeed.value
+            if (!forceRefresh && latest.chartsShelves.isNotEmpty()) {
+                return@withLock
+            }
+            try {
+                val chartsJson = innerTube.browse("FEmusic_charts", params = "sgYPRkVtdXNpY19leHBsb3Jl")
+                val rawCharts = InnerTubeParser.parseHomeShelves(chartsJson).first
+                val chartsShelves = enrichShelvesWithCachedDurations(rawCharts)
+                _homeFeed.value = _homeFeed.value.copy(
+                    chartsShelves = chartsShelves,
+                    hasLoadedOnce = true,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep existing shelves untouched if charts endpoint transiently fails.
+            }
+        }
+    }
+
     suspend fun searchUnified(
         query: String,
         filter: YtSearchFilter,
@@ -262,14 +297,30 @@ class YtMusicRepository(
     suspend fun fetchRadioQueue(
         videoId: String?,
         playlistId: String? = null,
+        forceRefresh: Boolean = false,
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         if (videoId.isNullOrBlank() && playlistId.isNullOrBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Seed radio kosong"))
         }
+        val cacheKey = "${videoId.orEmpty()}|${playlistId.orEmpty()}"
+        val nowMs = System.currentTimeMillis()
+        if (!forceRefresh) {
+            radioCache[cacheKey]
+                ?.takeIf { nowMs - it.cachedAtMs < RADIO_CACHE_TTL_MS && it.tracks.isNotEmpty() }
+                ?.let { return@withContext Result.success(it.tracks) }
+        }
         try {
             val resp = innerTube.next(videoId = videoId, playlistId = playlistId)
-            val tracks = InnerTubeParser.parseWatchQueue(resp)
-            Result.success(enrichAndCacheBrowseTracks(tracks))
+            val tracks = InnerTubeParser.parseWatchQueue(resp).take(RADIO_MAX_TRACKS)
+            val enriched = enrichAndCacheBrowseTracks(tracks)
+            if (enriched.isNotEmpty()) {
+                if (radioCache.size >= RADIO_CACHE_MAX_ENTRIES) {
+                    val oldestKey = radioCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+                    if (oldestKey != null) radioCache.remove(oldestKey)
+                }
+                radioCache[cacheKey] = CachedRadioQueue(enriched, System.currentTimeMillis())
+            }
+            Result.success(enriched)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -289,6 +340,7 @@ class YtMusicRepository(
     fun updateEnabled(enabled: Boolean) {
         ytEnabled = enabled
         if (!enabled) {
+            radioCache.clear()
             clearStreamCache()
         }
     }
@@ -487,5 +539,8 @@ class YtMusicRepository(
 
     companion object {
         const val SOURCE_ID = OnlineTrackEntity.YT_MUSIC_SERVER_ID
+        const val RADIO_MAX_TRACKS = 50
+        private const val RADIO_CACHE_TTL_MS = 15 * 60_000L
+        private const val RADIO_CACHE_MAX_ENTRIES = 24
     }
 }

@@ -45,6 +45,7 @@ import com.fahriadison.astral.core.model.YtBrowseDetail
 import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtSearchPage
 import com.fahriadison.astral.core.source.FuzzyMatcher
+import com.fahriadison.astral.core.source.HomeDiscoveryEngine
 import com.fahriadison.astral.core.source.LibraryGrouping
 import com.fahriadison.astral.core.source.LibraryRepository
 import com.fahriadison.astral.core.source.OnlineSourceRepository
@@ -68,6 +69,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -96,6 +98,10 @@ data class AstralUiState(
     val mostPlayed: List<Track> = emptyList(),
     val newestTracks: List<Track> = emptyList(),
     val recentlyAddedAlbums: List<AlbumSummary> = emptyList(),
+    val quickPicks: List<Track> = emptyList(),
+    val forgottenFavorites: List<Track> = emptyList(),
+    val trendingTracks: List<Track> = emptyList(),
+    val isHomeRefreshing: Boolean = false,
     val folderRoots: List<FolderNode> = emptyList(),
     val collapseSingleFolders: Boolean = false,
     val selectedLibraryTab: LibraryTab = LibraryTab.TRACKS,
@@ -107,6 +113,13 @@ data class AstralUiState(
     val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
     val preferences: UserPreferences = UserPreferences(),
     val librarySourceMode: LibrarySourceMode = LibrarySourceMode.LOCAL,
+)
+
+private data class HomeDiscoverySnapshot(
+    val quickPicks: List<Track> = emptyList(),
+    val forgottenFavorites: List<Track> = emptyList(),
+    val trendingTracks: List<Track> = emptyList(),
+    val isRefreshing: Boolean = false,
 )
 
 private data class LocalUiControls(
@@ -223,6 +236,9 @@ class AstralViewModel(
     val dataTransferNotice: StateFlow<String?> = _dataTransferNotice.asStateFlow()
 
     private var ytRadioJob: Job? = null
+    private var homeDiscoveryJob: Job? = null
+    private val _quickPicksRelatedTracks = MutableStateFlow<List<Track>>(emptyList())
+    private val _isHomeRefreshing = MutableStateFlow(false)
 
     private val controls = MutableStateFlow(
         LocalUiControls(
@@ -257,6 +273,62 @@ class AstralViewModel(
             recentlyPlayed = recents,
             mostPlayed = mostPlayed,
         )
+    }
+
+    private val mergedPlayTimestampsFlow: Flow<Map<String, Long>> = combine(
+        libraryRepository.recentPlayTimestampsFlow,
+        preferencesRepository.trackLastPlayedMsFlow,
+    ) { localTimestamps, prefTimestamps ->
+        if (localTimestamps.isEmpty()) {
+            prefTimestamps
+        } else if (prefTimestamps.isEmpty()) {
+            localTimestamps
+        } else {
+            val merged = HashMap<String, Long>(localTimestamps.size + prefTimestamps.size)
+            localTimestamps.forEach { (id, ts) -> merged[id] = ts }
+            prefTimestamps.forEach { (id, ts) ->
+                val cur = merged[id] ?: 0L
+                if (ts > cur) merged[id] = ts
+            }
+            merged
+        }
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(emptyMap())
+    }
+
+    private val homeDiscoveryFlow: Flow<HomeDiscoverySnapshot> = combine(
+        librarySnapshotFlow,
+        onlineSourceRepository.youtubeCachedTracks,
+        mergedPlayTimestampsFlow,
+        ytHomeFeed,
+        combine(_quickPicksRelatedTracks, _isHomeRefreshing) { rel, refreshing -> rel to refreshing },
+    ) { lib, cachedOnline, timestamps, homeFeed, (related, refreshing) ->
+        val favoriteIds = lib.favorites.mapTo(HashSet()) { it.id }
+        val nowMs = System.currentTimeMillis()
+        HomeDiscoverySnapshot(
+            quickPicks = HomeDiscoveryEngine.buildQuickPicks(
+                recentLocal = lib.recentlyPlayed,
+                cachedOnline = cachedOnline,
+                lastPlayedById = timestamps,
+                relatedTracks = related,
+                favoriteIds = favoriteIds,
+            ),
+            forgottenFavorites = HomeDiscoveryEngine.buildForgottenFavorites(
+                favorites = lib.favorites,
+                lastPlayedById = timestamps,
+                nowMs = nowMs,
+            ),
+            trendingTracks = HomeDiscoveryEngine.extractTrendingTracks(
+                chartsShelves = homeFeed.chartsShelves,
+                homeShelves = homeFeed.shelves,
+                favoriteIds = favoriteIds,
+            ),
+            isRefreshing = refreshing,
+        )
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(HomeDiscoverySnapshot())
     }
 
     // Ignore volatile playback session fields so 5s position ticks never trigger library re-grouping.
@@ -432,7 +504,8 @@ class AstralViewModel(
         librarySnapshotFlow,
         uiPreferencesFlow,
         fuzzySearchFlow,
-    ) { ctrl, lib, prefs, (instantQuery, searchResults) ->
+        homeDiscoveryFlow,
+    ) { ctrl, lib, prefs, (instantQuery, searchResults), discovery ->
         val filteredTracks = filterAndSortTracks(
             tracks = lib.allTracks,
             query = ctrl.searchQuery,
@@ -472,6 +545,10 @@ class AstralViewModel(
             mostPlayed = lib.mostPlayed,
             newestTracks = newestTracks,
             recentlyAddedAlbums = recentAlbums,
+            quickPicks = discovery.quickPicks,
+            forgottenFavorites = discovery.forgottenFavorites,
+            trendingTracks = discovery.trendingTracks,
+            isHomeRefreshing = discovery.isRefreshing,
             folderRoots = folders,
             collapseSingleFolders = ctrl.collapseSingleFolders,
             selectedLibraryTab = ctrl.selectedLibraryTab,
@@ -525,6 +602,23 @@ class AstralViewModel(
                 .collect { shouldAutoLoadYt ->
                     if (shouldAutoLoadYt) {
                         ytMusicRepository.loadHomeAndCharts(forceRefresh = false)
+                    }
+                }
+        }
+        viewModelScope.launch {
+            uiPreferencesFlow.map { it.ytMusicEnabled }
+                .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    emit(false)
+                }
+                .collect { ytEnabled ->
+                    if (ytEnabled) {
+                        kotlinx.coroutines.delay(1_200L)
+                        refreshHomeDiscovery(forceRefresh = false)
+                    } else {
+                        homeDiscoveryJob?.cancel()
+                        _quickPicksRelatedTracks.value = emptyList()
                     }
                 }
         }
@@ -1072,6 +1166,113 @@ class AstralViewModel(
     ) {
         if (tracks.isEmpty()) return
         playbackManager.playTracks(tracks, startIndex.coerceIn(0, tracks.lastIndex), sourceLabel)
+    }
+
+    /**
+     * Starts immediate playback from [tracks] and replaces remaining queue items
+     * in the background with a `/next` YTM radio mix for the tapped track.
+     */
+    fun playYtWithRadio(
+        tracks: List<Track>,
+        startIndex: Int,
+        initialSourceLabel: String = "PENCARIAN YT",
+    ) {
+        if (tracks.isEmpty()) return
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val seedTrack = tracks[safeIndex]
+        playbackManager.playTracks(tracks, safeIndex, initialSourceLabel)
+        if (!seedTrack.isYouTubeMusic) return
+
+        val videoId = seedTrack.uri
+            .substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
+            .ifBlank { seedTrack.id.removePrefix("ytm:") }
+            .takeIf { it.isNotBlank() }
+            ?: return
+
+        ytRadioJob?.cancel()
+        ytRadioJob = viewModelScope.launch {
+            val related = ytMusicRepository.fetchRadioQueue(videoId)
+                .getOrNull()
+                ?.filterNot { it.id == seedTrack.id }
+                ?.take(YtMusicRepository.RADIO_MAX_TRACKS)
+                .orEmpty()
+            if (related.isEmpty()) return@launch
+            playbackManager.replaceUpcomingWithRadio(
+                expectedTrackId = seedTrack.id,
+                radioTracks = related,
+                sourceLabel = "Radio: ${seedTrack.title}",
+            )
+        }
+    }
+
+    fun playHomeDiscoveryTrack(
+        tracks: List<Track>,
+        startIndex: Int,
+        sectionLabel: String,
+    ) {
+        if (tracks.isEmpty()) return
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        if (tracks[safeIndex].isYouTubeMusic) {
+            playYtWithRadio(tracks, safeIndex, sectionLabel)
+        } else {
+            playbackManager.playTracks(tracks, safeIndex, sectionLabel)
+        }
+    }
+
+    /**
+     * Refreshes Home discovery sequentially (Trending first, then 1 Quick Picks radio seed)
+     * to avoid heavy startup network bursts while wiring pull-to-refresh cleanly.
+     */
+    fun refreshHomeDiscovery(forceRefresh: Boolean = true) {
+        homeDiscoveryJob?.cancel()
+        homeDiscoveryJob = viewModelScope.launch {
+            if (forceRefresh) {
+                _isHomeRefreshing.value = true
+                if (controls.value.hasAudioPermission) {
+                    rescanLibrary()
+                }
+            }
+            try {
+                val ytEnabled = uiPreferencesFlow.first().ytMusicEnabled
+                if (!ytEnabled) {
+                    _quickPicksRelatedTracks.value = emptyList()
+                    return@launch
+                }
+                ytMusicRepository.loadTrendingCharts(forceRefresh = forceRefresh)
+                val cachedOnline = onlineSourceRepository.youtubeCachedTracks.first()
+                val timestamps = mergedPlayTimestampsFlow.first()
+                val recentOnlineSeed = cachedOnline
+                    .filter { (timestamps[it.id] ?: 0L) > 0L }
+                    .maxByOrNull { timestamps[it.id] ?: 0L }
+                val trendingFallbackSeed = HomeDiscoveryEngine.extractTrendingTracks(
+                    chartsShelves = ytHomeFeed.value.chartsShelves,
+                    homeShelves = ytHomeFeed.value.shelves,
+                    favoriteIds = emptySet(),
+                    maxItems = 1,
+                ).firstOrNull()
+                val seedTrack = recentOnlineSeed ?: trendingFallbackSeed
+                val seedVideoId = seedTrack?.uri
+                    ?.substringAfter("astral://ytmusic/track/", missingDelimiterValue = "")
+                    ?.ifBlank { seedTrack.id.removePrefix("ytm:") }
+                    ?.takeIf { it.isNotBlank() }
+                if (seedVideoId != null) {
+                    val related = ytMusicRepository.fetchRadioQueue(
+                        videoId = seedVideoId,
+                        forceRefresh = forceRefresh,
+                    ).getOrNull()
+                        ?.filterNot { it.id == seedTrack.id }
+                        ?.take(HomeDiscoveryEngine.DEFAULT_DISCOVERY_LIMIT)
+                        .orEmpty()
+                    if (related.isNotEmpty()) {
+                        _quickPicksRelatedTracks.value = related
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isHomeRefreshing.value = false
+            }
+        }
     }
 
     fun startYtRadio(

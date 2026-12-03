@@ -31,6 +31,7 @@ object InnerTubeParser {
             durationMs = item.durationMs,
             artistBrowseId = item.artistBrowseId,
             albumBrowseId = item.albumBrowseId,
+            isVideo = item.isVideo,
         )
     }
 
@@ -67,7 +68,7 @@ object InnerTubeParser {
                         artists.putIfAbsent(item.browseId, item)
                     item.kind == YtBrowseKind.PLAYLIST && item.browseId != null ->
                         playlists.putIfAbsent(item.browseId, item)
-                    item.videoId != null && !item.isVideo ->
+                    item.videoId != null ->
                         shelfItemToTrack(item)?.let { tracks.putIfAbsent(it.id, it) }
                 }
             }
@@ -535,12 +536,22 @@ object InnerTubeParser {
         }
         val artist = linkedArtistName ?: plainArtist ?: fallbackArtist ?: "Unknown Artist"
         val album = linkedAlbumName ?: fallbackAlbum ?: "YouTube Music"
-        val thumb = renderer.obj("thumbnail")
+        val thumbsArray = renderer.obj("thumbnail")
             .obj("musicThumbnailRenderer")
             .obj("thumbnail")
             .arr("thumbnails")
-            .bestUrl()
-            ?: fallbackArtwork
+        val thumb = thumbsArray.bestUrl() ?: fallbackArtwork
+        val watchVideoType = playWatch
+            .obj("watchEndpointMusicSupportedConfigs")
+            .obj("watchEndpointMusicConfig")
+            .str("musicVideoType")
+            ?: musicVideoTypeOf(renderer)
+        val isVideo = when {
+            watchVideoType == "MUSIC_VIDEO_TYPE_ATV" -> false
+            watchVideoType in VIDEO_MUSIC_TYPES -> true
+            subtitleParts.any { it.equals("video", ignoreCase = true) } -> true
+            else -> thumbsArray.isWidescreen()
+        }
 
         return buildYtTrack(
             videoId = videoId,
@@ -551,6 +562,7 @@ object InnerTubeParser {
             durationMs = durationMs,
             artistBrowseId = linkedArtistId ?: fallbackArtistBrowseId,
             albumBrowseId = linkedAlbumId ?: fallbackAlbumBrowseId,
+            isVideo = isVideo,
         )
     }
 
@@ -573,7 +585,11 @@ object InnerTubeParser {
                 ?: parseDurationMsFromSubtitle(shortByline).takeIf { it > 0L }
                 ?: parseDurationMsFromOverlay(row)
         }
-        val thumb = row.obj("thumbnail").arr("thumbnails").bestUrl()
+        val thumbsArray = row.obj("thumbnail").arr("thumbnails")
+        val thumb = thumbsArray.bestUrl()
+        val videoType = musicVideoTypeOf(row)
+        val isVideo = videoType != "MUSIC_VIDEO_TYPE_ATV" &&
+            (videoType in VIDEO_MUSIC_TYPES || thumbsArray.isWidescreen())
 
         return buildYtTrack(
             videoId = videoId,
@@ -584,6 +600,7 @@ object InnerTubeParser {
             durationMs = durationMs,
             artistBrowseId = artistId,
             albumBrowseId = albumId,
+            isVideo = isVideo,
         )
     }
 
@@ -596,6 +613,7 @@ object InnerTubeParser {
         durationMs: Long,
         artistBrowseId: String?,
         albumBrowseId: String?,
+        isVideo: Boolean = false,
     ): Track {
         return Track(
             id = "ytm:$videoId",
@@ -616,6 +634,7 @@ object InnerTubeParser {
             source = TrackSource.ONLINE,
             artistBrowseId = artistBrowseId,
             albumBrowseId = albumBrowseId,
+            isVideo = isVideo,
         )
     }
 
@@ -1065,6 +1084,13 @@ object InnerTubeParser {
     private val HEADER_RENDERERS = listOf(
         "musicResponsiveHeaderRenderer",
         "musicDetailHeaderRenderer",
+    )
+
+    private val VIDEO_MUSIC_TYPES = setOf(
+        "MUSIC_VIDEO_TYPE_OMV",
+        "MUSIC_VIDEO_TYPE_UGC",
+        "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC",
+        "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK",
     )
 
     private val TYPE_WORDS = setOf(

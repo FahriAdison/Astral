@@ -603,7 +603,7 @@ fun SearchScreen(
                                             track = track,
                                             isActiveTrack = track.id == activeTrackId,
                                             onClick = {
-                                                viewModel.playYtTracks(liveYtTracks, index, "PENCARIAN YT")
+                                                viewModel.playYtWithRadio(liveYtTracks, index, "PENCARIAN YT")
                                             },
                                             onToggleFavorite = { viewModel.toggleFavorite(track) },
                                             onMoreClick = { selectedTrackId = track.id },
@@ -647,7 +647,7 @@ fun SearchScreen(
             onDismiss = { selectedTrackId = null },
             onPlayNow = {
                 if (isYt) {
-                    viewModel.playYtTracks(list, idx, "PENCARIAN YT")
+                    viewModel.playYtWithRadio(list, idx, "PENCARIAN YT")
                 } else {
                     viewModel.playTracks(list, idx, "SEARCH")
                 }

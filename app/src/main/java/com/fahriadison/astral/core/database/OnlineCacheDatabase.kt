@@ -42,6 +42,7 @@ data class OnlineTrackEntity(
     val isFavorite: Boolean = false,
     val artistBrowseId: String? = null,
     val albumBrowseId: String? = null,
+    val isVideo: Boolean = false,
 ) {
     fun toDomain(): Track {
         return Track(
@@ -75,6 +76,7 @@ data class OnlineTrackEntity(
             source = TrackSource.ONLINE,
             artistBrowseId = artistBrowseId,
             albumBrowseId = albumBrowseId,
+            isVideo = isVideo,
         )
     }
 
@@ -165,7 +167,7 @@ interface OnlineTrackDao {
 
 @Database(
     entities = [OnlineTrackEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class OnlineCacheDatabase : RoomDatabase() {
@@ -195,6 +197,11 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
             if ("albumBrowseId" !in existingColumns) {
                 db.execSQL(
                     "ALTER TABLE online_tracks ADD COLUMN albumBrowseId TEXT",
+                )
+            }
+            if ("isVideo" !in existingColumns) {
+                db.execSQL(
+                    "ALTER TABLE online_tracks ADD COLUMN isVideo INTEGER NOT NULL DEFAULT 0",
                 )
             }
         }
@@ -229,6 +236,10 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) = purgeLegacyServerRows(db)
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) = ensureLatestColumns(db)
+        }
+
         @Suppress("DEPRECATION")
         fun build(context: Context): OnlineCacheDatabase {
             return Room.databaseBuilder(
@@ -243,6 +254,7 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
                     MIGRATION_1_4,
                     MIGRATION_2_4,
                     MIGRATION_3_4,
+                    MIGRATION_4_5,
                 )
                 .fallbackToDestructiveMigration()
                 .build()

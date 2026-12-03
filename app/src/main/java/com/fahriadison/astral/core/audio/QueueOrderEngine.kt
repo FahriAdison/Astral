@@ -207,6 +207,53 @@ class QueueOrderEngine(
         return QueueMutationResult(state, insertedAt = insertAt, insertedCount = newEntries.size)
     }
 
+    /**
+     * Replaces leftover context/autoplay items after [currentIndex] with radio [QueueTier.AUTOPLAY]
+     * tracks while keeping history, the active track, and any hand-queued [QueueTier.USER_QUEUE] entries.
+     */
+    fun replaceUpcomingWithRadio(
+        expectedTrackId: String,
+        radioTracks: List<Track>,
+        sourceLabel: String,
+    ): QueueSnapshot {
+        if (state.activeQueue.isEmpty() || state.currentIndex !in state.activeQueue.indices) {
+            return state
+        }
+        val activeEntry = state.activeQueue[state.currentIndex]
+        if (activeEntry.track.id != expectedTrackId) {
+            return state
+        }
+        val pastAndCurrent = state.activeQueue.subList(0, state.currentIndex + 1).toList()
+        val upcomingUserQueue = state.activeQueue
+            .drop(state.currentIndex + 1)
+            .filter { it.tier == QueueTier.USER_QUEUE }
+        val blockedIds = HashSet<String>().apply {
+            add(activeEntry.track.id)
+            upcomingUserQueue.forEach { add(it.track.id) }
+        }
+        val radioEntries = radioTracks
+            .filter { it.id !in blockedIds }
+            .distinctBy { it.id }
+            .map { QueueEntry(entryId = idGenerator(), track = it, tier = QueueTier.AUTOPLAY) }
+        if (radioEntries.isEmpty()) {
+            return state
+        }
+
+        val newOriginal = pastAndCurrent + upcomingUserQueue + radioEntries
+        val newActive = if (state.isShuffled) {
+            pastAndCurrent + upcomingUserQueue + radioEntries.shuffled(random)
+        } else {
+            newOriginal
+        }
+        state = state.copy(
+            originalOrder = newOriginal,
+            activeQueue = newActive,
+            currentIndex = pastAndCurrent.lastIndex,
+            sourceLabel = sourceLabel,
+        )
+        return state
+    }
+
     fun reorder(fromIndex: Int, toIndex: Int): QueueSnapshot {
         if (fromIndex !in state.activeQueue.indices || toIndex !in state.activeQueue.indices || fromIndex == toIndex) {
             return state

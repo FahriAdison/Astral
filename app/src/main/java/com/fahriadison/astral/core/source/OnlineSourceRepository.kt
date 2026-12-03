@@ -155,6 +155,7 @@ class OnlineSourceRepository(
                 isFavorite = isFavorite,
                 artistBrowseId = track.artistBrowseId,
                 albumBrowseId = track.albumBrowseId,
+                isVideo = track.isVideo,
             )
         }
     }

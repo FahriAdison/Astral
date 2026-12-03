@@ -1,7 +1,9 @@
 package com.fahriadison.astral.feature.home
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,11 +34,13 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +79,7 @@ import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
 import com.fahriadison.astral.feature.library.TrackDetailSheet
 import com.fahriadison.astral.feature.library.TrackRow
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     uiState: AstralUiState,
@@ -86,6 +96,10 @@ fun HomeScreen(
     onOpenYouTubeMusic: (() -> Unit)? = null,
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    val hasHomeContent = uiState.allTracks.isNotEmpty() ||
+        uiState.quickPicks.isNotEmpty() ||
+        uiState.forgottenFavorites.isNotEmpty() ||
+        (uiState.preferences.ytMusicEnabled && uiState.trendingTracks.isNotEmpty())
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -113,12 +127,12 @@ fun HomeScreen(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (uiState.hasAudioPermission) {
+                if (uiState.hasAudioPermission || uiState.preferences.ytMusicEnabled) {
                     AstralIconButton(
                         icon = Icons.Rounded.Refresh,
-                        contentDescription = "Pindai ulang pustaka",
-                        enabled = !uiState.isScanning,
-                        onClick = { viewModel.rescanLibrary() },
+                        contentDescription = "Muat ulang beranda",
+                        enabled = !uiState.isScanning && !uiState.isHomeRefreshing,
+                        onClick = { viewModel.refreshHomeDiscovery(forceRefresh = true) },
                     )
                 }
                 AstralIconButton(
@@ -139,217 +153,324 @@ fun HomeScreen(
             )
         }
 
-        when {
-            !uiState.hasAudioPermission -> {
-                AstralPermissionState(
-                    permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
-                    onGrantPermission = onRequestPermission,
-                    onOpenSettings = onOpenAppSettings,
-                    secondaryActionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
-                        "Jelajahi YouTube Music"
-                    } else {
-                        null
-                    },
-                    onSecondaryAction = onOpenYouTubeMusic,
-                )
-            }
-            uiState.isScanning && uiState.allTracks.isEmpty() -> {
-                AstralLoadingState(
-                    title = "Memindai pustaka lokal",
-                    detail = "Membangun indeks lagu, album, artis, dan folder.",
-                )
-            }
-            uiState.scanError != null && uiState.allTracks.isEmpty() -> {
-                AstralErrorState(
-                    title = "Pemindaian gagal",
-                    message = uiState.scanError,
-                    retryLabel = "Coba Lagi",
-                    onRetry = { viewModel.rescanLibrary() },
-                )
-            }
-            uiState.allTracks.isEmpty() -> {
-                AstralEmptyState(
-                    title = "Pustaka lokal masih kosong",
-                    reason = "Belum ditemukan file audio berdurasi >= ${uiState.preferences.minDurationSeconds} detik.",
-                    actionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
-                        "Jelajahi YouTube Music"
-                    } else {
-                        "Pindai Ulang"
-                    },
-                    onAction = {
-                        if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
-                            onOpenYouTubeMusic()
+        PullToRefreshBox(
+            isRefreshing = uiState.isHomeRefreshing,
+            onRefresh = { viewModel.refreshHomeDiscovery(forceRefresh = true) },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            when {
+                !uiState.hasAudioPermission && !hasHomeContent -> {
+                    AstralPermissionState(
+                        permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
+                        onGrantPermission = onRequestPermission,
+                        onOpenSettings = onOpenAppSettings,
+                        secondaryActionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                            "Jelajahi YouTube Music"
                         } else {
-                            viewModel.rescanLibrary()
-                        }
-                    },
-                    secondaryActionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
-                        "Pindai Ulang Lokal"
-                    } else {
-                        "Buka Pengaturan"
-                    },
-                    onSecondaryAction = {
-                        if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
-                            viewModel.rescanLibrary()
+                            null
+                        },
+                        onSecondaryAction = onOpenYouTubeMusic,
+                    )
+                }
+                uiState.isScanning && !hasHomeContent -> {
+                    AstralLoadingState(
+                        title = "Memindai pustaka lokal",
+                        detail = "Membangun indeks lagu, album, artis, dan folder.",
+                    )
+                }
+                uiState.scanError != null && !hasHomeContent -> {
+                    AstralErrorState(
+                        title = "Pemindaian gagal",
+                        message = uiState.scanError,
+                        retryLabel = "Coba Lagi",
+                        onRetry = { viewModel.refreshHomeDiscovery(forceRefresh = true) },
+                    )
+                }
+                !hasHomeContent -> {
+                    AstralEmptyState(
+                        title = "Pustaka lokal masih kosong",
+                        reason = "Belum ditemukan file audio berdurasi >= ${uiState.preferences.minDurationSeconds} detik.",
+                        actionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                            "Jelajahi YouTube Music"
                         } else {
-                            onOpenSettingsScreen()
-                        }
-                    },
-                    icon = Icons.Rounded.LibraryMusic,
-                )
-            }
-            else -> {
-                val activeTrackId = playbackState.currentTrack?.id
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        top = AstralSpacing.Sm,
-                        bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
-                    ),
-                ) {
-                    playbackState.currentTrack?.let { currentTrack ->
-                        item(key = "continue_listening") {
-                            ContinueListeningCard(
-                                track = currentTrack,
-                                playbackState = playbackState,
-                                onCardClick = onOpenNowPlaying,
-                                onTogglePlayPause = { viewModel.togglePlayPause() },
-                            )
-                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
-                        }
-                    }
-
-                    item(key = "quick_access") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
-                            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
-                        ) {
-                            item(key = "shuffle_all") {
-                                QuickAccessChip(
-                                    label = "Shuffle All",
-                                    icon = Icons.Rounded.Shuffle,
-                                    onClick = { viewModel.shufflePlayAll() },
-                                )
+                            "Pindai Ulang"
+                        },
+                        onAction = {
+                            if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                                onOpenYouTubeMusic()
+                            } else {
+                                viewModel.rescanLibrary()
                             }
-                            item(key = "favorites") {
-                                QuickAccessChip(
-                                    label = "Favorites (${uiState.favoriteTracks.size})",
-                                    icon = Icons.Rounded.Favorite,
-                                    onClick = onOpenFavorites,
-                                )
+                        },
+                        secondaryActionLabel = if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                            "Pindai Ulang Lokal"
+                        } else {
+                            "Buka Pengaturan"
+                        },
+                        onSecondaryAction = {
+                            if (uiState.preferences.ytMusicEnabled && onOpenYouTubeMusic != null) {
+                                viewModel.rescanLibrary()
+                            } else {
+                                onOpenSettingsScreen()
                             }
-                            if (uiState.mostPlayed.isNotEmpty()) {
-                                item(key = "most_played") {
+                        },
+                        icon = Icons.Rounded.LibraryMusic,
+                    )
+                }
+                else -> {
+                    val activeTrackId = playbackState.currentTrack?.id
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            top = AstralSpacing.Sm,
+                            bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                        ),
+                    ) {
+                        playbackState.currentTrack?.let { currentTrack ->
+                            item(key = "continue_listening") {
+                                ContinueListeningCard(
+                                    track = currentTrack,
+                                    playbackState = playbackState,
+                                    onCardClick = onOpenNowPlaying,
+                                    onTogglePlayPause = { viewModel.togglePlayPause() },
+                                )
+                                Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+                            }
+                        }
+
+                        item(key = "quick_access") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                            ) {
+                                item(key = "shuffle_all") {
                                     QuickAccessChip(
-                                        label = "Most Played (${uiState.mostPlayed.size})",
-                                        icon = Icons.AutoMirrored.Rounded.TrendingUp,
-                                        onClick = {
-                                            viewModel.playTracks(uiState.mostPlayed, 0, "MOST PLAYED")
-                                        },
+                                        label = "Shuffle All",
+                                        icon = Icons.Rounded.Shuffle,
+                                        onClick = { viewModel.shufflePlayAll() },
                                     )
+                                }
+                                item(key = "favorites") {
+                                    QuickAccessChip(
+                                        label = "Favorites (${uiState.favoriteTracks.size})",
+                                        icon = Icons.Rounded.Favorite,
+                                        onClick = onOpenFavorites,
+                                    )
+                                }
+                                if (uiState.mostPlayed.isNotEmpty()) {
+                                    item(key = "most_played") {
+                                        QuickAccessChip(
+                                            label = "Most Played (${uiState.mostPlayed.size})",
+                                            icon = Icons.AutoMirrored.Rounded.TrendingUp,
+                                            onClick = {
+                                                viewModel.playTracks(uiState.mostPlayed, 0, "MOST PLAYED")
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    item(key = "listening_stat_strip") {
-                        Spacer(modifier = Modifier.height(AstralSpacing.Md))
-                        ListeningMinutesStatCard(
-                            minutesListened = totalListenedMinutes,
-                            trackCount = uiState.allTracks.size,
-                            favoriteCount = uiState.favoriteTracks.size,
-                            modifier = Modifier.padding(horizontal = AstralSpacing.ScreenHorizontal),
-                        )
-                    }
-
-                    if (uiState.recentlyPlayed.isNotEmpty()) {
-                        item(key = "recently_played_header") {
-                            HomeSectionHeader(title = "Recently Played")
-                        }
-                        item(key = "recently_played_row") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
-                                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
-                            ) {
-                                itemsIndexed(
-                                    items = uiState.recentlyPlayed,
-                                    key = { _, track -> "recent:${track.id}" },
-                                ) { index, track ->
-                                    SquareTrackTile(
-                                        track = track,
-                                        onClick = {
-                                            viewModel.playTracks(
-                                                uiState.recentlyPlayed,
-                                                index,
-                                                "RECENTLY PLAYED",
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (uiState.recentlyAddedAlbums.isNotEmpty()) {
-                        item(key = "recently_added_header") {
-                            HomeSectionHeader(title = "Recently Added")
-                        }
-                        item(key = "recently_added_albums") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
-                                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
-                            ) {
-                                items(
-                                    items = uiState.recentlyAddedAlbums,
-                                    key = { "recent_album:${it.albumId}" },
-                                ) { album ->
-                                    SquareAlbumTile(
-                                        album = album,
-                                        onClick = { onOpenAlbum(album.albumId) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    val highlightTracks = if (uiState.mostPlayed.isNotEmpty()) {
-                        uiState.mostPlayed.take(6)
-                    } else {
-                        uiState.newestTracks
-                    }
-                    val highlightLabel = if (uiState.mostPlayed.isNotEmpty()) {
-                        "Most Played"
-                    } else {
-                        "Newest Tracks"
-                    }
-                    val highlightSource = if (uiState.mostPlayed.isNotEmpty()) {
-                        "MOST PLAYED"
-                    } else {
-                        "RECENTLY ADDED"
-                    }
-
-                    if (highlightTracks.isNotEmpty()) {
-                        item(key = "highlight_header") {
-                            HomeSectionHeader(title = highlightLabel)
-                        }
-                        itemsIndexed(
-                            items = highlightTracks,
-                            key = { _, track -> "home_track:${track.id}" },
-                        ) { index, track ->
-                            if (index > 0) {
-                                Spacer(modifier = Modifier.height(AstralSpacing.ListItemGap))
-                            }
-                            TrackRow(
-                                track = track,
-                                isActiveTrack = track.id == activeTrackId,
-                                showTelemetryPill = index == 0 && uiState.mostPlayed.isNotEmpty(),
-                                onClick = {
-                                    viewModel.playTracks(highlightTracks, index, highlightSource)
-                                },
-                                onToggleFavorite = { viewModel.toggleFavorite(track) },
-                                onMoreClick = { selectedTrackId = track.id },
+                        item(key = "listening_stat_strip") {
+                            Spacer(modifier = Modifier.height(AstralSpacing.Md))
+                            ListeningMinutesStatCard(
+                                minutesListened = totalListenedMinutes,
+                                trackCount = uiState.allTracks.size,
+                                favoriteCount = uiState.favoriteTracks.size,
+                                modifier = Modifier.padding(horizontal = AstralSpacing.ScreenHorizontal),
                             )
+                        }
+
+                        if (uiState.quickPicks.isNotEmpty()) {
+                            item(key = "quick_picks_header") {
+                                HomeSectionHeader(title = "Quick Picks")
+                            }
+                            item(key = "quick_picks_grid") {
+                                val rowCount = when {
+                                    uiState.quickPicks.size >= 12 -> 4
+                                    uiState.quickPicks.size >= 6 -> 3
+                                    uiState.quickPicks.size >= 2 -> 2
+                                    else -> 1
+                                }
+                                val gridHeight = (rowCount * 62 + (rowCount - 1) * 8).dp
+                                LazyHorizontalGrid(
+                                    rows = GridCells.Fixed(rowCount),
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(gridHeight),
+                                ) {
+                                    gridItemsIndexed(
+                                        items = uiState.quickPicks,
+                                        key = { index, track -> "quick_pick:${index}:${track.id}" },
+                                    ) { index, track ->
+                                        QuickPickGridCard(
+                                            track = track,
+                                            isActive = track.id == activeTrackId,
+                                            onClick = {
+                                                viewModel.playHomeDiscoveryTrack(
+                                                    uiState.quickPicks,
+                                                    index,
+                                                    "QUICK PICKS",
+                                                )
+                                            },
+                                            onLongClick = { selectedTrackId = track.id },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.recentlyPlayed.isNotEmpty()) {
+                            item(key = "recently_played_header") {
+                                HomeSectionHeader(title = "Recently Played")
+                            }
+                            item(key = "recently_played_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                ) {
+                                    itemsIndexed(
+                                        items = uiState.recentlyPlayed,
+                                        key = { _, track -> "recent:${track.id}" },
+                                    ) { index, track ->
+                                        SquareTrackTile(
+                                            track = track,
+                                            onClick = {
+                                                viewModel.playTracks(
+                                                    uiState.recentlyPlayed,
+                                                    index,
+                                                    "RECENTLY PLAYED",
+                                                )
+                                            },
+                                            onLongClick = { selectedTrackId = track.id },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.forgottenFavorites.isNotEmpty()) {
+                            item(key = "forgotten_favorites_header") {
+                                HomeSectionHeader(title = "Favorit yang Terlupakan")
+                            }
+                            item(key = "forgotten_favorites_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                ) {
+                                    itemsIndexed(
+                                        items = uiState.forgottenFavorites,
+                                        key = { _, track -> "forgotten_fav:${track.id}" },
+                                    ) { index, track ->
+                                        SquareTrackTile(
+                                            track = track,
+                                            onClick = {
+                                                viewModel.playHomeDiscoveryTrack(
+                                                    uiState.forgottenFavorites,
+                                                    index,
+                                                    "FAVORIT TERLUPAKAN",
+                                                )
+                                            },
+                                            onLongClick = { selectedTrackId = track.id },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.preferences.ytMusicEnabled && uiState.trendingTracks.isNotEmpty()) {
+                            item(key = "trending_header") {
+                                HomeSectionHeader(title = "Trending untuk kamu")
+                            }
+                            item(key = "trending_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                ) {
+                                    itemsIndexed(
+                                        items = uiState.trendingTracks,
+                                        key = { index, track -> "trending:${index}:${track.id}" },
+                                    ) { index, track ->
+                                        SquareTrackTile(
+                                            track = track,
+                                            onClick = {
+                                                viewModel.playHomeDiscoveryTrack(
+                                                    uiState.trendingTracks,
+                                                    index,
+                                                    "TRENDING YOUTUBE MUSIC",
+                                                )
+                                            },
+                                            onLongClick = { selectedTrackId = track.id },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.recentlyAddedAlbums.isNotEmpty()) {
+                            item(key = "recently_added_header") {
+                                HomeSectionHeader(title = "Recently Added")
+                            }
+                            item(key = "recently_added_albums") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                ) {
+                                    items(
+                                        items = uiState.recentlyAddedAlbums,
+                                        key = { "recent_album:${it.albumId}" },
+                                    ) { album ->
+                                        SquareAlbumTile(
+                                            album = album,
+                                            onClick = { onOpenAlbum(album.albumId) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val highlightTracks = if (uiState.mostPlayed.isNotEmpty()) {
+                            uiState.mostPlayed.take(6)
+                        } else {
+                            uiState.newestTracks
+                        }
+                        val highlightLabel = if (uiState.mostPlayed.isNotEmpty()) {
+                            "Most Played"
+                        } else {
+                            "Newest Tracks"
+                        }
+                        val highlightSource = if (uiState.mostPlayed.isNotEmpty()) {
+                            "MOST PLAYED"
+                        } else {
+                            "RECENTLY ADDED"
+                        }
+
+                        if (highlightTracks.isNotEmpty()) {
+                            item(key = "highlight_header") {
+                                HomeSectionHeader(title = highlightLabel)
+                            }
+                            itemsIndexed(
+                                items = highlightTracks,
+                                key = { _, track -> "home_track:${track.id}" },
+                            ) { index, track ->
+                                if (index > 0) {
+                                    Spacer(modifier = Modifier.height(AstralSpacing.ListItemGap))
+                                }
+                                TrackRow(
+                                    track = track,
+                                    isActiveTrack = track.id == activeTrackId,
+                                    showTelemetryPill = index == 0 && uiState.mostPlayed.isNotEmpty(),
+                                    onClick = {
+                                        viewModel.playTracks(highlightTracks, index, highlightSource)
+                                    },
+                                    onToggleFavorite = { viewModel.toggleFavorite(track) },
+                                    onMoreClick = { selectedTrackId = track.id },
+                                )
+                            }
                         }
                     }
                 }
@@ -363,10 +484,16 @@ fun HomeScreen(
         uiState.allTracks,
         uiState.favoriteTracks,
         uiState.recentlyPlayed,
+        uiState.quickPicks,
+        uiState.forgottenFavorites,
+        uiState.trendingTracks,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
-            val found = uiState.allTracks.find { it.id == id }
+            val found = uiState.quickPicks.find { it.id == id }
+                ?: uiState.trendingTracks.find { it.id == id }
+                ?: uiState.forgottenFavorites.find { it.id == id }
+                ?: uiState.allTracks.find { it.id == id }
                 ?: uiState.favoriteTracks.find { it.id == id }
                 ?: uiState.recentlyPlayed.find { it.id == id }
             found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
@@ -374,7 +501,12 @@ fun HomeScreen(
     }
     if (selectedTrack != null) {
         val list = if (selectedTrack.isYouTubeMusic || selectedTrack.isOnline) {
-            uiState.favoriteTracks.filter { it.isOnline }.ifEmpty { listOf(selectedTrack) }
+            when {
+                uiState.quickPicks.any { it.id == selectedTrack.id } -> uiState.quickPicks
+                uiState.trendingTracks.any { it.id == selectedTrack.id } -> uiState.trendingTracks
+                uiState.forgottenFavorites.any { it.id == selectedTrack.id } -> uiState.forgottenFavorites
+                else -> uiState.favoriteTracks.filter { it.isOnline }.ifEmpty { listOf(selectedTrack) }
+            }
         } else {
             uiState.allTracks.ifEmpty { listOf(selectedTrack) }
         }
@@ -384,10 +516,10 @@ fun HomeScreen(
             playlists = if (selectedTrack.isOnline) emptyList() else uiState.playlists,
             onDismiss = { selectedTrackId = null },
             onPlayNow = {
-                viewModel.playTracks(
+                viewModel.playHomeDiscoveryTrack(
                     list,
                     selectedIndex,
-                    if (selectedTrack.isOnline) "ONLINE" else "LIBRARY",
+                    if (selectedTrack.isOnline) "DISCOVERY" else "LIBRARY",
                 )
             },
             onPlayNext = { viewModel.playNext(listOf(selectedTrack)) },
@@ -556,16 +688,79 @@ private fun HomeSectionHeader(title: String) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun QuickPickGridCard(
+    track: Track,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    Row(
+        modifier = Modifier
+            .width(248.dp)
+            .height(62.dp)
+            .clip(RoundedCornerShape(AstralShapeTokens.ArtworkCorner))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                },
+            )
+            .padding(end = AstralSpacing.Xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TrackArtworkThumbnail(
+            artworkUri = track.artworkUri,
+            contentDescription = "${track.album} cover art",
+            modifier = Modifier.size(50.dp),
+        )
+        Spacer(modifier = Modifier.width(AstralSpacing.Sm))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = track.title,
+                style = AstralTypography.TrackTitleList.copy(
+                    color = if (isActive) MaterialTheme.colorScheme.primary else AstralColors.TextPrimary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (track.isVideo) "${track.artist} · Video" else track.artist,
+                style = AstralTypography.SubtitleMeta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SquareTrackTile(
     track: Track,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .width(136.dp)
             .clip(RoundedCornerShape(AstralShapeTokens.ArtworkCorner))
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { callback ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        callback()
+                    }
+                },
+            ),
     ) {
         TrackArtworkThumbnail(
             artworkUri = track.artworkUri,
