@@ -7,6 +7,7 @@ import com.fahriadison.astral.core.model.TrackSource
 import com.fahriadison.astral.core.model.YtBrowseDetail
 import com.fahriadison.astral.core.model.YtBrowseKind
 import com.fahriadison.astral.core.model.YtHomeShelf
+import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtSearchPage
 import com.fahriadison.astral.core.model.YtShelfItem
 import kotlinx.serialization.json.JsonArray
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.net.URLDecoder
+import java.util.IdentityHashMap
 import java.util.Locale
 
 object InnerTubeParser {
@@ -44,72 +46,256 @@ object InnerTubeParser {
             .obj("content")
             .obj("sectionListRenderer")
             .arr("contents")
-            .orEmpty()
+            ?: root.obj("continuationContents")
+                .obj("sectionListContinuation")
+                .arr("contents")
+                .orEmpty()
 
         val shelves = sections.mapNotNull { section ->
             section.obj("musicCarouselShelfRenderer")?.let(::parseCarouselShelf)
                 ?: section.obj("musicShelfRenderer")?.let(::parsePlainShelf)
+                ?: section.obj("musicCardShelfRenderer")?.let(::parseCardHomeShelf)
         }
         return shelves to extractContinuationToken(root)
     }
 
+    private fun parseCardHomeShelf(card: JsonObject): YtHomeShelf? {
+        val primary = parseCardShelf(card)
+        val subItems = card.arr("contents").orEmpty().mapNotNull { row ->
+            parseResponsiveShelfItem(row.obj("musicResponsiveListItemRenderer"))
+        }
+        val combined = (listOfNotNull(primary) + subItems).distinctBy { it.id }
+        if (combined.isEmpty()) return null
+        val title = card.obj("header")
+            .obj("musicCardShelfHeaderBasicRenderer")
+            .obj("title")
+            .runsText()
+            .ifBlank { primary?.title ?: "Rekomendasi" }
+        return YtHomeShelf(
+            title = title,
+            items = combined,
+            isListLayout = false,
+        )
+    }
+
     fun parseSearchPage(root: JsonObject): YtSearchPage {
         val tracks = LinkedHashMap<String, Track>()
+        val videos = LinkedHashMap<String, Track>()
         val albums = LinkedHashMap<String, YtShelfItem>()
         val artists = LinkedHashMap<String, YtShelfItem>()
         val playlists = LinkedHashMap<String, YtShelfItem>()
 
-        collectRenderers(root, "musicCardShelfRenderer").forEach { card ->
-            parseCardShelf(card)?.let { item ->
-                when {
-                    item.kind == YtBrowseKind.ALBUM && item.browseId != null ->
-                        albums.putIfAbsent(item.browseId, item)
-                    item.kind == YtBrowseKind.ARTIST && item.browseId != null ->
-                        artists.putIfAbsent(item.browseId, item)
-                    item.kind == YtBrowseKind.PLAYLIST && item.browseId != null ->
-                        playlists.putIfAbsent(item.browseId, item)
-                    item.videoId != null ->
-                        shelfItemToTrack(item)?.let { tracks.putIfAbsent(it.id, it) }
-                }
-            }
-        }
-
         // Preserve top artist attribution for compact track rows inside an artist card shelf.
-        val cardArtistHints = collectRenderers(root, "musicCardShelfRenderer").flatMap { card ->
-            val endpoint = card.obj("onTap").obj("browseEndpoint") ?: return@flatMap emptyList()
+        val cardArtistHints = IdentityHashMap<JsonObject, Pair<String, String?>>()
+        collectRenderers(root, "musicCardShelfRenderer").forEach { card ->
+            val endpoint = card.obj("onTap").obj("browseEndpoint")
             val pageType = pageTypeOf(endpoint)
-            if ("ARTIST" !in pageType) return@flatMap emptyList()
-            val artistName = card.obj("title").runsText().takeIf { it.isNotBlank() } ?: return@flatMap emptyList()
-            val artistId = endpoint.str("browseId")
-            collectRenderers(card, "musicResponsiveListItemRenderer").map { it to (artistName to artistId) }
+            if (endpoint != null && "ARTIST" in pageType) {
+                val artistName = card.obj("title").runsText().takeIf { it.isNotBlank() }
+                val artistId = endpoint.str("browseId")
+                if (artistName != null) {
+                    collectRenderers(card, "musicResponsiveListItemRenderer").forEach { row ->
+                        cardArtistHints[row] = artistName to artistId
+                    }
+                }
+            }
         }
 
-        collectRenderers(root, "musicResponsiveListItemRenderer").forEach { row ->
-            val browseItem = parseResponsiveBrowseItem(row)
-            if (browseItem != null) {
-                when (browseItem.kind) {
-                    YtBrowseKind.ALBUM -> browseItem.browseId?.let { albums.putIfAbsent(it, browseItem) }
-                    YtBrowseKind.ARTIST -> browseItem.browseId?.let { artists.putIfAbsent(it, browseItem) }
-                    YtBrowseKind.PLAYLIST -> browseItem.browseId?.let { playlists.putIfAbsent(it, browseItem) }
-                    else -> Unit
+        val sectionContents = root.obj("contents")
+            .obj("tabbedSearchResultsRenderer")
+            .arr("tabs")
+            ?.firstOrNull()
+            .obj("tabRenderer")
+            .obj("content")
+            .obj("sectionListRenderer")
+            .arr("contents")
+
+        if (!sectionContents.isNullOrEmpty()) {
+            sectionContents.forEach { section ->
+                section.obj("musicCardShelfRenderer")?.let { card ->
+                    parseCardShelf(card)?.let { item ->
+                        routeSearchShelfItem(item, tracks, videos, albums, artists, playlists)
+                    }
+                    collectRenderers(card, "musicResponsiveListItemRenderer").forEach { row ->
+                        parseSearchRowIntoBuckets(
+                            row = row,
+                            shelfTitleLower = "",
+                            filter = YtSearchFilter.ALL,
+                            artistHint = cardArtistHints[row],
+                            tracks = tracks,
+                            videos = videos,
+                            albums = albums,
+                            artists = artists,
+                            playlists = playlists,
+                        )
+                    }
                 }
-                return@forEach
+                section.obj("musicShelfRenderer")?.let { shelf ->
+                    val shelfTitleLower = shelf.obj("title").runsText().lowercase(Locale.ROOT)
+                    shelf.arr("contents").orEmpty().forEach { rowWrap ->
+                        val row = rowWrap.obj("musicResponsiveListItemRenderer") ?: return@forEach
+                        parseSearchRowIntoBuckets(
+                            row = row,
+                            shelfTitleLower = shelfTitleLower,
+                            filter = YtSearchFilter.ALL,
+                            artistHint = cardArtistHints[row],
+                            tracks = tracks,
+                            videos = videos,
+                            albums = albums,
+                            artists = artists,
+                            playlists = playlists,
+                        )
+                    }
+                }
             }
-            val hint = cardArtistHints.firstOrNull { it.first === row }?.second
-            parseResponsiveTrack(
-                renderer = row,
-                fallbackArtist = hint?.first,
-                fallbackArtistBrowseId = hint?.second,
-            )?.let { tracks.putIfAbsent(it.id, it) }
+        } else {
+            collectRenderers(root, "musicCardShelfRenderer").forEach { card ->
+                parseCardShelf(card)?.let { item ->
+                    routeSearchShelfItem(item, tracks, videos, albums, artists, playlists)
+                }
+            }
+            collectRenderers(root, "musicResponsiveListItemRenderer").forEach { row ->
+                parseSearchRowIntoBuckets(
+                    row = row,
+                    shelfTitleLower = "",
+                    filter = YtSearchFilter.ALL,
+                    artistHint = cardArtistHints[row],
+                    tracks = tracks,
+                    videos = videos,
+                    albums = albums,
+                    artists = artists,
+                    playlists = playlists,
+                )
+            }
         }
 
         return YtSearchPage(
             tracks = tracks.values.toList(),
+            videos = videos.values.toList(),
             albums = albums.values.toList(),
             artists = artists.values.toList(),
             playlists = playlists.values.toList(),
             continuationToken = extractContinuationToken(root),
         )
+    }
+
+    fun parseSearchContinuation(
+        root: JsonObject,
+        filter: YtSearchFilter = YtSearchFilter.ALL,
+    ): YtSearchPage {
+        val tracks = LinkedHashMap<String, Track>()
+        val videos = LinkedHashMap<String, Track>()
+        val albums = LinkedHashMap<String, YtShelfItem>()
+        val artists = LinkedHashMap<String, YtShelfItem>()
+        val playlists = LinkedHashMap<String, YtShelfItem>()
+
+        val shelfCont = root.obj("continuationContents").obj("musicShelfContinuation")
+        val shelfTitleLower = shelfCont.obj("title").runsText().lowercase(Locale.ROOT)
+        val rows = shelfCont?.arr("contents")
+            ?.mapNotNull { it.obj("musicResponsiveListItemRenderer") }
+            ?: collectRenderers(root, "musicResponsiveListItemRenderer")
+
+        rows.forEach { row ->
+            parseSearchRowIntoBuckets(
+                row = row,
+                shelfTitleLower = shelfTitleLower,
+                filter = filter,
+                artistHint = null,
+                tracks = tracks,
+                videos = videos,
+                albums = albums,
+                artists = artists,
+                playlists = playlists,
+            )
+        }
+
+        return YtSearchPage(
+            tracks = tracks.values.toList(),
+            videos = videos.values.toList(),
+            albums = albums.values.toList(),
+            artists = artists.values.toList(),
+            playlists = playlists.values.toList(),
+            continuationToken = extractContinuationToken(root),
+        )
+    }
+
+    fun parseSearchSuggestions(root: JsonObject): List<String> {
+        val suggestionNodes = root.arr("contents")
+            .orEmpty()
+            .flatMap { section ->
+                section.obj("searchSuggestionsSectionRenderer")
+                    .arr("contents")
+                    .orEmpty()
+                    .mapNotNull { it.obj("searchSuggestionRenderer") }
+            }
+            .ifEmpty { collectRenderers(root, "searchSuggestionRenderer") }
+
+        val out = LinkedHashMap<String, String>()
+        suggestionNodes.forEach { node ->
+            val text = node.obj("suggestion").runsText().trim()
+            if (text.isNotEmpty()) {
+                out.putIfAbsent(text.lowercase(Locale.ROOT), text)
+            }
+        }
+        return out.values.take(10)
+    }
+
+    private fun routeSearchShelfItem(
+        item: YtShelfItem,
+        tracks: LinkedHashMap<String, Track>,
+        videos: LinkedHashMap<String, Track>,
+        albums: LinkedHashMap<String, YtShelfItem>,
+        artists: LinkedHashMap<String, YtShelfItem>,
+        playlists: LinkedHashMap<String, YtShelfItem>,
+    ) {
+        when {
+            item.kind == YtBrowseKind.ALBUM && item.browseId != null ->
+                albums.putIfAbsent(item.browseId, item)
+            item.kind == YtBrowseKind.ARTIST && item.browseId != null ->
+                artists.putIfAbsent(item.browseId, item)
+            item.kind == YtBrowseKind.PLAYLIST && item.browseId != null ->
+                playlists.putIfAbsent(item.browseId, item)
+            item.videoId != null ->
+                shelfItemToTrack(item)?.let { t ->
+                    if (t.isVideo) videos.putIfAbsent(t.id, t) else tracks.putIfAbsent(t.id, t)
+                }
+        }
+    }
+
+    private fun parseSearchRowIntoBuckets(
+        row: JsonObject,
+        shelfTitleLower: String,
+        filter: YtSearchFilter,
+        artistHint: Pair<String, String?>?,
+        tracks: LinkedHashMap<String, Track>,
+        videos: LinkedHashMap<String, Track>,
+        albums: LinkedHashMap<String, YtShelfItem>,
+        artists: LinkedHashMap<String, YtShelfItem>,
+        playlists: LinkedHashMap<String, YtShelfItem>,
+    ) {
+        val browseItem = parseResponsiveBrowseItem(row)
+        if (browseItem != null) {
+            when (browseItem.kind) {
+                YtBrowseKind.ALBUM -> browseItem.browseId?.let { albums.putIfAbsent(it, browseItem) }
+                YtBrowseKind.ARTIST -> browseItem.browseId?.let { artists.putIfAbsent(it, browseItem) }
+                YtBrowseKind.PLAYLIST -> browseItem.browseId?.let { playlists.putIfAbsent(it, browseItem) }
+                else -> Unit
+            }
+            return
+        }
+        val forceVideoFromShelf = filter == YtSearchFilter.VIDEOS ||
+            "video" in shelfTitleLower
+        val parsedTrack = parseResponsiveTrack(
+            renderer = row,
+            fallbackArtist = artistHint?.first,
+            fallbackArtistBrowseId = artistHint?.second,
+            forceVideoFromShelf = forceVideoFromShelf,
+        ) ?: return
+        if (parsedTrack.isVideo) {
+            videos.putIfAbsent(parsedTrack.id, parsedTrack)
+        } else {
+            tracks.putIfAbsent(parsedTrack.id, parsedTrack)
+        }
     }
 
     fun parseWatchQueue(root: JsonObject): List<Track> {
@@ -479,6 +665,7 @@ object InnerTubeParser {
             durationMs = track.durationMs,
             artistBrowseId = track.artistBrowseId,
             albumBrowseId = track.albumBrowseId,
+            isVideo = track.isVideo,
         )
     }
 
@@ -489,6 +676,7 @@ object InnerTubeParser {
         fallbackAlbum: String? = null,
         fallbackAlbumBrowseId: String? = null,
         fallbackArtwork: String? = null,
+        forceVideoFromShelf: Boolean = false,
     ): Track? {
         if (renderer == null) return null
         val playWatch = renderer.obj("overlay")
@@ -548,7 +736,8 @@ object InnerTubeParser {
             ?: musicVideoTypeOf(renderer)
         val isVideo = when {
             watchVideoType == "MUSIC_VIDEO_TYPE_ATV" -> false
-            watchVideoType in VIDEO_MUSIC_TYPES -> true
+            isVideoMusicType(watchVideoType) -> true
+            forceVideoFromShelf -> true
             subtitleParts.any { it.equals("video", ignoreCase = true) } -> true
             else -> thumbsArray.isWidescreen()
         }
@@ -589,7 +778,7 @@ object InnerTubeParser {
         val thumb = thumbsArray.bestUrl()
         val videoType = musicVideoTypeOf(row)
         val isVideo = videoType != "MUSIC_VIDEO_TYPE_ATV" &&
-            (videoType in VIDEO_MUSIC_TYPES || thumbsArray.isWidescreen())
+            (isVideoMusicType(videoType) || thumbsArray.isWidescreen())
 
         return buildYtTrack(
             videoId = videoId,
@@ -1086,11 +1275,19 @@ object InnerTubeParser {
         "musicDetailHeaderRenderer",
     )
 
+    private fun isVideoMusicType(videoType: String?): Boolean {
+        if (videoType.isNullOrBlank()) return false
+        if (videoType == "MUSIC_VIDEO_TYPE_ATV") return false
+        return videoType in VIDEO_MUSIC_TYPES || "VIDEO" in videoType || "LIVE" in videoType
+    }
+
     private val VIDEO_MUSIC_TYPES = setOf(
         "MUSIC_VIDEO_TYPE_OMV",
         "MUSIC_VIDEO_TYPE_UGC",
         "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC",
         "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK",
+        "MUSIC_VIDEO_TYPE_UNSPECIFIED_VIDEO",
+        "MUSIC_VIDEO_TYPE_LIVE",
     )
 
     private val TYPE_WORDS = setOf(

@@ -146,11 +146,12 @@ fun LibraryScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                } else if (uiState.hasAudioPermission) {
+                } else if (uiState.hasAudioPermission || uiState.tracks.isNotEmpty()) {
+                    val mergedCount = uiState.albums.sumOf { it.tracks.size }.coerceAtLeast(uiState.tracks.size)
                     val subtitle = if (uiState.isScanning) {
                         "MEMINDAI PUSTAKA LOKAL"
                     } else {
-                        "${uiState.allTracks.size} LAGU · ${uiState.albums.size} ALBUM · ${uiState.artists.size} ARTIS"
+                        "$mergedCount LAGU · ${uiState.albums.size} ALBUM · ${uiState.artists.size} ARTIS"
                     }
                     Text(
                         text = subtitle,
@@ -217,21 +218,25 @@ fun LibraryScreen(
                 )
             }
 
+            val hasMergedLibraryItems = uiState.tracks.isNotEmpty() ||
+                uiState.favoriteTracks.isNotEmpty() ||
+                uiState.playlists.isNotEmpty()
+
             when {
-                !uiState.hasAudioPermission -> {
+                !uiState.hasAudioPermission && !hasMergedLibraryItems -> {
                     AstralPermissionState(
                         permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                         onGrantPermission = onRequestPermission,
                         onOpenSettings = onOpenAppSettings,
                     )
                 }
-                uiState.isScanning && uiState.allTracks.isEmpty() -> {
+                uiState.isScanning && uiState.allTracks.isEmpty() && !hasMergedLibraryItems -> {
                     AstralLoadingState(
                         title = "Memindai pustaka lokal",
                         detail = "Memfilter format audio dan durasi >= ${uiState.preferences.minDurationSeconds} detik.",
                     )
                 }
-                uiState.scanError != null && uiState.allTracks.isEmpty() -> {
+                uiState.scanError != null && uiState.allTracks.isEmpty() && !hasMergedLibraryItems -> {
                     AstralErrorState(
                         title = "Pemindaian gagal",
                         message = uiState.scanError,
@@ -318,24 +323,27 @@ fun LibraryScreen(
         selectedTrackId,
         uiState.tracks,
         uiState.allTracks,
+        uiState.favoriteTracks,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
             val found = uiState.tracks.find { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
+                ?: uiState.favoriteTracks.find { it.id == id }
             found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
         }
     }
     if (selectedTrack != null) {
         val list = uiState.tracks.takeIf { tracks -> tracks.any { it.id == selectedTrack.id } }
-            ?: uiState.allTracks
+            ?: uiState.allTracks.takeIf { tracks -> tracks.any { it.id == selectedTrack.id } }
+            ?: listOf(selectedTrack)
         val selectedIndex = list.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
             track = selectedTrack,
-            playlists = uiState.playlists,
+            playlists = if (selectedTrack.isOnline) emptyList() else uiState.playlists,
             onDismiss = { selectedTrackId = null },
             onPlayNow = {
-                viewModel.playTracks(
+                viewModel.playHomeDiscoveryTrack(
                     list,
                     selectedIndex,
                     "LIBRARY",

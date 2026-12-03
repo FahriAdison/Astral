@@ -194,6 +194,13 @@ class InnerTubeClient {
         }
     }
 
+    suspend fun getSearchSuggestions(input: String): JsonObject = withContext(Dispatchers.IO) {
+        val session = ensureSessionContext(needSts = false)
+        postWebRemix("music/get_search_suggestions", session, includeGl = true) {
+            put("input", input)
+        }
+    }
+
     suspend fun next(
         videoId: String? = null,
         playlistId: String? = null,

@@ -19,6 +19,7 @@ enum class YtSearchFilter(
 ) {
     ALL("Semua", null),
     SONGS("Lagu", "EgWKAQIIAWoKEAkQChAFEAMQBA=="),
+    VIDEOS("Video", "EgWKAQIQAWoKEAkQChAFEAMQBA=="),
     ALBUMS("Album", "EgWKAQIYAWoKEAkQChAFEAMQBA=="),
     ARTISTS("Artis", "EgWKAQIgAWoKEAkQChAFEAMQBA=="),
     PLAYLISTS("Playlist", "EgWKAQIoAWoKEAkQChAFEAMQBA=="),
@@ -76,13 +77,18 @@ data class YtBrowseDetail(
 @Immutable
 data class YtSearchPage(
     val tracks: List<Track> = emptyList(),
+    val videos: List<Track> = emptyList(),
     val albums: List<YtShelfItem> = emptyList(),
     val artists: List<YtShelfItem> = emptyList(),
     val playlists: List<YtShelfItem> = emptyList(),
     val continuationToken: String? = null,
 ) {
     val isEmpty: Boolean
-        get() = tracks.isEmpty() && albums.isEmpty() && artists.isEmpty() && playlists.isEmpty()
+        get() = tracks.isEmpty() &&
+            videos.isEmpty() &&
+            albums.isEmpty() &&
+            artists.isEmpty() &&
+            playlists.isEmpty()
 }
 
 @Serializable

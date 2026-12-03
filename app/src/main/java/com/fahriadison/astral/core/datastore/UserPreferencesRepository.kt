@@ -115,6 +115,8 @@ class UserPreferencesRepository(context: Context) {
                         prefs[Keys.YT_AUDIO_QUALITY_CELLULAR],
                         StreamAudioQuality.MEDIUM,
                     ),
+                    saveSearchHistory = prefs[Keys.SAVE_SEARCH_HISTORY] ?: true,
+                    searchHistory = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON]),
                     ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION],
                 )
             } catch (e: CancellationException) {
@@ -600,6 +602,33 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrDefault(emptyMap())
     }
 
+    suspend fun setSaveSearchHistory(enabled: Boolean) {
+        dataStore.edit { it[Keys.SAVE_SEARCH_HISTORY] = enabled }
+    }
+
+    suspend fun addSearchHistoryQuery(rawQuery: String) {
+        val clean = rawQuery.trim()
+        if (clean.length < 2) return
+        dataStore.edit { prefs ->
+            if (!(prefs[Keys.SAVE_SEARCH_HISTORY] ?: true)) return@edit
+            val current = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON])
+            val updated = updateSearchHistoryLru(current, clean, MAX_SEARCH_HISTORY)
+            prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeSearchHistoryQuery(query: String) {
+        dataStore.edit { prefs ->
+            val updated = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON])
+                .filterNot { it.equals(query, ignoreCase = true) }
+            prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        dataStore.edit { it.remove(Keys.SEARCH_HISTORY_JSON) }
+    }
+
     private fun decodeQueue(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
@@ -692,6 +721,20 @@ class UserPreferencesRepository(context: Context) {
 
     companion object {
         private const val MAX_TRACK_LAST_PLAYED_ENTRIES = 250
+        const val MAX_SEARCH_HISTORY = 10
+
+        fun updateSearchHistoryLru(
+            existing: List<String>,
+            newQuery: String,
+            maxSize: Int = MAX_SEARCH_HISTORY,
+        ): List<String> {
+            val clean = newQuery.trim()
+            if (clean.isEmpty() || maxSize <= 0) return existing.take(maxSize.coerceAtLeast(0))
+            val deduped = existing
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(clean, ignoreCase = true) }
+            return (listOf(clean) + deduped).take(maxSize)
+        }
 
         fun snapPlaybackSpeed(speed: Float): Float {
             if (!speed.isFinite()) return 1.0f
@@ -743,6 +786,8 @@ class UserPreferencesRepository(context: Context) {
         val YT_AUDIO_QUALITY_CELLULAR = stringPreferencesKey("yt_audio_quality_cellular")
         val CACHED_YT_STREAMS_JSON = stringPreferencesKey("cached_yt_streams_json")
         val TRACK_LAST_PLAYED_JSON = stringPreferencesKey("track_last_played_json")
+        val SAVE_SEARCH_HISTORY = booleanPreferencesKey("save_search_history")
+        val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
     }
 }

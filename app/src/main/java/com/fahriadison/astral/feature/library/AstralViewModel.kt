@@ -45,6 +45,7 @@ import com.fahriadison.astral.core.model.YtBrowseDetail
 import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtSearchPage
 import com.fahriadison.astral.core.source.FuzzyMatcher
+import com.fahriadison.astral.core.source.HistoryTimeGroup
 import com.fahriadison.astral.core.source.HomeDiscoveryEngine
 import com.fahriadison.astral.core.source.LibraryGrouping
 import com.fahriadison.astral.core.source.LibraryRepository
@@ -144,6 +145,7 @@ private data class LibrarySnapshot(
     val playlists: List<Playlist>,
     val recentlyPlayed: List<Track>,
     val mostPlayed: List<Track>,
+    val cachedOnlineTracks: List<Track> = emptyList(),
 )
 
 @Immutable
@@ -163,6 +165,7 @@ data class YtSearchUiState(
     val query: String = "",
     val filter: YtSearchFilter = YtSearchFilter.ALL,
     val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val page: YtSearchPage = YtSearchPage(),
     val errorMessage: String? = null,
     val hasSearched: Boolean = false,
@@ -237,8 +240,11 @@ class AstralViewModel(
 
     private var ytRadioJob: Job? = null
     private var homeDiscoveryJob: Job? = null
+    private var ytSearchContinuationJob: Job? = null
     private val _quickPicksRelatedTracks = MutableStateFlow<List<Track>>(emptyList())
     private val _isHomeRefreshing = MutableStateFlow(false)
+    private val _ytSearchExtraPages = MutableStateFlow<Pair<String, YtSearchPage>?>(null)
+    private val _isLoadingMoreYtSearch = MutableStateFlow(false)
 
     private val controls = MutableStateFlow(
         LocalUiControls(
@@ -264,14 +270,18 @@ class AstralViewModel(
         combinedFavoriteTracksFlow,
         libraryRepository.playlists,
         libraryRepository.recentlyPlayed,
-        libraryRepository.mostPlayed,
-    ) { allTracks, favorites, playlists, recents, mostPlayed ->
+        combine(
+            libraryRepository.mostPlayed,
+            onlineSourceRepository.youtubeCachedTracks,
+        ) { mostPlayed, cachedOnline -> mostPlayed to cachedOnline },
+    ) { allTracks, favorites, playlists, recents, (mostPlayed, cachedOnline) ->
         LibrarySnapshot(
             allTracks = allTracks,
             favorites = favorites,
             playlists = playlists,
             recentlyPlayed = recents,
             mostPlayed = mostPlayed,
+            cachedOnlineTracks = cachedOnline,
         )
     }
 
@@ -360,11 +370,64 @@ class AstralViewModel(
                 old.ytMusicEnabled == new.ytMusicEnabled &&
                 old.ytAudioQualityWifi == new.ytAudioQualityWifi &&
                 old.ytAudioQualityCellular == new.ytAudioQualityCellular &&
+                old.saveSearchHistory == new.saveSearchHistory &&
+                old.searchHistory == new.searchHistory &&
                 old.ignoredUpdateVersion == new.ignoredUpdateVersion
         }
 
+    val playHistoryGroups: StateFlow<List<HistoryTimeGroup>> = combine(
+        librarySnapshotFlow,
+        mergedPlayTimestampsFlow,
+    ) { lib, timestamps ->
+        val favoriteIds = lib.favorites.mapTo(HashSet()) { it.id }
+        val items = HomeDiscoveryEngine.buildPlayHistoryItems(
+            localTracks = lib.allTracks,
+            cachedOnline = lib.cachedOnlineTracks,
+            timestamps = timestamps,
+            favoriteIds = favoriteIds,
+            limit = HomeDiscoveryEngine.HISTORY_MAX_ITEMS,
+        )
+        HomeDiscoveryEngine.groupPlayHistory(items)
+    }
+        .flowOn(Dispatchers.Default)
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
-    val ytSearchState: StateFlow<YtSearchUiState> = combine(
+    val searchSuggestions: StateFlow<List<String>> = combine(
+        instantSearchQueryFlow.map { it.trim() }.debounce(300L).distinctUntilChanged(),
+        uiPreferencesFlow.map { it.ytMusicEnabled }.distinctUntilChanged(),
+    ) { query, ytEnabled ->
+        query to ytEnabled
+    }
+        .flatMapLatest { (query, ytEnabled) ->
+            if (!ytEnabled || query.length < 2) {
+                flowOf(emptyList())
+            } else {
+                flow {
+                    emit(ytMusicRepository.fetchSearchSuggestions(query))
+                }
+            }
+        }
+        .catch { e ->
+            if (e is CancellationException) throw e
+            emit(emptyList())
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
+    @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+    private val baseYtSearchFlow: Flow<YtSearchUiState> = combine(
         instantSearchQueryFlow.map { it.trim() }.debounce(380L).distinctUntilChanged(),
         _ytSearchFilter,
         uiPreferencesFlow.map { it.ytMusicEnabled }.distinctUntilChanged(),
@@ -373,6 +436,9 @@ class AstralViewModel(
         Triple(query, filter, ytEnabled)
     }
         .flatMapLatest { (query, filter, ytEnabled) ->
+            ytSearchContinuationJob?.cancel()
+            _ytSearchExtraPages.value = null
+            _isLoadingMoreYtSearch.value = false
             if (!ytEnabled || query.length < 2) {
                 flowOf(
                     YtSearchUiState(
@@ -423,7 +489,9 @@ class AstralViewModel(
                         ),
                     )
                     var currentTracks = page.tracks
-                    val missingIds = currentTracks.asSequence()
+                    var currentVideos = page.videos
+                    val missingIds = (currentTracks + currentVideos)
+                        .asSequence()
                         .filter { it.durationMs <= 0L }
                         .map { it.id }
                         .distinct()
@@ -433,42 +501,44 @@ class AstralViewModel(
                             onlineSourceRepository.getCachedTracksByIds(missingIds)
                                 .associateBy { it.id }
                         }.getOrDefault(emptyMap())
-                        val mergedNow = mergeMissingTrackDurations(currentTracks, cachedById)
-                        if (mergedNow != currentTracks) {
-                            currentTracks = mergedNow
+                        val mergedTracksNow = mergeMissingTrackDurations(currentTracks, cachedById)
+                        val mergedVideosNow = mergeMissingTrackDurations(currentVideos, cachedById)
+                        if (mergedTracksNow != currentTracks || mergedVideosNow != currentVideos) {
+                            currentTracks = mergedTracksNow
+                            currentVideos = mergedVideosNow
                             emit(
                                 YtSearchUiState(
                                     query = query,
                                     filter = filter,
                                     isLoading = false,
-                                    page = page.copy(tracks = currentTracks),
+                                    page = page.copy(tracks = currentTracks, videos = currentVideos),
                                     errorMessage = null,
                                     hasSearched = true,
                                 ),
                             )
                         }
-                        if (currentTracks.any { it.durationMs <= 0L }) {
+                        if ((currentTracks + currentVideos).any { it.durationMs <= 0L }) {
                             emitAll(
                                 onlineSourceRepository.youtubeCachedTracks
                                     .transformWhile<List<Track>, YtSearchUiState> { cachedList ->
-                                        val nextTracks = mergeMissingTrackDurations(
-                                            tracks = currentTracks,
-                                            cachedById = cachedList.associateBy { it.id },
-                                        )
-                                        if (nextTracks != currentTracks) {
+                                        val byId = cachedList.associateBy { it.id }
+                                        val nextTracks = mergeMissingTrackDurations(currentTracks, byId)
+                                        val nextVideos = mergeMissingTrackDurations(currentVideos, byId)
+                                        if (nextTracks != currentTracks || nextVideos != currentVideos) {
                                             currentTracks = nextTracks
+                                            currentVideos = nextVideos
                                             emit(
                                                 YtSearchUiState(
                                                     query = query,
                                                     filter = filter,
                                                     isLoading = false,
-                                                    page = page.copy(tracks = currentTracks),
+                                                    page = page.copy(tracks = currentTracks, videos = currentVideos),
                                                     errorMessage = null,
                                                     hasSearched = true,
                                                 ),
                                             )
                                         }
-                                        currentTracks.any { it.durationMs <= 0L }
+                                        (currentTracks + currentVideos).any { it.durationMs <= 0L }
                                     },
                             )
                         }
@@ -480,11 +550,27 @@ class AstralViewModel(
             if (e is CancellationException) throw e
             emit(YtSearchUiState(errorMessage = e.message))
         }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = YtSearchUiState(),
+
+    val ytSearchState: StateFlow<YtSearchUiState> = combine(
+        baseYtSearchFlow,
+        _ytSearchExtraPages,
+        _isLoadingMoreYtSearch,
+    ) { base, extraPair, isLoadingMore ->
+        val searchKey = "${base.query}|${base.filter.name}"
+        val mergedPage = if (extraPair != null && extraPair.first == searchKey) {
+            HomeDiscoveryEngine.mergeYtSearchPages(base.page, extraPair.second)
+        } else {
+            base.page
+        }
+        base.copy(
+            page = mergedPage,
+            isLoadingMore = isLoadingMore && extraPair?.first == searchKey || isLoadingMore && base.query.isNotEmpty(),
         )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = YtSearchUiState(),
+    )
 
     private val fuzzySearchFlow: Flow<Pair<String, SearchResults>> = combine(
         instantSearchQueryFlow,
@@ -506,13 +592,19 @@ class AstralViewModel(
         fuzzySearchFlow,
         homeDiscoveryFlow,
     ) { ctrl, lib, prefs, (instantQuery, searchResults), discovery ->
+        val onlineLibraryTracks = if (prefs.ytMusicEnabled) {
+            (lib.favorites.filter { it.isOnline } + lib.cachedOnlineTracks).distinctBy { it.id }
+        } else {
+            emptyList()
+        }
+        val mergedLibraryTracks = (lib.allTracks + onlineLibraryTracks).distinctBy { it.id }
         val filteredTracks = filterAndSortTracks(
-            tracks = lib.allTracks,
+            tracks = mergedLibraryTracks,
             query = ctrl.searchQuery,
             sortOrder = ctrl.sortOrder,
         )
-        val albums = LibraryGrouping.groupAlbums(lib.allTracks, ctrl.albumSortOrder)
-        val artists = LibraryGrouping.groupArtists(lib.allTracks, ctrl.artistSortOrder)
+        val albums = LibraryGrouping.groupAlbums(mergedLibraryTracks, ctrl.albumSortOrder)
+        val artists = LibraryGrouping.groupArtists(mergedLibraryTracks, ctrl.artistSortOrder)
         val sortedByAdded = lib.allTracks.sortedByDescending { it.dateAddedEpochSec }
         val newestTracks = sortedByAdded.take(8)
         val recentAlbums = sortedByAdded
@@ -1155,6 +1247,55 @@ class AstralViewModel(
         ytSearchRetryTrigger.update { it + 1 }
     }
 
+    fun loadMoreYtSearchResults() {
+        val snap = ytSearchState.value
+        val token = snap.page.continuationToken?.takeIf { it.isNotBlank() } ?: return
+        if (snap.isLoading || snap.isLoadingMore || _isLoadingMoreYtSearch.value) return
+        val searchKey = "${snap.query}|${snap.filter.name}"
+        ytSearchContinuationJob?.cancel()
+        ytSearchContinuationJob = viewModelScope.launch {
+            _isLoadingMoreYtSearch.value = true
+            try {
+                val result = ytMusicRepository.searchContinuation(token, snap.filter)
+                result.onSuccess { nextPage ->
+                    val currentState = ytSearchState.value
+                    if ("${currentState.query}|${currentState.filter.name}" == searchKey) {
+                        val existingExtra = _ytSearchExtraPages.value
+                            ?.takeIf { it.first == searchKey }
+                            ?.second
+                        val mergedExtra = if (existingExtra != null) {
+                            HomeDiscoveryEngine.mergeYtSearchPages(existingExtra, nextPage)
+                        } else {
+                            nextPage
+                        }
+                        _ytSearchExtraPages.value = searchKey to mergedExtra
+                    }
+                }
+            } finally {
+                _isLoadingMoreYtSearch.value = false
+            }
+        }
+    }
+
+    fun recordSearchQuery(query: String) {
+        if (query.trim().length < 2) return
+        viewModelScope.launch {
+            preferencesRepository.addSearchHistoryQuery(query)
+        }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeSearchHistoryQuery(query)
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            preferencesRepository.clearSearchHistory()
+        }
+    }
+
     fun clearYtActionError() {
         _ytActionError.value = null
     }
@@ -1238,7 +1379,7 @@ class AstralViewModel(
                     _quickPicksRelatedTracks.value = emptyList()
                     return@launch
                 }
-                ytMusicRepository.loadTrendingCharts(forceRefresh = forceRefresh)
+                ytMusicRepository.loadHomeAndCharts(forceRefresh = forceRefresh)
                 val cachedOnline = onlineSourceRepository.youtubeCachedTracks.first()
                 val timestamps = mergedPlayTimestampsFlow.first()
                 val recentOnlineSeed = cachedOnline
@@ -1526,6 +1667,12 @@ class AstralViewModel(
     fun setOnlineLyricsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setOnlineLyricsEnabled(enabled)
+        }
+    }
+
+    fun setSaveSearchHistory(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSaveSearchHistory(enabled)
         }
     }
 

@@ -50,5 +50,7 @@ data class UserPreferences(
     val ytMusicEnabled: Boolean = true,
     val ytAudioQualityWifi: StreamAudioQuality = StreamAudioQuality.HIGH,
     val ytAudioQualityCellular: StreamAudioQuality = StreamAudioQuality.MEDIUM,
+    val saveSearchHistory: Boolean = true,
+    val searchHistory: List<String> = emptyList(),
     val ignoredUpdateVersion: String? = null,
 )

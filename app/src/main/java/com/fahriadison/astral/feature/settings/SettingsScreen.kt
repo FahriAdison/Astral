@@ -565,6 +565,16 @@ fun SettingsScreen(
                     checked = prefs.onlineLyricsEnabled,
                     onCheckedChange = viewModel::setOnlineLyricsEnabled,
                 )
+                HorizontalDivider(
+                    color = AstralColors.BorderSubtle,
+                    modifier = Modifier.padding(vertical = AstralSpacing.Md),
+                )
+                SettingToggleRow(
+                    title = "Simpan riwayat pencarian",
+                    description = "Simpan hingga 10 kata kunci pencarian terakhir secara lokal.",
+                    checked = prefs.saveSearchHistory,
+                    onCheckedChange = viewModel::setSaveSearchHistory,
+                )
             }
         }
 

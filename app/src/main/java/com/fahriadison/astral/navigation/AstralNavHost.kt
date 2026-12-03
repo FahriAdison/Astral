@@ -94,6 +94,7 @@ import com.fahriadison.astral.core.model.LibrarySourceMode
 import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.folders.FoldersScreen
+import com.fahriadison.astral.feature.home.HistoryScreen
 import com.fahriadison.astral.feature.home.HomeScreen
 import com.fahriadison.astral.feature.library.AlbumDetailScreen
 import com.fahriadison.astral.feature.library.ArtistDetailScreen
@@ -120,6 +121,7 @@ import java.util.Locale
 
 object AstralRoutes {
     const val HOME = "home"
+    const val HISTORY = "history"
     const val LIBRARY = "library"
     const val FOLDERS = "folders"
     const val SEARCH = "search"
@@ -280,6 +282,7 @@ fun AstralAppShell(
     val activeTrackId = playbackState.currentTrack?.id
     val isSettingsRoute = currentRoute == AstralRoutes.SETTINGS
     val selectedNavRoute = when {
+        currentRoute == AstralRoutes.HISTORY -> AstralRoutes.HOME
         currentRoute?.startsWith("album_detail/") == true -> AstralRoutes.LIBRARY
         currentRoute?.startsWith("artist_detail/") == true -> AstralRoutes.LIBRARY
         currentRoute?.startsWith("yt_browse/") == true -> AstralRoutes.LIBRARY
@@ -443,6 +446,16 @@ fun AstralAppShell(
                         viewModel.selectLibrarySourceMode(LibrarySourceMode.ONLINE)
                         navigateToTab(AstralRoutes.LIBRARY)
                     },
+                    onOpenYtBrowse = ::openYtBrowse,
+                    onOpenHistory = { navController.navigate(AstralRoutes.HISTORY) },
+                )
+            }
+            composable(AstralRoutes.HISTORY) {
+                HistoryScreen(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    activeTrackId = activeTrackId,
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(AstralRoutes.LIBRARY) {

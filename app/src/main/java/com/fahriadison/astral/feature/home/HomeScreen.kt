@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralEmptyState
 import com.fahriadison.astral.core.designsystem.AstralErrorState
@@ -73,11 +75,14 @@ import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.source.InnerTubeParser
 import com.fahriadison.astral.feature.library.AstralUiState
 import com.fahriadison.astral.feature.library.AstralViewModel
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
 import com.fahriadison.astral.feature.library.TrackDetailSheet
 import com.fahriadison.astral.feature.library.TrackRow
+import com.fahriadison.astral.feature.library.YtShelfSection
+import com.fahriadison.astral.feature.library.handleYtShelfItemClick
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,12 +99,19 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     totalListenedMinutes: Long = 0L,
     onOpenYouTubeMusic: (() -> Unit)? = null,
+    onOpenYtBrowse: (String) -> Unit = {},
+    onOpenHistory: () -> Unit = {},
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
+    val ytHomeFeed by viewModel.ytHomeFeed.collectAsStateWithLifecycle()
+    val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
+    val onlineHomeShelves = remember(ytHomeFeed.shelves, ytHomeFeed.newReleaseShelves) {
+        ytHomeFeed.shelves + ytHomeFeed.newReleaseShelves
+    }
     val hasHomeContent = uiState.allTracks.isNotEmpty() ||
         uiState.quickPicks.isNotEmpty() ||
         uiState.forgottenFavorites.isNotEmpty() ||
-        (uiState.preferences.ytMusicEnabled && uiState.trendingTracks.isNotEmpty())
+        (uiState.preferences.ytMusicEnabled && (uiState.trendingTracks.isNotEmpty() || onlineHomeShelves.isNotEmpty()))
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -127,6 +139,11 @@ fun HomeScreen(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                AstralIconButton(
+                    icon = Icons.Rounded.History,
+                    contentDescription = "Riwayat putar",
+                    onClick = onOpenHistory,
+                )
                 if (uiState.hasAudioPermission || uiState.preferences.ytMusicEnabled) {
                     AstralIconButton(
                         icon = Icons.Rounded.Refresh,
@@ -282,6 +299,53 @@ fun HomeScreen(
                             )
                         }
 
+                        if (uiState.preferences.ytMusicEnabled && onlineHomeShelves.isNotEmpty()) {
+                            onlineHomeShelves.forEachIndexed { shelfIdx, shelf ->
+                                val shelfTracks = shelf.items.mapNotNull { item ->
+                                    InnerTubeParser.shelfItemToTrack(item)
+                                        ?.let { track -> track.copy(isFavorite = track.id in favoriteIds) }
+                                }
+                                if (shelf.isListLayout && shelfTracks.isNotEmpty()) {
+                                    item(key = "home_yt_list_hdr_$shelfIdx") {
+                                        HomeSectionHeader(title = shelf.title)
+                                    }
+                                    val visibleTracks = shelfTracks.take(6)
+                                    itemsIndexed(
+                                        items = visibleTracks,
+                                        key = { rowIdx, track -> "home_yt_row_${shelfIdx}_${rowIdx}_${track.id}" },
+                                    ) { rowIdx, track ->
+                                        TrackRow(
+                                            track = track,
+                                            isActiveTrack = track.id == activeTrackId,
+                                            onClick = {
+                                                viewModel.playYtWithRadio(shelfTracks, rowIdx, shelf.title.uppercase())
+                                            },
+                                            onToggleFavorite = { viewModel.toggleFavorite(track) },
+                                            onMoreClick = { selectedTrackId = track.id },
+                                        )
+                                    }
+                                } else if (shelf.items.isNotEmpty()) {
+                                    item(key = "home_yt_shelf_$shelfIdx") {
+                                        YtShelfSection(
+                                            shelf = shelf,
+                                            activeTrackId = activeTrackId,
+                                            onItemClick = { item ->
+                                                handleYtShelfItemClick(
+                                                    item = item,
+                                                    shelfTracks = shelfTracks,
+                                                    shelfLabel = shelf.title.uppercase(),
+                                                    favoriteIds = favoriteIds,
+                                                    onPlayTracks = viewModel::playYtWithRadio,
+                                                    onStartRadio = viewModel::startYtRadio,
+                                                    onOpenBrowse = onOpenYtBrowse,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (uiState.quickPicks.isNotEmpty()) {
                             item(key = "quick_picks_header") {
                                 HomeSectionHeader(title = "Quick Picks")
@@ -315,35 +379,6 @@ fun HomeScreen(
                                                     uiState.quickPicks,
                                                     index,
                                                     "QUICK PICKS",
-                                                )
-                                            },
-                                            onLongClick = { selectedTrackId = track.id },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (uiState.recentlyPlayed.isNotEmpty()) {
-                            item(key = "recently_played_header") {
-                                HomeSectionHeader(title = "Recently Played")
-                            }
-                            item(key = "recently_played_row") {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
-                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
-                                ) {
-                                    itemsIndexed(
-                                        items = uiState.recentlyPlayed,
-                                        key = { _, track -> "recent:${track.id}" },
-                                    ) { index, track ->
-                                        SquareTrackTile(
-                                            track = track,
-                                            onClick = {
-                                                viewModel.playTracks(
-                                                    uiState.recentlyPlayed,
-                                                    index,
-                                                    "RECENTLY PLAYED",
                                                 )
                                             },
                                             onLongClick = { selectedTrackId = track.id },
@@ -402,6 +437,35 @@ fun HomeScreen(
                                                     uiState.trendingTracks,
                                                     index,
                                                     "TRENDING YOUTUBE MUSIC",
+                                                )
+                                            },
+                                            onLongClick = { selectedTrackId = track.id },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.recentlyPlayed.isNotEmpty()) {
+                            item(key = "recently_played_header") {
+                                HomeSectionHeader(title = "Recently Played")
+                            }
+                            item(key = "recently_played_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                ) {
+                                    itemsIndexed(
+                                        items = uiState.recentlyPlayed,
+                                        key = { _, track -> "recent:${track.id}" },
+                                    ) { index, track ->
+                                        SquareTrackTile(
+                                            track = track,
+                                            onClick = {
+                                                viewModel.playTracks(
+                                                    uiState.recentlyPlayed,
+                                                    index,
+                                                    "RECENTLY PLAYED",
                                                 )
                                             },
                                             onLongClick = { selectedTrackId = track.id },
@@ -478,7 +542,6 @@ fun HomeScreen(
         }
     }
 
-    val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
     val selectedTrack = remember(
         selectedTrackId,
         uiState.allTracks,
@@ -487,12 +550,17 @@ fun HomeScreen(
         uiState.quickPicks,
         uiState.forgottenFavorites,
         uiState.trendingTracks,
+        onlineHomeShelves,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
             val found = uiState.quickPicks.find { it.id == id }
                 ?: uiState.trendingTracks.find { it.id == id }
                 ?: uiState.forgottenFavorites.find { it.id == id }
+                ?: onlineHomeShelves.asSequence()
+                    .flatMap { it.items.asSequence() }
+                    .mapNotNull { InnerTubeParser.shelfItemToTrack(it) }
+                    .firstOrNull { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
                 ?: uiState.favoriteTracks.find { it.id == id }
                 ?: uiState.recentlyPlayed.find { it.id == id }

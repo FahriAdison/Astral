@@ -1,7 +1,9 @@
 package com.fahriadison.astral.feature.search
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,11 +21,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,10 +49,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +77,7 @@ import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
 import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.AstralVisualStyle
+import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtShelfItem
 import com.fahriadison.astral.feature.library.AstralUiState
@@ -91,10 +104,13 @@ fun SearchScreen(
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     val ytSearchState by viewModel.ytSearchState.collectAsStateWithLifecycle()
     val selectedYtFilter by viewModel.ytSearchFilter.collectAsStateWithLifecycle()
+    val searchSuggestions by viewModel.searchSuggestions.collectAsStateWithLifecycle()
     val isStartingRadio by viewModel.isStartingRadio.collectAsStateWithLifecycle()
     val ytActionError by viewModel.ytActionError.collectAsStateWithLifecycle()
     val ytEnabled = uiState.preferences.ytMusicEnabled
     val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
+    val focusManager = LocalFocusManager.current
+    var isSearchFocused by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -155,6 +171,16 @@ fun SearchScreen(
             searchFieldValue = TextFieldValue("")
             viewModel.updateInstantSearchQuery("")
         }
+        val applySearchTerm: (String) -> Unit = { term ->
+            val trimmed = term.trim()
+            searchFieldValue = TextFieldValue(
+                text = trimmed,
+                selection = TextRange(trimmed.length),
+            )
+            viewModel.updateInstantSearchQuery(trimmed)
+            viewModel.recordSearchQuery(trimmed)
+            focusManager.clearFocus()
+        }
 
         LaunchedEffect(searchFieldValue.text) {
             val targetText = searchFieldValue.text
@@ -174,7 +200,7 @@ fun SearchScreen(
             placeholder = {
                 Text(
                     text = if (ytEnabled) {
-                        "Cari lagu, album, artis lokal atau YouTube Music"
+                        "Cari lagu, video, album, atau YouTube Music"
                     } else {
                         "Cari lagu, album, atau artis"
                     },
@@ -203,6 +229,15 @@ fun SearchScreen(
                 null
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = {
+                    val trimmed = searchFieldValue.text.trim()
+                    viewModel.updateInstantSearchQuery(trimmed)
+                    viewModel.recordSearchQuery(trimmed)
+                    focusManager.clearFocus()
+                },
+            ),
             shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -215,6 +250,7 @@ fun SearchScreen(
             ),
             modifier = Modifier
                 .fillMaxWidth()
+                .onFocusChanged { isSearchFocused = it.isFocused }
                 .padding(horizontal = AstralSpacing.ScreenHorizontal),
         )
 
@@ -245,10 +281,14 @@ fun SearchScreen(
         val liveYtTracks = remember(ytPage.tracks, favoriteIds) {
             ytPage.tracks.map { it.copy(isFavorite = it.id in favoriteIds) }
         }
+        val liveYtVideos = remember(ytPage.videos, favoriteIds) {
+            ytPage.videos.map { it.copy(isFavorite = it.id in favoriteIds) }
+        }
         val liveLocalTracks = remember(results.tracks, favoriteIds) {
             results.tracks.map { it.copy(isFavorite = it.id in favoriteIds) }
         }
         val showLocalEmptyOnly = !ytEnabled && results.isEmpty
+        val showSuggestionsBlock = isSearchFocused && ytEnabled && query.length >= 2 && searchSuggestions.isNotEmpty()
         val ytSettledEmpty = ytEnabled &&
             query.length >= 2 &&
             ytSearchState.query == query &&
@@ -256,60 +296,74 @@ fun SearchScreen(
             ytSearchState.errorMessage == null &&
             ytSearchState.hasSearched &&
             ytPage.isEmpty
+        val searchHistory = uiState.preferences.searchHistory
 
         when {
             query.isEmpty() -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            start = AstralSpacing.Xxl,
-                            end = AstralSpacing.Xxl,
-                            top = AstralSpacing.Lg,
-                            bottom = AstralSpacing.Lg + LocalAstralBottomBarPadding.current,
-                        ),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = AstralColors.TextSecondary,
-                        modifier = Modifier.size(36.dp),
+                if (searchHistory.isNotEmpty()) {
+                    SearchHistoryList(
+                        history = searchHistory,
+                        hasAudioPermission = uiState.hasAudioPermission,
+                        isAudioPermissionPermanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
+                        onSelectQuery = applySearchTerm,
+                        onRemoveQuery = viewModel::removeSearchHistoryItem,
+                        onClearAll = viewModel::clearSearchHistory,
+                        onRequestPermission = onRequestPermission,
+                        onOpenAppSettings = onOpenAppSettings,
                     )
-                    Spacer(modifier = Modifier.height(AstralSpacing.Md))
-                    Text(
-                        text = if (ytEnabled) "Pencarian terpadu lokal & online" else "Pencarian lokal instan",
-                        style = AstralTypography.TrackTitleLarge,
-                    )
-                    Spacer(modifier = Modifier.height(AstralSpacing.Xs))
-                    Text(
-                        text = if (ytEnabled) {
-                            "Temukan koleksi lokal dengan pencocokan cepat sekaligus katalog YouTube Music dalam satu kolom."
-                        } else {
-                            "Ketik judul lagu, nama artis, atau album dengan toleransi salah ketik ringan."
-                        },
-                        style = AstralTypography.SubtitleMeta,
-                    )
-                    if (!uiState.hasAudioPermission) {
-                        Spacer(modifier = Modifier.height(AstralSpacing.Lg))
-                        AstralSecondaryButton(
-                            text = if (uiState.isAudioPermissionPermanentlyDenied) {
-                                "Buka Pengaturan Izin Audio"
-                            } else {
-                                "Izinkan Akses Audio Lokal"
-                            },
-                            onClick = if (uiState.isAudioPermissionPermanentlyDenied) {
-                                onOpenAppSettings
-                            } else {
-                                onRequestPermission
-                            },
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(
+                                start = AstralSpacing.Xxl,
+                                end = AstralSpacing.Xxl,
+                                top = AstralSpacing.Lg,
+                                bottom = AstralSpacing.Lg + LocalAstralBottomBarPadding.current,
+                            ),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = AstralColors.TextSecondary,
+                            modifier = Modifier.size(36.dp),
                         )
+                        Spacer(modifier = Modifier.height(AstralSpacing.Md))
+                        Text(
+                            text = if (ytEnabled) "Pencarian terpadu lokal & online" else "Pencarian lokal instan",
+                            style = AstralTypography.TrackTitleLarge,
+                        )
+                        Spacer(modifier = Modifier.height(AstralSpacing.Xs))
+                        Text(
+                            text = if (ytEnabled) {
+                                "Temukan koleksi lokal sekaligus lagu, video, album, artis, dan playlist YouTube Music."
+                            } else {
+                                "Ketik judul lagu, nama artis, atau album dengan toleransi salah ketik ringan."
+                            },
+                            style = AstralTypography.SubtitleMeta,
+                        )
+                        if (!uiState.hasAudioPermission) {
+                            Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+                            AstralSecondaryButton(
+                                text = if (uiState.isAudioPermissionPermanentlyDenied) {
+                                    "Buka Pengaturan Izin Audio"
+                                } else {
+                                    "Izinkan Akses Audio Lokal"
+                                },
+                                onClick = if (uiState.isAudioPermissionPermanentlyDenied) {
+                                    onOpenAppSettings
+                                } else {
+                                    onRequestPermission
+                                },
+                            )
+                        }
                     }
                 }
             }
-            showLocalEmptyOnly || (results.isEmpty && ytSettledEmpty) -> {
+            showLocalEmptyOnly || (results.isEmpty && ytSettledEmpty && !showSuggestionsBlock) -> {
                 AstralEmptyState(
                     title = "Tidak ada kecocokan",
                     reason = "Tidak ditemukan hasil yang cocok dengan \"$query\".",
@@ -319,11 +373,46 @@ fun SearchScreen(
                 )
             }
             else -> {
+                val listState = rememberLazyListState()
+                LaunchedEffect(
+                    listState,
+                    selectedYtFilter,
+                    ytPage.continuationToken,
+                    ytSearchState.isLoadingMore,
+                    query,
+                ) {
+                    if (selectedYtFilter == YtSearchFilter.ALL || ytPage.continuationToken == null) {
+                        return@LaunchedEffect
+                    }
+                    snapshotFlow {
+                        val info = listState.layoutInfo
+                        (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
+                    }.collect { (lastIdx, totalCount) ->
+                        if (totalCount > 0 && lastIdx >= totalCount - 3 && !ytSearchState.isLoadingMore) {
+                            viewModel.loadMoreYtSearchResults()
+                        }
+                    }
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
                     verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
                 ) {
+                    if (showSuggestionsBlock) {
+                        item(key = "yt_suggestions_header") {
+                            SectionLabel(text = "SARAN PENCARIAN", isFirst = true)
+                        }
+                        items(
+                            items = searchSuggestions,
+                            key = { suggestion -> "yt_suggest:$suggestion" },
+                        ) { suggestion ->
+                            SearchSuggestionRow(
+                                text = suggestion,
+                                onClick = { applySearchTerm(suggestion) },
+                            )
+                        }
+                    }
                     if (!ytActionError.isNullOrBlank()) {
                         item(key = "yt_search_action_error") {
                             AstralSurfaceCard(
@@ -525,10 +614,82 @@ fun SearchScreen(
                                     }
                                 }
                             }
-                            else -> {
+                            selectedYtFilter == YtSearchFilter.ALL -> {
+                                var needFirstHeader = true
+                                if (liveYtTracks.isNotEmpty()) {
+                                    val isFirstSection = needFirstHeader
+                                    needFirstHeader = false
+                                    item(key = "yt_tracks_header") {
+                                        SectionLabel(
+                                            text = "LAGU YOUTUBE MUSIC (${liveYtTracks.size})",
+                                            isFirst = isFirstSection,
+                                        )
+                                    }
+                                    item(key = "yt_tracks_row") {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                        ) {
+                                            itemsIndexed(
+                                                items = liveYtTracks,
+                                                key = { index, track -> "yt_all_song:${index}:${track.id}" },
+                                            ) { index, track ->
+                                                SearchTrackMediaCard(
+                                                    track = track,
+                                                    isActive = track.id == activeTrackId,
+                                                    onClick = {
+                                                        viewModel.recordSearchQuery(query)
+                                                        focusManager.clearFocus()
+                                                        viewModel.playYtWithRadio(liveYtTracks, index, "PENCARIAN YT")
+                                                    },
+                                                    onMoreClick = { selectedTrackId = track.id },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (liveYtVideos.isNotEmpty()) {
+                                    val isFirstSection = needFirstHeader
+                                    needFirstHeader = false
+                                    item(key = "yt_videos_header") {
+                                        SectionLabel(
+                                            text = "VIDEO YOUTUBE MUSIC (${liveYtVideos.size})",
+                                            isFirst = isFirstSection,
+                                        )
+                                    }
+                                    item(key = "yt_videos_row") {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                        ) {
+                                            itemsIndexed(
+                                                items = liveYtVideos,
+                                                key = { index, track -> "yt_all_video:${index}:${track.id}" },
+                                            ) { index, track ->
+                                                SearchTrackMediaCard(
+                                                    track = track,
+                                                    isActive = track.id == activeTrackId,
+                                                    onClick = {
+                                                        viewModel.recordSearchQuery(query)
+                                                        focusManager.clearFocus()
+                                                        viewModel.playYtWithRadio(liveYtVideos, index, "PENCARIAN YT")
+                                                    },
+                                                    onMoreClick = { selectedTrackId = track.id },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if (ytPage.artists.isNotEmpty()) {
+                                    val isFirstSection = needFirstHeader
+                                    needFirstHeader = false
                                     item(key = "yt_artists_header") {
-                                        SectionLabel(text = "ARTIS YOUTUBE MUSIC (${ytPage.artists.size})", isFirst = true)
+                                        SectionLabel(
+                                            text = "ARTIS YOUTUBE MUSIC (${ytPage.artists.size})",
+                                            isFirst = isFirstSection,
+                                        )
                                     }
                                     item(key = "yt_artists_row") {
                                         LazyRow(
@@ -542,6 +703,7 @@ fun SearchScreen(
                                                 SearchYtArtistChip(
                                                     item = artistItem,
                                                     onClick = {
+                                                        viewModel.recordSearchQuery(query)
                                                         artistItem.browseId?.let(onOpenYtBrowse)
                                                     },
                                                 )
@@ -550,27 +712,29 @@ fun SearchScreen(
                                     }
                                 }
 
-                                val collectionItems = ytPage.albums + ytPage.playlists
-                                if (collectionItems.isNotEmpty()) {
-                                    item(key = "yt_collections_header") {
+                                if (ytPage.albums.isNotEmpty()) {
+                                    val isFirstSection = needFirstHeader
+                                    needFirstHeader = false
+                                    item(key = "yt_albums_header") {
                                         SectionLabel(
-                                            text = "ALBUM & PLAYLIST (${collectionItems.size})",
-                                            isFirst = ytPage.artists.isEmpty(),
+                                            text = "ALBUM YOUTUBE MUSIC (${ytPage.albums.size})",
+                                            isFirst = isFirstSection,
                                         )
                                     }
-                                    item(key = "yt_collections_row") {
+                                    item(key = "yt_albums_row") {
                                         LazyRow(
                                             contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
                                             horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
                                         ) {
                                             itemsIndexed(
-                                                items = collectionItems,
-                                                key = { idx, item -> "yt_col_${idx}_${item.id}" },
+                                                items = ytPage.albums,
+                                                key = { idx, item -> "yt_alb_${idx}_${item.id}" },
                                             ) { _, item ->
                                                 YtShelfMediaCard(
                                                     item = item,
                                                     isActive = false,
                                                     onClick = {
+                                                        viewModel.recordSearchQuery(query)
                                                         handleYtShelfItemClick(
                                                             item = item,
                                                             shelfTracks = liveYtTracks,
@@ -587,28 +751,129 @@ fun SearchScreen(
                                     }
                                 }
 
-                                if (liveYtTracks.isNotEmpty()) {
-                                    item(key = "yt_tracks_header") {
+                                if (ytPage.playlists.isNotEmpty()) {
+                                    val isFirstSection = needFirstHeader
+                                    item(key = "yt_playlists_header") {
                                         SectionLabel(
-                                            text = "LAGU YOUTUBE MUSIC (${liveYtTracks.size})",
-                                            isFirst = ytPage.artists.isEmpty() && collectionItems.isEmpty(),
+                                            text = "PLAYLIST YOUTUBE MUSIC (${ytPage.playlists.size})",
+                                            isFirst = isFirstSection,
+                                        )
+                                    }
+                                    item(key = "yt_playlists_row") {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = AstralSpacing.ScreenHorizontal),
+                                            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                                        ) {
+                                            itemsIndexed(
+                                                items = ytPage.playlists,
+                                                key = { idx, item -> "yt_pl_${idx}_${item.id}" },
+                                            ) { _, item ->
+                                                YtShelfMediaCard(
+                                                    item = item,
+                                                    isActive = false,
+                                                    onClick = {
+                                                        viewModel.recordSearchQuery(query)
+                                                        handleYtShelfItemClick(
+                                                            item = item,
+                                                            shelfTracks = liveYtTracks,
+                                                            shelfLabel = "PENCARIAN YT",
+                                                            favoriteIds = favoriteIds,
+                                                            onPlayTracks = viewModel::playYtTracks,
+                                                            onStartRadio = viewModel::startYtRadio,
+                                                            onOpenBrowse = onOpenYtBrowse,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            selectedYtFilter == YtSearchFilter.SONGS || selectedYtFilter == YtSearchFilter.VIDEOS -> {
+                                val verticalList = if (selectedYtFilter == YtSearchFilter.VIDEOS) {
+                                    liveYtVideos.ifEmpty { liveYtTracks }
+                                } else {
+                                    liveYtTracks.ifEmpty { liveYtVideos }
+                                }
+                                if (verticalList.isNotEmpty()) {
+                                    item(key = "yt_filtered_tracks_header") {
+                                        SectionLabel(
+                                            text = "${selectedYtFilter.label.uppercase()} YOUTUBE MUSIC (${verticalList.size})",
+                                            isFirst = true,
                                         )
                                     }
                                     itemsIndexed(
-                                        items = liveYtTracks,
-                                        key = { index, track -> "yt_search_track:${index}:${track.id}" },
+                                        items = verticalList,
+                                        key = { index, track -> "yt_vert_${selectedYtFilter.name}:${index}:${track.id}" },
                                         contentType = { _, _ -> "track_row" },
                                     ) { index, track ->
                                         TrackRow(
                                             track = track,
                                             isActiveTrack = track.id == activeTrackId,
                                             onClick = {
-                                                viewModel.playYtWithRadio(liveYtTracks, index, "PENCARIAN YT")
+                                                viewModel.recordSearchQuery(query)
+                                                focusManager.clearFocus()
+                                                viewModel.playYtWithRadio(verticalList, index, "PENCARIAN YT")
                                             },
                                             onToggleFavorite = { viewModel.toggleFavorite(track) },
                                             onMoreClick = { selectedTrackId = track.id },
                                         )
                                     }
+                                }
+                            }
+                            else -> {
+                                val browseItems = when (selectedYtFilter) {
+                                    YtSearchFilter.ALBUMS -> ytPage.albums
+                                    YtSearchFilter.ARTISTS -> ytPage.artists
+                                    YtSearchFilter.PLAYLISTS -> ytPage.playlists
+                                    else -> emptyList()
+                                }
+                                if (browseItems.isNotEmpty()) {
+                                    item(key = "yt_filtered_browse_header") {
+                                        SectionLabel(
+                                            text = "${selectedYtFilter.label.uppercase()} YOUTUBE MUSIC (${browseItems.size})",
+                                            isFirst = true,
+                                        )
+                                    }
+                                    itemsIndexed(
+                                        items = browseItems,
+                                        key = { idx, item -> "yt_vert_browse_${selectedYtFilter.name}_${idx}_${item.id}" },
+                                    ) { _, item ->
+                                        SearchYtBrowseRow(
+                                            item = item,
+                                            fallbackLabel = selectedYtFilter.label,
+                                            onClick = {
+                                                viewModel.recordSearchQuery(query)
+                                                handleYtShelfItemClick(
+                                                    item = item,
+                                                    shelfTracks = liveYtTracks,
+                                                    shelfLabel = "PENCARIAN YT",
+                                                    favoriteIds = favoriteIds,
+                                                    onPlayTracks = viewModel::playYtTracks,
+                                                    onStartRadio = viewModel::startYtRadio,
+                                                    onOpenBrowse = onOpenYtBrowse,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (ytSearchState.isLoadingMore) {
+                            item(key = "yt_search_loading_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = AstralSpacing.Md),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = AstralColors.ScrubberInactive,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                 }
                             }
                         }
@@ -621,12 +886,14 @@ fun SearchScreen(
     val selectedTrack = remember(
         selectedTrackId,
         ytSearchState.page.tracks,
+        ytSearchState.page.videos,
         uiState.searchResults.tracks,
         uiState.allTracks,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
             val found = ytSearchState.page.tracks.find { it.id == id }
+                ?: ytSearchState.page.videos.find { it.id == id }
                 ?: uiState.searchResults.tracks.find { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
             found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
@@ -635,8 +902,9 @@ fun SearchScreen(
     if (selectedTrack != null) {
         val isYt = selectedTrack.isYouTubeMusic
         val list = if (isYt) {
-            val ytList = ytSearchState.page.tracks.map { it.copy(isFavorite = it.id in favoriteIds) }
-            if (ytList.any { it.id == selectedTrack.id }) ytList else listOf(selectedTrack)
+            val ytCombined = (ytSearchState.page.tracks + ytSearchState.page.videos)
+                .map { it.copy(isFavorite = it.id in favoriteIds) }
+            if (ytCombined.any { it.id == selectedTrack.id }) ytCombined else listOf(selectedTrack)
         } else {
             uiState.searchResults.tracks.ifEmpty { uiState.allTracks }
         }
@@ -796,5 +1064,258 @@ private fun SearchAlbumTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun SearchHistoryList(
+    history: List<String>,
+    hasAudioPermission: Boolean,
+    isAudioPermissionPermanentlyDenied: Boolean,
+    onSelectQuery: (String) -> Unit,
+    onRemoveQuery: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
+    ) {
+        item(key = "history_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AstralSpacing.ScreenHorizontal),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "RIWAYAT PENCARIAN",
+                    style = AstralTypography.TechBadgeMono,
+                )
+                TextButton(
+                    onClick = onClearAll,
+                    modifier = Modifier.defaultMinSize(minHeight = AstralSpacing.MinTouchTarget),
+                ) {
+                    Text("Bersihkan semua", style = AstralTypography.TechBadgeMono)
+                }
+            }
+        }
+        items(
+            items = history,
+            key = { item -> "search_hist:$item" },
+        ) { item ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 50.dp)
+                    .clickable { onSelectQuery(item) }
+                    .padding(
+                        start = AstralSpacing.ScreenHorizontal,
+                        end = AstralSpacing.Xs,
+                        top = 4.dp,
+                        bottom = 4.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = AstralColors.TextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(AstralSpacing.Md))
+                Text(
+                    text = item,
+                    style = AstralTypography.TrackTitleList,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                AstralIconButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "Hapus riwayat $item",
+                    tint = AstralColors.TextSecondary,
+                    onClick = { onRemoveQuery(item) },
+                )
+            }
+        }
+        if (!hasAudioPermission) {
+            item(key = "history_permission_cta") {
+                Spacer(modifier = Modifier.height(AstralSpacing.Lg))
+                Box(modifier = Modifier.padding(horizontal = AstralSpacing.ScreenHorizontal)) {
+                    AstralSecondaryButton(
+                        text = if (isAudioPermissionPermanentlyDenied) {
+                            "Buka Pengaturan Izin Audio"
+                        } else {
+                            "Izinkan Akses Audio Lokal"
+                        },
+                        onClick = if (isAudioPermissionPermanentlyDenied) onOpenAppSettings else onRequestPermission,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSuggestionRow(
+    text: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp)
+            .clickable(onClick = onClick)
+            .padding(
+                horizontal = AstralSpacing.ScreenHorizontal,
+                vertical = 6.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = AstralColors.TextSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(AstralSpacing.Md))
+        Text(
+            text = text,
+            style = AstralTypography.SubtitleMeta.copy(color = AstralColors.TextPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SearchTrackMediaCard(
+    track: Track,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(AstralShapeTokens.SurfaceCorner)
+    val borderColor = if (isActive) MaterialTheme.colorScheme.primary else AstralColors.BorderSubtle
+    Surface(
+        modifier = Modifier
+            .width(154.dp)
+            .clip(shape)
+            .clickable(onClick = onClick),
+        color = AstralColors.Surface1,
+        shape = shape,
+        border = BorderStroke(AstralShapeTokens.HairlineStroke, borderColor),
+    ) {
+        Column(
+            modifier = Modifier.padding(AstralSpacing.Sm),
+            verticalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+        ) {
+            TrackArtworkThumbnail(
+                artworkUri = track.artworkUri,
+                contentDescription = track.title,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(130.dp),
+            )
+            Text(
+                text = track.title,
+                style = AstralTypography.TrackTitleList.copy(
+                    color = if (isActive) MaterialTheme.colorScheme.primary else AstralColors.TextPrimary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = track.artist,
+                style = AstralTypography.SubtitleMeta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                ) {
+                    if (track.isVideo) {
+                        Surface(
+                            color = AstralColors.Surface2.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(AstralShapeTokens.BadgeCorner),
+                            border = BorderStroke(AstralShapeTokens.HairlineStroke, AstralColors.BorderSubtle),
+                        ) {
+                            Text(
+                                text = "Video",
+                                style = AstralTypography.TechBadgeMono,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = track.formattedDuration(),
+                        style = AstralTypography.TechBadgeMono,
+                        maxLines = 1,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Opsi ${track.title}",
+                    tint = AstralColors.TextSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onMoreClick),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchYtBrowseRow(
+    item: YtShelfItem,
+    fallbackLabel: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 62.dp)
+            .clickable(onClick = onClick)
+            .padding(
+                horizontal = AstralSpacing.ScreenHorizontal,
+                vertical = 6.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TrackArtworkThumbnail(
+            artworkUri = item.artworkUrl,
+            contentDescription = item.title,
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(modifier = Modifier.width(AstralSpacing.Md))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = item.title,
+                style = AstralTypography.TrackTitleList,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = item.subtitle.ifBlank { fallbackLabel },
+                style = AstralTypography.SubtitleMeta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

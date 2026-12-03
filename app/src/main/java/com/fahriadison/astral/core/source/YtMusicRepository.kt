@@ -219,14 +219,64 @@ class YtMusicRepository(
         if (trimmed.isEmpty()) return@withContext Result.success(YtSearchPage())
         try {
             val raw = innerTube.search(queryText = trimmed, params = filter.params)
-            val parsed = InnerTubeParser.parseSearchPage(raw)
-            val enrichedTracks = enrichAndCacheBrowseTracks(parsed.tracks)
-            Result.success(parsed.copy(tracks = enrichedTracks))
+            val parsed = if (filter == YtSearchFilter.ALL) {
+                InnerTubeParser.parseSearchPage(raw)
+            } else {
+                // Filtered search pages can group tracks under a single video/song shelf.
+                InnerTubeParser.parseSearchPage(raw).let { page ->
+                    if (filter == YtSearchFilter.VIDEOS && page.tracks.isNotEmpty()) {
+                        page.copy(
+                            tracks = emptyList(),
+                            videos = (page.videos + page.tracks.map { it.copy(isVideo = true) })
+                                .distinctBy { it.id },
+                        )
+                    } else {
+                        page
+                    }
+                }
+            }
+            Result.success(enrichSearchPage(parsed))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun searchContinuation(
+        token: String,
+        filter: YtSearchFilter,
+    ): Result<YtSearchPage> = withContext(Dispatchers.IO) {
+        val cleanToken = token.trim()
+        if (cleanToken.isEmpty()) return@withContext Result.success(YtSearchPage())
+        try {
+            val raw = innerTube.search(queryText = "", params = null, continuation = cleanToken)
+            val parsed = InnerTubeParser.parseSearchContinuation(raw, filter)
+            Result.success(enrichSearchPage(parsed))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (!ytEnabled || trimmed.length < 2) return@withContext emptyList()
+        try {
+            val raw = innerTube.getSearchSuggestions(trimmed)
+            InnerTubeParser.parseSearchSuggestions(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun enrichSearchPage(page: YtSearchPage): YtSearchPage {
+        val enrichedTracks = enrichAndCacheBrowseTracks(page.tracks)
+        val enrichedVideos = enrichAndCacheBrowseTracks(page.videos)
+        return page.copy(tracks = enrichedTracks, videos = enrichedVideos)
     }
 
     suspend fun fetchBrowseDetail(browseId: String): Result<YtBrowseDetail> = withContext(Dispatchers.IO) {
