@@ -210,12 +210,14 @@ class AstralV091FeaturesTest {
 
         val page = InnerTubeParser.parseSearchPage(json.parseToJsonElement(raw).jsonObject)
 
-        assertEquals(3, page.tracks.size)
-        val top = page.tracks.first { it.id == "ytm:topVid1" }
+        // v0.9.2: videos live in their own bucket, songs stay in tracks.
+        assertEquals(1, page.tracks.size)
+        assertEquals(2, page.videos.size)
+        val top = page.videos.first { it.id == "ytm:topVid1" }
         assertTrue(top.isVideo)
         assertEquals(245_000L, top.durationMs)
 
-        val rowVideo = page.tracks.first { it.id == "ytm:rowVid2" }
+        val rowVideo = page.videos.first { it.id == "ytm:rowVid2" }
         assertTrue(rowVideo.isVideo)
         assertEquals("Artist B", rowVideo.artist)
         assertEquals(195_000L, rowVideo.durationMs)
