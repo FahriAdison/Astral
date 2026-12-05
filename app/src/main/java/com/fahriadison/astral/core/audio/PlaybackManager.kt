@@ -1275,7 +1275,7 @@ class PlaybackManager(
                     val speed = mc.playbackParameters.speed.takeIf { it > 0.1f }
                         ?: _playbackState.value.playbackSpeed.coerceAtLeast(0.5f)
                     val pollDelayMs = (120f / speed).roundToInt().coerceIn(60, 150)
-                    delay(pollDelayMs)
+                    delay(pollDelayMs.toLong())
                 }
             }
         }
