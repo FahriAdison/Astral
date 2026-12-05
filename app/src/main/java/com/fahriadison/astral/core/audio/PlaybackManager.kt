@@ -1727,7 +1727,7 @@ class PlaybackManager(
         }
         ioScope.launch {
             libraryRepository.recordPlay(track.id)
-            runCatching { preferencesRepository.recordTrackPlay(track.id, nowMs) }
+            runCatching { preferencesRepository.recordTrackPlay(track, nowMs) }
         }
     }
 

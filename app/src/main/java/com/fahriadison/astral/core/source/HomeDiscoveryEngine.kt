@@ -1,8 +1,12 @@
 package com.fahriadison.astral.core.source
 
 import androidx.compose.runtime.Immutable
+import com.fahriadison.astral.core.database.OnlineTrackEntity
+import com.fahriadison.astral.core.datastore.PlayHistorySnapshot
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.model.TrackSource
 import com.fahriadison.astral.core.model.YtHomeShelf
+import com.fahriadison.astral.core.model.YtSearchFilter
 import com.fahriadison.astral.core.model.YtSearchPage
 import java.time.Instant
 import java.time.ZoneId
@@ -20,6 +24,22 @@ data class PlayHistoryItem(
 data class HistoryTimeGroup(
     val label: String,
     val items: List<PlayHistoryItem>,
+)
+
+@Immutable
+data class SearchPaginationKey(
+    val query: String,
+    val filter: YtSearchFilter,
+    val params: String? = filter.params,
+    val generation: Long = 0L,
+)
+
+@Immutable
+data class SearchContinuationState(
+    val key: SearchPaginationKey? = null,
+    val mergedExtra: YtSearchPage? = null,
+    val consumedTokens: Set<String> = emptySet(),
+    val isLoadingMore: Boolean = false,
 )
 
 /**
@@ -114,20 +134,44 @@ object HomeDiscoveryEngine {
         timestamps: Map<String, Long>,
         favoriteIds: Set<String>,
         limit: Int = HISTORY_MAX_ITEMS,
+        snapshots: List<PlayHistorySnapshot> = emptyList(),
     ): List<PlayHistoryItem> {
-        if (timestamps.isEmpty() || limit <= 0) return emptyList()
+        if ((timestamps.isEmpty() && snapshots.isEmpty()) || limit <= 0) return emptyList()
         val byId = HashMap<String, Track>(localTracks.size + cachedOnline.size)
         cachedOnline.forEach { byId[it.id] = it }
         localTracks.forEach { byId[it.id] = it }
 
-        return timestamps.entries
+        val snapshotsById = snapshots.associateBy { it.trackId }
+        val mergedTimes = HashMap<String, Long>(timestamps.size + snapshots.size)
+        timestamps.forEach { (id, ts) ->
+            if (ts > 0L) mergedTimes[id] = ts
+        }
+        snapshots.forEach { snap ->
+            if (snap.playedAtEpochMs > (mergedTimes[snap.trackId] ?: 0L)) {
+                mergedTimes[snap.trackId] = snap.playedAtEpochMs
+            }
+        }
+
+        return mergedTimes.entries
             .asSequence()
             .filter { it.value > 0L }
             .sortedByDescending { it.value }
             .mapNotNull { (trackId, playedMs) ->
-                val track = byId[trackId] ?: return@mapNotNull null
+                val snap = snapshotsById[trackId]
+                val live = byId[trackId]
+                val resolvedTrack = when {
+                    live != null && snap != null -> live.copy(
+                        artworkUri = live.artworkUri?.takeIf { it.isNotBlank() } ?: snap.artworkUri,
+                        durationMs = if (live.durationMs > 0L) live.durationMs else snap.durationMs,
+                        isVideo = live.isVideo || snap.isVideo,
+                    )
+                    live != null -> live
+                    snap != null -> snap.toFallbackTrack()
+                    else -> null
+                } ?: return@mapNotNull null
+
                 PlayHistoryItem(
-                    track = track.withFavoriteState(favoriteIds),
+                    track = resolvedTrack.withFavoriteState(favoriteIds),
                     playedAtEpochMs = playedMs,
                 )
             }
@@ -173,6 +217,76 @@ object HomeDiscoveryEngine {
             artists = (base.artists + next.artists).distinctBy { it.browseId ?: it.id },
             playlists = (base.playlists + next.playlists).distinctBy { it.browseId ?: it.id },
             continuationToken = next.continuationToken,
+        )
+    }
+
+    fun beginContinuationRequest(
+        state: SearchContinuationState,
+        expectedKey: SearchPaginationKey,
+        token: String,
+    ): SearchContinuationState? {
+        if (token.isBlank() || state.isLoadingMore) return null
+        if (state.key != null && state.key != expectedKey) return null
+        if (token in state.consumedTokens) return null
+        return state.copy(
+            key = expectedKey,
+            consumedTokens = state.consumedTokens + token,
+            isLoadingMore = true,
+        )
+    }
+
+    fun applyContinuationResult(
+        state: SearchContinuationState,
+        expectedKey: SearchPaginationKey,
+        usedToken: String,
+        currentLiveKey: SearchPaginationKey,
+        nextPage: YtSearchPage,
+    ): SearchContinuationState {
+        if (expectedKey != currentLiveKey || state.key != expectedKey) {
+            return state.copy(isLoadingMore = false)
+        }
+        val nextTok = nextPage.continuationToken?.takeIf {
+            it.isNotBlank() && it != usedToken && it !in state.consumedTokens
+        }
+        val sanitizedNext = nextPage.copy(continuationToken = nextTok)
+        // Always merge (dedupes within-page and against previous extra pages).
+        val mergedExtra = mergeYtSearchPages(
+            state.mergedExtra ?: YtSearchPage(),
+            sanitizedNext,
+        )
+        return state.copy(
+            mergedExtra = mergedExtra,
+            isLoadingMore = false,
+        )
+    }
+
+    private fun PlayHistorySnapshot.toFallbackTrack(): Track? {
+        val online = isOnline || trackId.startsWith("ytm:") || uri.startsWith("astral://", ignoreCase = true)
+        if (!online && uri.isBlank()) {
+            // Local snapshot whose file no longer exists — nothing playable, drop entry.
+            return null
+        }
+        val resolvedUri = uri.ifBlank {
+            if (online) "astral://ytmusic/track/${trackId.removePrefix("ytm:")}" else ""
+        }
+        val resolvedSourceId = if (online || trackId.startsWith("ytm:")) {
+            OnlineTrackEntity.YT_MUSIC_SERVER_ID
+        } else {
+            "local"
+        }
+        return Track(
+            id = trackId,
+            sourceId = resolvedSourceId,
+            uri = resolvedUri,
+            title = title,
+            artist = artist,
+            album = album,
+            albumId = "hist:$trackId",
+            durationMs = durationMs,
+            folderPath = if (online) "YouTube Music" else "",
+            artworkUri = artworkUri,
+            source = if (online) TrackSource.ONLINE else TrackSource.LOCAL,
+            isVideo = isVideo,
         )
     }
 

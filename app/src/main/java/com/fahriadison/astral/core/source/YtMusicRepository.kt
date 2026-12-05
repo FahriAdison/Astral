@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 private data class CachedRadioQueue(
     val tracks: List<Track>,
@@ -67,6 +68,7 @@ class YtMusicRepository(
 
     private val appContext = context.applicationContext
     private val homeMutex = Mutex()
+    private val homeLoadGeneration = AtomicLong(0L)
     private val streamHydrationMutex = Mutex()
     private val repoScope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
@@ -108,105 +110,84 @@ class YtMusicRepository(
     }
 
     suspend fun loadHomeAndCharts(forceRefresh: Boolean = false) = withContext(Dispatchers.IO) {
-        val current = _homeFeed.value
-        if (!forceRefresh && current.hasLoadedOnce && current.shelves.isNotEmpty()) {
-            return@withContext
-        }
-        homeMutex.withLock {
+        val myGen = homeMutex.withLock {
             val latest = _homeFeed.value
             if (!forceRefresh && latest.hasLoadedOnce && latest.shelves.isNotEmpty()) {
-                return@withLock
+                return@withContext
             }
+            val gen = homeLoadGeneration.incrementAndGet()
             _homeFeed.value = latest.copy(isLoading = true, errorMessage = null)
-            try {
-                coroutineScope {
-                    val homeDef = async {
-                        runCatching { innerTube.browse("FEmusic_home") }
-                    }
-                    val chartsDef = async {
-                        runCatching {
-                            innerTube.browse("FEmusic_charts", params = "sgYPRkVtdXNpY19leHBsb3Jl")
-                        }
-                    }
-                    val releasesDef = async {
-                        runCatching { innerTube.browse("FEmusic_new_releases") }
-                    }
-
-                    val homeRes = homeDef.await()
-                    val chartsRes = chartsDef.await()
-                    val releasesRes = releasesDef.await()
-
-                    val homeShelvesRaw = homeRes.getOrNull()
-                        ?.let { InnerTubeParser.parseHomeShelves(it).first }
-                        .orEmpty()
-                    val chartsShelvesRaw = chartsRes.getOrNull()
-                        ?.let { InnerTubeParser.parseHomeShelves(it).first }
-                        .orEmpty()
-                    val releasesShelvesRaw = releasesRes.getOrNull()
-                        ?.let { InnerTubeParser.parseHomeShelves(it).first }
-                        .orEmpty()
-
-                    val anySucceeded = homeRes.isSuccess || chartsRes.isSuccess || releasesRes.isSuccess
-                    if (!anySucceeded) {
-                        val firstErr = homeRes.exceptionOrNull()
-                            ?: chartsRes.exceptionOrNull()
-                            ?: releasesRes.exceptionOrNull()
-                        throw (firstErr ?: IllegalStateException("Gagal memuat YouTube Music"))
-                    }
-
-                    val homeShelves = enrichShelvesWithCachedDurations(homeShelvesRaw)
-                    val chartsShelves = enrichShelvesWithCachedDurations(chartsShelvesRaw)
-                    val releasesShelves = enrichShelvesWithCachedDurations(releasesShelvesRaw)
-
-                    cachedHomeTracks = (homeShelves + chartsShelves + releasesShelves)
-                        .flatMap { it.items }
-                        .mapNotNull { InnerTubeParser.shelfItemToTrack(it) }
-                        .distinctBy { it.id }
-
-                    _homeFeed.value = YtHomeFeedState(
-                        isLoading = false,
-                        shelves = homeShelves,
-                        chartsShelves = chartsShelves,
-                        newReleaseShelves = releasesShelves,
-                        errorMessage = null,
-                        hasLoadedOnce = true,
-                    )
+            gen
+        }
+        try {
+            val (homeRes, chartsRes, releasesRes) = coroutineScope {
+                val homeDef = async {
+                    runCatching { innerTube.browse("FEmusic_home") }
                 }
-            } catch (e: CancellationException) {
-                _homeFeed.value = _homeFeed.value.copy(isLoading = false)
-                throw e
-            } catch (e: Exception) {
-                _homeFeed.value = _homeFeed.value.copy(
-                    isLoading = false,
-                    errorMessage = e.message ?: "Gagal memuat beranda YouTube Music",
-                )
+                val chartsDef = async {
+                    runCatching {
+                        innerTube.browse("FEmusic_charts", params = "sgYPRkVtdXNpY19leHBsb3Jl")
+                    }
+                }
+                val releasesDef = async {
+                    runCatching { innerTube.browse("FEmusic_new_releases") }
+                }
+                Triple(homeDef.await(), chartsDef.await(), releasesDef.await())
             }
-        }
-    }
 
-    suspend fun loadTrendingCharts(forceRefresh: Boolean = false) = withContext(Dispatchers.IO) {
-        if (!ytEnabled) return@withContext
-        val current = _homeFeed.value
-        if (!forceRefresh && current.chartsShelves.isNotEmpty()) {
-            return@withContext
-        }
-        homeMutex.withLock {
-            val latest = _homeFeed.value
-            if (!forceRefresh && latest.chartsShelves.isNotEmpty()) {
-                return@withLock
+            val homeShelvesRaw = homeRes.getOrNull()
+                ?.let { InnerTubeParser.parseHomeShelves(it).first }
+                .orEmpty()
+            val chartsShelvesRaw = chartsRes.getOrNull()
+                ?.let { InnerTubeParser.parseHomeShelves(it).first }
+                .orEmpty()
+            val releasesShelvesRaw = releasesRes.getOrNull()
+                ?.let { InnerTubeParser.parseHomeShelves(it).first }
+                .orEmpty()
+
+            val anySucceeded = homeRes.isSuccess || chartsRes.isSuccess || releasesRes.isSuccess
+            if (!anySucceeded) {
+                val firstErr = homeRes.exceptionOrNull()
+                    ?: chartsRes.exceptionOrNull()
+                    ?: releasesRes.exceptionOrNull()
+                throw (firstErr ?: IllegalStateException("Gagal memuat YouTube Music"))
             }
-            try {
-                val chartsJson = innerTube.browse("FEmusic_charts", params = "sgYPRkVtdXNpY19leHBsb3Jl")
-                val rawCharts = InnerTubeParser.parseHomeShelves(chartsJson).first
-                val chartsShelves = enrichShelvesWithCachedDurations(rawCharts)
-                _homeFeed.value = _homeFeed.value.copy(
+
+            val homeShelves = enrichShelvesWithCachedDurations(homeShelvesRaw)
+            val chartsShelves = enrichShelvesWithCachedDurations(chartsShelvesRaw)
+            val releasesShelves = enrichShelvesWithCachedDurations(releasesShelvesRaw)
+            val mergedHomeTracks = (homeShelves + chartsShelves + releasesShelves)
+                .flatMap { it.items }
+                .mapNotNull { InnerTubeParser.shelfItemToTrack(it) }
+                .distinctBy { it.id }
+
+            homeMutex.withLock {
+                if (homeLoadGeneration.get() != myGen) return@withLock
+                cachedHomeTracks = mergedHomeTracks
+                _homeFeed.value = YtHomeFeedState(
+                    isLoading = false,
+                    shelves = homeShelves,
                     chartsShelves = chartsShelves,
+                    newReleaseShelves = releasesShelves,
+                    errorMessage = null,
                     hasLoadedOnce = true,
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Keep existing shelves untouched if charts endpoint transiently fails.
+            }
+        } catch (e: CancellationException) {
+            homeMutex.withLock {
+                if (homeLoadGeneration.get() == myGen) {
+                    _homeFeed.value = _homeFeed.value.copy(isLoading = false)
+                }
+            }
+            throw e
+        } catch (e: Exception) {
+            homeMutex.withLock {
+                if (homeLoadGeneration.get() == myGen) {
+                    _homeFeed.value = _homeFeed.value.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "Gagal memuat beranda YouTube Music",
+                    )
+                }
             }
         }
     }

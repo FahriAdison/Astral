@@ -374,21 +374,29 @@ fun SearchScreen(
             }
             else -> {
                 val listState = rememberLazyListState()
+                val settledToken = ytPage.continuationToken?.takeIf {
+                    selectedYtFilter != YtSearchFilter.ALL &&
+                        query == searchFieldValue.text.trim() &&
+                        ytSearchState.query == query &&
+                        ytSearchState.filter == selectedYtFilter &&
+                        !ytSearchState.isLoading
+                }
                 LaunchedEffect(
                     listState,
                     selectedYtFilter,
-                    ytPage.continuationToken,
+                    ytSearchState.generation,
+                    settledToken,
                     ytSearchState.isLoadingMore,
                     query,
                 ) {
-                    if (selectedYtFilter == YtSearchFilter.ALL || ytPage.continuationToken == null) {
+                    if (settledToken == null || ytSearchState.isLoadingMore) {
                         return@LaunchedEffect
                     }
                     snapshotFlow {
                         val info = listState.layoutInfo
                         (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
                     }.collect { (lastIdx, totalCount) ->
-                        if (totalCount > 0 && lastIdx >= totalCount - 3 && !ytSearchState.isLoadingMore) {
+                        if (totalCount > 0 && lastIdx >= totalCount - 3) {
                             viewModel.loadMoreYtSearchResults()
                         }
                     }

@@ -50,6 +50,8 @@ import com.fahriadison.astral.core.source.HomeDiscoveryEngine
 import com.fahriadison.astral.core.source.LibraryGrouping
 import com.fahriadison.astral.core.source.LibraryRepository
 import com.fahriadison.astral.core.source.OnlineSourceRepository
+import com.fahriadison.astral.core.source.SearchContinuationState
+import com.fahriadison.astral.core.source.SearchPaginationKey
 import com.fahriadison.astral.core.source.YtHomeFeedState
 import com.fahriadison.astral.core.source.YtMusicRepository
 import com.fahriadison.astral.core.updater.ApkInstallLaunchResult
@@ -80,6 +82,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class AstralUiState(
@@ -169,6 +172,7 @@ data class YtSearchUiState(
     val page: YtSearchPage = YtSearchPage(),
     val errorMessage: String? = null,
     val hasSearched: Boolean = false,
+    val generation: Long = 0L,
 )
 
 @Immutable
@@ -243,8 +247,9 @@ class AstralViewModel(
     private var ytSearchContinuationJob: Job? = null
     private val _quickPicksRelatedTracks = MutableStateFlow<List<Track>>(emptyList())
     private val _isHomeRefreshing = MutableStateFlow(false)
-    private val _ytSearchExtraPages = MutableStateFlow<Pair<String, YtSearchPage>?>(null)
-    private val _isLoadingMoreYtSearch = MutableStateFlow(false)
+    private val ytSearchGeneration = AtomicLong(0L)
+    private val suggestionGeneration = AtomicLong(0L)
+    private val _ytSearchContinuation = MutableStateFlow(SearchContinuationState())
 
     private val controls = MutableStateFlow(
         LocalUiControls(
@@ -378,7 +383,8 @@ class AstralViewModel(
     val playHistoryGroups: StateFlow<List<HistoryTimeGroup>> = combine(
         librarySnapshotFlow,
         mergedPlayTimestampsFlow,
-    ) { lib, timestamps ->
+        preferencesRepository.playHistorySnapshotsFlow,
+    ) { lib, timestamps, snapshots ->
         val favoriteIds = lib.favorites.mapTo(HashSet()) { it.id }
         val items = HomeDiscoveryEngine.buildPlayHistoryItems(
             localTracks = lib.allTracks,
@@ -386,6 +392,7 @@ class AstralViewModel(
             timestamps = timestamps,
             favoriteIds = favoriteIds,
             limit = HomeDiscoveryEngine.HISTORY_MAX_ITEMS,
+            snapshots = snapshots,
         )
         HomeDiscoveryEngine.groupPlayHistory(items)
     }
@@ -411,8 +418,12 @@ class AstralViewModel(
             if (!ytEnabled || query.length < 2) {
                 flowOf(emptyList())
             } else {
+                val expectedGen = suggestionGeneration.get()
                 flow {
-                    emit(ytMusicRepository.fetchSearchSuggestions(query))
+                    val suggestions = ytMusicRepository.fetchSearchSuggestions(query)
+                    val stillFresh = suggestionGeneration.get() == expectedGen &&
+                        instantSearchQueryFlow.value.trim() == query
+                    emit(if (stillFresh) suggestions else emptyList())
                 }
             }
         }
@@ -437,8 +448,8 @@ class AstralViewModel(
     }
         .flatMapLatest { (query, filter, ytEnabled) ->
             ytSearchContinuationJob?.cancel()
-            _ytSearchExtraPages.value = null
-            _isLoadingMoreYtSearch.value = false
+            _ytSearchContinuation.value = SearchContinuationState()
+            val expectedGen = ytSearchGeneration.get()
             if (!ytEnabled || query.length < 2) {
                 flowOf(
                     YtSearchUiState(
@@ -448,6 +459,7 @@ class AstralViewModel(
                         page = YtSearchPage(),
                         errorMessage = null,
                         hasSearched = false,
+                        generation = expectedGen,
                     ),
                 )
             } else {
@@ -460,9 +472,16 @@ class AstralViewModel(
                             page = YtSearchPage(),
                             errorMessage = null,
                             hasSearched = false,
+                            generation = expectedGen,
                         ),
                     )
                     val result = ytMusicRepository.searchUnified(query, filter)
+                    if (ytSearchGeneration.get() != expectedGen ||
+                        instantSearchQueryFlow.value.trim() != query ||
+                        _ytSearchFilter.value != filter
+                    ) {
+                        return@flow
+                    }
                     val page = result.getOrNull()
                     if (page == null) {
                         val error = result.exceptionOrNull()
@@ -474,6 +493,7 @@ class AstralViewModel(
                                 page = YtSearchPage(),
                                 errorMessage = error?.message ?: "Gagal mencari di YouTube Music",
                                 hasSearched = true,
+                                generation = expectedGen,
                             ),
                         )
                         return@flow
@@ -486,6 +506,7 @@ class AstralViewModel(
                             page = page,
                             errorMessage = null,
                             hasSearched = true,
+                            generation = expectedGen,
                         ),
                     )
                     var currentTracks = page.tracks
@@ -514,6 +535,7 @@ class AstralViewModel(
                                     page = page.copy(tracks = currentTracks, videos = currentVideos),
                                     errorMessage = null,
                                     hasSearched = true,
+                                    generation = expectedGen,
                                 ),
                             )
                         }
@@ -535,6 +557,7 @@ class AstralViewModel(
                                                     page = page.copy(tracks = currentTracks, videos = currentVideos),
                                                     errorMessage = null,
                                                     hasSearched = true,
+                                                    generation = expectedGen,
                                                 ),
                                             )
                                         }
@@ -553,18 +576,23 @@ class AstralViewModel(
 
     val ytSearchState: StateFlow<YtSearchUiState> = combine(
         baseYtSearchFlow,
-        _ytSearchExtraPages,
-        _isLoadingMoreYtSearch,
-    ) { base, extraPair, isLoadingMore ->
-        val searchKey = "${base.query}|${base.filter.name}"
-        val mergedPage = if (extraPair != null && extraPair.first == searchKey) {
-            HomeDiscoveryEngine.mergeYtSearchPages(base.page, extraPair.second)
+        _ytSearchContinuation,
+    ) { base, continuation ->
+        val baseKey = SearchPaginationKey(
+            query = base.query,
+            filter = base.filter,
+            params = base.filter.params,
+            generation = base.generation,
+        )
+        val mergedPage = if (continuation.key == baseKey && continuation.mergedExtra != null) {
+            HomeDiscoveryEngine.mergeYtSearchPages(base.page, continuation.mergedExtra)
         } else {
             base.page
         }
+        val loadingMore = continuation.isLoadingMore && continuation.key == baseKey
         base.copy(
             page = mergedPage,
-            isLoadingMore = isLoadingMore && extraPair?.first == searchKey || isLoadingMore && base.query.isNotEmpty(),
+            isLoadingMore = loadingMore,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -832,7 +860,13 @@ class AstralViewModel(
     }
 
     fun updateInstantSearchQuery(query: String) {
+        val prevTrimmed = instantSearchQueryFlow.value.trim()
+        val nextTrimmed = query.trim()
         instantSearchQueryFlow.value = query
+        if (prevTrimmed != nextTrimmed) {
+            suggestionGeneration.incrementAndGet()
+            resetYtSearchPagination()
+        }
     }
 
     fun updateSortOrder(order: TrackSortOrder) {
@@ -1240,39 +1274,75 @@ class AstralViewModel(
     }
 
     fun selectYtSearchFilter(filter: YtSearchFilter) {
-        _ytSearchFilter.value = filter
+        if (_ytSearchFilter.value != filter) {
+            _ytSearchFilter.value = filter
+            resetYtSearchPagination()
+        }
     }
 
     fun retryYtSearch() {
+        resetYtSearchPagination()
         ytSearchRetryTrigger.update { it + 1 }
+    }
+
+    private fun currentSearchPaginationKey(): SearchPaginationKey {
+        val filter = _ytSearchFilter.value
+        return SearchPaginationKey(
+            query = instantSearchQueryFlow.value.trim(),
+            filter = filter,
+            params = filter.params,
+            generation = ytSearchGeneration.get(),
+        )
+    }
+
+    private fun resetYtSearchPagination() {
+        ytSearchGeneration.incrementAndGet()
+        ytSearchContinuationJob?.cancel()
+        _ytSearchContinuation.value = SearchContinuationState()
     }
 
     fun loadMoreYtSearchResults() {
         val snap = ytSearchState.value
         val token = snap.page.continuationToken?.takeIf { it.isNotBlank() } ?: return
-        if (snap.isLoading || snap.isLoadingMore || _isLoadingMoreYtSearch.value) return
-        val searchKey = "${snap.query}|${snap.filter.name}"
+        if (snap.isLoading || snap.isLoadingMore) return
+
+        val expectedKey = SearchPaginationKey(
+            query = snap.query,
+            filter = snap.filter,
+            params = snap.filter.params,
+            generation = snap.generation,
+        )
+        if (expectedKey != currentSearchPaginationKey()) return
+
+        val nextContState = HomeDiscoveryEngine.beginContinuationRequest(
+            state = _ytSearchContinuation.value,
+            expectedKey = expectedKey,
+            token = token,
+        ) ?: return
+        _ytSearchContinuation.value = nextContState
+
         ytSearchContinuationJob?.cancel()
         ytSearchContinuationJob = viewModelScope.launch {
-            _isLoadingMoreYtSearch.value = true
             try {
-                val result = ytMusicRepository.searchContinuation(token, snap.filter)
-                result.onSuccess { nextPage ->
-                    val currentState = ytSearchState.value
-                    if ("${currentState.query}|${currentState.filter.name}" == searchKey) {
-                        val existingExtra = _ytSearchExtraPages.value
-                            ?.takeIf { it.first == searchKey }
-                            ?.second
-                        val mergedExtra = if (existingExtra != null) {
-                            HomeDiscoveryEngine.mergeYtSearchPages(existingExtra, nextPage)
-                        } else {
-                            nextPage
-                        }
-                        _ytSearchExtraPages.value = searchKey to mergedExtra
+                val result = ytMusicRepository.searchContinuation(token, expectedKey.filter)
+                val nextPage = result.getOrNull()
+                val liveKey = currentSearchPaginationKey()
+                _ytSearchContinuation.update { cur ->
+                    if (nextPage == null) {
+                        cur.copy(isLoadingMore = false)
+                    } else {
+                        HomeDiscoveryEngine.applyContinuationResult(
+                            state = cur,
+                            expectedKey = expectedKey,
+                            usedToken = token,
+                            currentLiveKey = liveKey,
+                            nextPage = nextPage,
+                        )
                     }
                 }
-            } finally {
-                _isLoadingMoreYtSearch.value = false
+            } catch (e: CancellationException) {
+                _ytSearchContinuation.update { it.copy(isLoadingMore = false) }
+                throw e
             }
         }
     }
@@ -1365,13 +1435,13 @@ class AstralViewModel(
      * to avoid heavy startup network bursts while wiring pull-to-refresh cleanly.
      */
     fun refreshHomeDiscovery(forceRefresh: Boolean = true) {
+        if (forceRefresh && controls.value.hasAudioPermission) {
+            rescanLibrary()
+        }
         homeDiscoveryJob?.cancel()
         homeDiscoveryJob = viewModelScope.launch {
             if (forceRefresh) {
                 _isHomeRefreshing.value = true
-                if (controls.value.hasAudioPermission) {
-                    rescanLibrary()
-                }
             }
             try {
                 val ytEnabled = uiPreferencesFlow.first().ytMusicEnabled

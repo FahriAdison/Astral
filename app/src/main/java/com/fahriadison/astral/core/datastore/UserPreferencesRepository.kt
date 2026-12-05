@@ -27,6 +27,7 @@ import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
+import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.YtResolvedStream
 import com.fahriadison.astral.core.source.AstralBackupPreferences
 import com.fahriadison.astral.core.source.AudioFileFilter
@@ -34,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -43,6 +45,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Serializable
@@ -52,8 +56,27 @@ data class PersistedYtStreamEntry(
     val stream: YtResolvedStream,
 )
 
+@Serializable
+data class PlayHistorySnapshot(
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String = "YouTube Music",
+    val artworkUri: String? = null,
+    val durationMs: Long = 0L,
+    val isVideo: Boolean = false,
+    val isOnline: Boolean = false,
+    val uri: String = "",
+    val playedAtEpochMs: Long = 0L,
+)
+
 private val Context.astralDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "astral_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
+
+private val Context.searchHistoryDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "astral_search_history",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
@@ -61,70 +84,76 @@ class UserPreferencesRepository(context: Context) {
 
     private val appContext = context.applicationContext
     private val dataStore = appContext.astralDataStore
+    private val searchHistoryStore = appContext.searchHistoryDataStore
     private val json by lazy { Json { ignoreUnknownKeys = true } }
 
-    val preferences: Flow<UserPreferences> = dataStore.data
-        .catch { exception ->
+    val preferences: Flow<UserPreferences> = combine(
+        dataStore.data.catch { exception ->
             if (exception is CancellationException) throw exception
             emit(emptyPreferences())
+        },
+        searchHistoryStore.data.catch { exception ->
+            if (exception is CancellationException) throw exception
+            emit(emptyPreferences())
+        },
+    ) { prefs, historyPrefs ->
+        try {
+            val rawHistory = historyPrefs[Keys.SEARCH_HISTORY_JSON] ?: prefs[Keys.SEARCH_HISTORY_JSON]
+            UserPreferences(
+                visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
+                fontScale = decodeFontScale(prefs[Keys.FONT_SCALE]),
+                usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
+                dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
+                fullScreenArtworkBackdrop = prefs[Keys.FULLSCREEN_ARTWORK_BACKDROP] ?: true,
+                customPlayerBackdropUri = prefs[Keys.CUSTOM_PLAYER_BACKDROP_URI],
+                customAppWallpaperUri = prefs[Keys.CUSTOM_APP_WALLPAPER_URI],
+                hasRequestedAudioPermission = prefs[Keys.HAS_REQUESTED_AUDIO_PERMISSION] ?: false,
+                minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
+                includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
+                excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
+                pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
+                rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
+                lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
+                lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
+                lastQueueTiers = decodeQueueTiers(prefs[Keys.LAST_QUEUE_TIERS_JSON]),
+                lastOriginalQueueTiers = decodeQueueTiers(prefs[Keys.LAST_ORIGINAL_QUEUE_TIERS_JSON]),
+                lastQueueIndex = prefs[Keys.LAST_QUEUE_INDEX] ?: 0,
+                lastTrackId = prefs[Keys.LAST_TRACK_ID],
+                lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
+                lastShuffleEnabled = prefs[Keys.LAST_SHUFFLE_ENABLED] ?: false,
+                lastRepeatMode = decodeRepeatMode(prefs[Keys.LAST_REPEAT_MODE]),
+                lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
+                lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
+                eqConfig = decodeEqConfig(prefs),
+                customEqPresets = decodeCustomEqPresets(prefs[Keys.CUSTOM_EQ_PRESETS_JSON]),
+                audioBoostPercent = (prefs[Keys.AUDIO_BOOST_PERCENT] ?: 100).coerceIn(100, 200),
+                replayGainEnabled = prefs[Keys.REPLAY_GAIN_ENABLED] ?: false,
+                replayGainMode = decodeReplayGainMode(prefs[Keys.REPLAY_GAIN_MODE]),
+                playbackSpeed = snapPlaybackSpeed(prefs[Keys.PLAYBACK_SPEED] ?: 1.0f),
+                preservePitch = prefs[Keys.PRESERVE_PITCH] ?: true,
+                skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED] ?: false,
+                totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
+                usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
+                onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
+                ytMusicEnabled = prefs[Keys.YT_MUSIC_ENABLED] ?: true,
+                ytAudioQualityWifi = decodeStreamQuality(
+                    prefs[Keys.YT_AUDIO_QUALITY_WIFI],
+                    StreamAudioQuality.HIGH,
+                ),
+                ytAudioQualityCellular = decodeStreamQuality(
+                    prefs[Keys.YT_AUDIO_QUALITY_CELLULAR],
+                    StreamAudioQuality.MEDIUM,
+                ),
+                saveSearchHistory = prefs[Keys.SAVE_SEARCH_HISTORY] ?: true,
+                searchHistory = decodeQueue(rawHistory),
+                ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION],
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            UserPreferences()
         }
-        .map { prefs ->
-            try {
-                UserPreferences(
-                    visualStyle = decodeVisualStyle(prefs[Keys.VISUAL_STYLE]),
-                    fontScale = decodeFontScale(prefs[Keys.FONT_SCALE]),
-                    usePureBlack = prefs[Keys.USE_PURE_BLACK] ?: false,
-                    dynamicArtworkAccent = prefs[Keys.DYNAMIC_ARTWORK_ACCENT] ?: true,
-                    fullScreenArtworkBackdrop = prefs[Keys.FULLSCREEN_ARTWORK_BACKDROP] ?: true,
-                    customPlayerBackdropUri = prefs[Keys.CUSTOM_PLAYER_BACKDROP_URI],
-                    customAppWallpaperUri = prefs[Keys.CUSTOM_APP_WALLPAPER_URI],
-                    hasRequestedAudioPermission = prefs[Keys.HAS_REQUESTED_AUDIO_PERMISSION] ?: false,
-                    minDurationSeconds = prefs[Keys.MIN_DURATION_SECONDS] ?: 15,
-                    includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
-                    excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
-                    pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
-                    rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
-                    lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
-                    lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
-                    lastQueueTiers = decodeQueueTiers(prefs[Keys.LAST_QUEUE_TIERS_JSON]),
-                    lastOriginalQueueTiers = decodeQueueTiers(prefs[Keys.LAST_ORIGINAL_QUEUE_TIERS_JSON]),
-                    lastQueueIndex = prefs[Keys.LAST_QUEUE_INDEX] ?: 0,
-                    lastTrackId = prefs[Keys.LAST_TRACK_ID],
-                    lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
-                    lastShuffleEnabled = prefs[Keys.LAST_SHUFFLE_ENABLED] ?: false,
-                    lastRepeatMode = decodeRepeatMode(prefs[Keys.LAST_REPEAT_MODE]),
-                    lastSourceLabel = prefs[Keys.LAST_SOURCE_LABEL] ?: "LIBRARY",
-                    lastScanEpochMs = prefs[Keys.LAST_SCAN_EPOCH_MS] ?: 0L,
-                    eqConfig = decodeEqConfig(prefs),
-                    customEqPresets = decodeCustomEqPresets(prefs[Keys.CUSTOM_EQ_PRESETS_JSON]),
-                    audioBoostPercent = (prefs[Keys.AUDIO_BOOST_PERCENT] ?: 100).coerceIn(100, 200),
-                    replayGainEnabled = prefs[Keys.REPLAY_GAIN_ENABLED] ?: false,
-                    replayGainMode = decodeReplayGainMode(prefs[Keys.REPLAY_GAIN_MODE]),
-                    playbackSpeed = snapPlaybackSpeed(prefs[Keys.PLAYBACK_SPEED] ?: 1.0f),
-                    preservePitch = prefs[Keys.PRESERVE_PITCH] ?: true,
-                    skipSilenceEnabled = prefs[Keys.SKIP_SILENCE_ENABLED] ?: false,
-                    totalListenedMs = prefs[Keys.TOTAL_LISTENED_MS] ?: 0L,
-                    usbDacBitPerfectEnabled = prefs[Keys.USB_DAC_BIT_PERFECT] ?: false,
-                    onlineLyricsEnabled = prefs[Keys.ONLINE_LYRICS_ENABLED] ?: true,
-                    ytMusicEnabled = prefs[Keys.YT_MUSIC_ENABLED] ?: true,
-                    ytAudioQualityWifi = decodeStreamQuality(
-                        prefs[Keys.YT_AUDIO_QUALITY_WIFI],
-                        StreamAudioQuality.HIGH,
-                    ),
-                    ytAudioQualityCellular = decodeStreamQuality(
-                        prefs[Keys.YT_AUDIO_QUALITY_CELLULAR],
-                        StreamAudioQuality.MEDIUM,
-                    ),
-                    saveSearchHistory = prefs[Keys.SAVE_SEARCH_HISTORY] ?: true,
-                    searchHistory = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON]),
-                    ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION],
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                UserPreferences()
-            }
-        }
+    }
 
     val eqConfigFlow: Flow<EqConfig> = preferences
         .map { it.eqConfig }
@@ -140,6 +169,14 @@ class UserPreferencesRepository(context: Context) {
             emit(emptyPreferences())
         }
         .map { prefs -> decodeTrackLastPlayed(prefs[Keys.TRACK_LAST_PLAYED_JSON]) }
+        .distinctUntilChanged()
+
+    val playHistorySnapshotsFlow: Flow<List<PlayHistorySnapshot>> = dataStore.data
+        .catch { exception ->
+            if (exception is CancellationException) throw exception
+            emit(emptyPreferences())
+        }
+        .map { prefs -> decodePlayHistorySnapshots(prefs[Keys.PLAY_HISTORY_SNAPSHOTS_JSON]) }
         .distinctUntilChanged()
 
     suspend fun setVisualStyle(style: AstralVisualStyle) {
@@ -580,6 +617,7 @@ class UserPreferencesRepository(context: Context) {
     suspend fun recordTrackPlay(
         trackId: String,
         playedAtEpochMs: Long = System.currentTimeMillis(),
+        snapshot: PlayHistorySnapshot? = null,
     ) {
         if (trackId.isBlank() || playedAtEpochMs <= 0L) return
         dataStore.edit { prefs ->
@@ -594,7 +632,35 @@ class UserPreferencesRepository(context: Context) {
                 current
             }
             prefs[Keys.TRACK_LAST_PLAYED_JSON] = json.encodeToString(trimmed)
+
+            if (snapshot != null) {
+                val existingSnapshots = decodePlayHistorySnapshots(prefs[Keys.PLAY_HISTORY_SNAPSHOTS_JSON])
+                val updatedSnapshots = (
+                    listOf(snapshot.copy(playedAtEpochMs = playedAtEpochMs)) +
+                        existingSnapshots.filterNot { it.trackId == snapshot.trackId }
+                    ).take(MAX_PLAY_HISTORY_SNAPSHOTS)
+                prefs[Keys.PLAY_HISTORY_SNAPSHOTS_JSON] = json.encodeToString(updatedSnapshots)
+            }
         }
+    }
+
+    suspend fun recordTrackPlay(
+        track: Track,
+        playedAtEpochMs: Long = System.currentTimeMillis(),
+    ) {
+        val snap = PlayHistorySnapshot(
+            trackId = track.id,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            artworkUri = track.artworkUri,
+            durationMs = track.durationMs,
+            isVideo = track.isVideo,
+            isOnline = track.isOnline,
+            uri = track.uri,
+            playedAtEpochMs = playedAtEpochMs,
+        )
+        recordTrackPlay(trackId = track.id, playedAtEpochMs = playedAtEpochMs, snapshot = snap)
     }
 
     private fun decodeTrackLastPlayed(raw: String?): Map<String, Long> {
@@ -602,30 +668,50 @@ class UserPreferencesRepository(context: Context) {
         return runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrDefault(emptyMap())
     }
 
+    private fun decodePlayHistorySnapshots(raw: String?): List<PlayHistorySnapshot> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<PlayHistorySnapshot>>(raw) }.getOrDefault(emptyList())
+    }
+
     suspend fun setSaveSearchHistory(enabled: Boolean) {
         dataStore.edit { it[Keys.SAVE_SEARCH_HISTORY] = enabled }
     }
 
     suspend fun addSearchHistoryQuery(rawQuery: String) {
-        val clean = rawQuery.trim()
-        if (clean.length < 2) return
-        dataStore.edit { prefs ->
-            if (!(prefs[Keys.SAVE_SEARCH_HISTORY] ?: true)) return@edit
-            val current = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON])
+        val clean = normalizeSearchHistoryDisplay(rawQuery)
+        if (normalizeSearchHistoryKey(clean).length < 2) return
+        val mainPrefs = runCatching { dataStore.data.first() }.getOrNull()
+        val legacyRaw = mainPrefs?.get(Keys.SEARCH_HISTORY_JSON)
+        searchHistoryStore.edit { prefs ->
+            // Re-check the toggle inside edit to close the read-write race window.
+            val saveEnabled = runCatching { dataStore.data.first() }.getOrNull()
+                ?.get(Keys.SAVE_SEARCH_HISTORY) ?: true
+            if (!saveEnabled) return@edit
+            val current = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON] ?: legacyRaw)
             val updated = updateSearchHistoryLru(current, clean, MAX_SEARCH_HISTORY)
             prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(updated)
+        }
+        if (legacyRaw != null) {
+            dataStore.edit { it.remove(Keys.SEARCH_HISTORY_JSON) }
         }
     }
 
     suspend fun removeSearchHistoryQuery(query: String) {
-        dataStore.edit { prefs ->
-            val updated = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON])
-                .filterNot { it.equals(query, ignoreCase = true) }
+        val targetKey = normalizeSearchHistoryKey(query)
+        if (targetKey.isEmpty()) return
+        val legacyRaw = runCatching { dataStore.data.first()[Keys.SEARCH_HISTORY_JSON] }.getOrNull()
+        searchHistoryStore.edit { prefs ->
+            val updated = decodeQueue(prefs[Keys.SEARCH_HISTORY_JSON] ?: legacyRaw)
+                .filterNot { normalizeSearchHistoryKey(it) == targetKey }
             prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(updated)
+        }
+        if (legacyRaw != null) {
+            dataStore.edit { it.remove(Keys.SEARCH_HISTORY_JSON) }
         }
     }
 
     suspend fun clearSearchHistory() {
+        searchHistoryStore.edit { it.remove(Keys.SEARCH_HISTORY_JSON) }
         dataStore.edit { it.remove(Keys.SEARCH_HISTORY_JSON) }
     }
 
@@ -721,19 +807,39 @@ class UserPreferencesRepository(context: Context) {
 
     companion object {
         private const val MAX_TRACK_LAST_PLAYED_ENTRIES = 250
+        private const val MAX_PLAY_HISTORY_SNAPSHOTS = 200
         const val MAX_SEARCH_HISTORY = 10
+        private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+        fun normalizeSearchHistoryDisplay(raw: String): String {
+            return Normalizer.normalize(raw, Normalizer.Form.NFKC)
+                .trim()
+                .replace(MULTI_SPACE_REGEX, " ")
+        }
+
+        fun normalizeSearchHistoryKey(raw: String): String {
+            return normalizeSearchHistoryDisplay(raw).lowercase(Locale.ROOT)
+        }
 
         fun updateSearchHistoryLru(
             existing: List<String>,
             newQuery: String,
             maxSize: Int = MAX_SEARCH_HISTORY,
         ): List<String> {
-            val clean = newQuery.trim()
-            if (clean.isEmpty() || maxSize <= 0) return existing.take(maxSize.coerceAtLeast(0))
-            val deduped = existing
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals(clean, ignoreCase = true) }
-            return (listOf(clean) + deduped).take(maxSize)
+            val clean = normalizeSearchHistoryDisplay(newQuery)
+            val targetKey = normalizeSearchHistoryKey(clean)
+            if (targetKey.isEmpty() || maxSize <= 0) return existing.take(maxSize.coerceAtLeast(0))
+            val seen = HashSet<String>()
+            seen.add(targetKey)
+            val tail = ArrayList<String>(existing.size)
+            for (item in existing) {
+                val itemDisplay = normalizeSearchHistoryDisplay(item)
+                val itemKey = normalizeSearchHistoryKey(itemDisplay)
+                if (itemKey.isNotEmpty() && seen.add(itemKey)) {
+                    tail.add(itemDisplay)
+                }
+            }
+            return (listOf(clean) + tail).take(maxSize)
         }
 
         fun snapPlaybackSpeed(speed: Float): Float {
@@ -786,6 +892,7 @@ class UserPreferencesRepository(context: Context) {
         val YT_AUDIO_QUALITY_CELLULAR = stringPreferencesKey("yt_audio_quality_cellular")
         val CACHED_YT_STREAMS_JSON = stringPreferencesKey("cached_yt_streams_json")
         val TRACK_LAST_PLAYED_JSON = stringPreferencesKey("track_last_played_json")
+        val PLAY_HISTORY_SNAPSHOTS_JSON = stringPreferencesKey("play_history_snapshots_json")
         val SAVE_SEARCH_HISTORY = booleanPreferencesKey("save_search_history")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
