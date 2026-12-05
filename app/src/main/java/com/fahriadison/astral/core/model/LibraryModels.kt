@@ -78,9 +78,9 @@ enum class LibraryTab(val label: String) {
 }
 
 enum class TrackSortOrder(val label: String) {
+    DATE_ADDED_DESC("Terbaru"),
     TITLE_ASC("Title A-Z"),
     ARTIST_ASC("Artist"),
-    DATE_ADDED_DESC("Recently Added"),
     DURATION_DESC("Duration"),
 }
 

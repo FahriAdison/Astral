@@ -186,7 +186,8 @@ class LocalMediaScanner(
                     val artist = normalizeTagText(cursor.getString(artistIdx), "Unknown Artist")
                     val album = normalizeTagText(cursor.getString(albumIdx), "Unknown Album")
                     val trackNumber = cursor.getInt(trackIdx).coerceAtLeast(0)
-                    val dateAddedSec = cursor.getLong(addedIdx)
+                    val rawDateAddedSec = cursor.getLong(addedIdx)
+                    val dateAddedSec = if (rawDateAddedSec > 0L) rawDateAddedSec else dateModifiedSec.coerceAtLeast(0L)
                     val mediaStoreBitrate = if (bitrateIdx >= 0) {
                         (cursor.getInt(bitrateIdx) / 1000).takeIf { it > 0 }
                     } else {

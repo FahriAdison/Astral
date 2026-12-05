@@ -5,6 +5,7 @@ import com.fahriadison.astral.core.model.AlbumSummary
 import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.model.TrackSortOrder
 import java.util.Locale
 
 object LibraryGrouping {
@@ -106,6 +107,38 @@ object LibraryGrouping {
                     .thenBy { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
                     .thenBy { it.title.lowercase(Locale.US) },
             )
+    }
+
+    fun filterAndSortTracks(
+        tracks: List<Track>,
+        query: String = "",
+        sortOrder: TrackSortOrder = TrackSortOrder.DATE_ADDED_DESC,
+    ): List<Track> {
+        val trimmed = query.trim()
+        val filtered = if (trimmed.isEmpty()) {
+            tracks
+        } else {
+            tracks.filter { track ->
+                track.title.contains(trimmed, ignoreCase = true) ||
+                    track.artist.contains(trimmed, ignoreCase = true) ||
+                    track.album.contains(trimmed, ignoreCase = true)
+            }
+        }
+        return when (sortOrder) {
+            TrackSortOrder.DATE_ADDED_DESC -> filtered.sortedWith(
+                compareByDescending<Track> {
+                    if (it.dateAddedEpochSec > 0L) it.dateAddedEpochSec else it.dateModifiedSec
+                }
+                    .thenByDescending { it.dateModifiedSec }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+            TrackSortOrder.TITLE_ASC -> filtered.sortedBy { it.title.lowercase(Locale.US) }
+            TrackSortOrder.ARTIST_ASC -> filtered.sortedWith(
+                compareBy<Track> { it.artist.lowercase(Locale.US) }
+                    .thenBy { it.title.lowercase(Locale.US) },
+            )
+            TrackSortOrder.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
+        }
     }
 
     fun formatTotalDuration(totalMs: Long): String {

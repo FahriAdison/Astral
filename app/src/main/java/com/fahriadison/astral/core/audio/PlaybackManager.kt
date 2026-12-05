@@ -53,6 +53,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.media3.datasource.HttpDataSource
 import kotlinx.coroutines.runBlocking
+import kotlin.math.roundToInt
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1271,7 +1272,10 @@ class PlaybackManager(
                             durationMs = resolveDuration(mc, state.currentTrack),
                         )
                     }
-                    delay(500L)
+                    val speed = mc.playbackParameters.speed.takeIf { it > 0.1f }
+                        ?: _playbackState.value.playbackSpeed.coerceAtLeast(0.5f)
+                    val pollDelayMs = (120f / speed).roundToInt().coerceIn(60, 150)
+                    delay(pollDelayMs)
                 }
             }
         }

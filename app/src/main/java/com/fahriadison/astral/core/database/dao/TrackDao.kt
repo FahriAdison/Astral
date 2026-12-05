@@ -32,7 +32,9 @@ data class TrackSignature(
 @Dao
 interface TrackDao {
 
-    @Query("SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC")
+    @Query(
+        "SELECT * FROM tracks ORDER BY dateAddedEpochSec DESC, dateModifiedSec DESC, title COLLATE NOCASE ASC"
+    )
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
     @Query("SELECT * FROM tracks WHERE isFavorite = 1 ORDER BY title COLLATE NOCASE ASC")

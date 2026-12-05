@@ -112,7 +112,7 @@ data class AstralUiState(
     val searchQuery: String = "",
     val instantSearchQuery: String = "",
     val searchResults: SearchResults = SearchResults(),
-    val sortOrder: TrackSortOrder = TrackSortOrder.TITLE_ASC,
+    val sortOrder: TrackSortOrder = TrackSortOrder.DATE_ADDED_DESC,
     val albumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
     val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
     val preferences: UserPreferences = UserPreferences(),
@@ -137,7 +137,7 @@ private data class LocalUiControls(
     val selectedLibraryTab: LibraryTab = LibraryTab.TRACKS,
     val librarySourceMode: LibrarySourceMode = LibrarySourceMode.LOCAL,
     val searchQuery: String = "",
-    val sortOrder: TrackSortOrder = TrackSortOrder.TITLE_ASC,
+    val sortOrder: TrackSortOrder = TrackSortOrder.DATE_ADDED_DESC,
     val albumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
     val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
 )
@@ -1890,26 +1890,11 @@ class AstralViewModel(
         tracks: List<Track>,
         query: String,
         sortOrder: TrackSortOrder,
-    ): List<Track> {
-        val trimmed = query.trim()
-        val filtered = if (trimmed.isEmpty()) {
-            tracks
-        } else {
-            tracks.filter { track ->
-                track.title.contains(trimmed, ignoreCase = true) ||
-                    track.artist.contains(trimmed, ignoreCase = true) ||
-                    track.album.contains(trimmed, ignoreCase = true)
-            }
-        }
-        return when (sortOrder) {
-            TrackSortOrder.TITLE_ASC -> filtered.sortedBy { it.title.lowercase() }
-            TrackSortOrder.ARTIST_ASC -> filtered.sortedWith(
-                compareBy<Track> { it.artist.lowercase() }.thenBy { it.title.lowercase() },
-            )
-            TrackSortOrder.DATE_ADDED_DESC -> filtered.sortedByDescending { it.dateAddedEpochSec }
-            TrackSortOrder.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
-        }
-    }
+    ): List<Track> = LibraryGrouping.filterAndSortTracks(
+        tracks = tracks,
+        query = query,
+        sortOrder = sortOrder,
+    )
 }
 
 class AstralViewModelFactory(

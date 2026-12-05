@@ -35,7 +35,7 @@ class LrcLibClient(
         val durationSec = ((track.durationMs + 500L) / 1000L).toInt().takeIf { it > 0 }
         val cacheKey = buildCacheKey(cleanTitle, cleanArtist, durationSec)
 
-        readFromCache(cacheKey)?.let { return@withContext it }
+        readFromCache(cacheKey, track.durationMs)?.let { return@withContext it }
 
         val exactHit = queryGetEndpoint(
             title = cleanTitle,
@@ -43,11 +43,29 @@ class LrcLibClient(
             album = cleanAlbum(track.album),
             durationSec = durationSec,
         )
-        val resolved = exactHit ?: querySearchEndpoint(
-            title = cleanTitle,
-            artist = cleanArtist,
-            durationSec = durationSec,
-        )
+        val exactWithinTightTolerance = exactHit != null &&
+            exactHit.syncedLyrics.isNotBlank() &&
+            (durationSec == null || exactHit.durationSec == null ||
+                abs(exactHit.durationSec - durationSec) <= TIGHT_DURATION_TOLERANCE_SEC)
+        val resolved = if (exactWithinTightTolerance) {
+            exactHit
+        } else {
+            val searchHit = querySearchEndpoint(
+                title = cleanTitle,
+                artist = cleanArtist,
+                durationSec = durationSec,
+            )
+            val pool = listOfNotNull(exactHit, searchHit)
+            selectBestCandidate(pool, cleanTitle, cleanArtist, durationSec)
+                ?: pool.maxByOrNull {
+                    tokenOverlap(
+                        tokenize(cleanTitle) + tokenize(cleanArtist),
+                        tokenize(it.trackName) + tokenize(it.artistName),
+                    )
+                }
+                ?: exactHit
+                ?: searchHit
+        }
 
         if (resolved == null) {
             writeNegativeCache(cacheKey)
@@ -55,9 +73,16 @@ class LrcLibClient(
         }
 
         if (resolved.syncedLyrics.isNotBlank()) {
-            val parsedSynced = LrcParser.parse(resolved.syncedLyrics)
+            val parsedSynced = LrcParser.parseScaled(
+                rawContent = resolved.syncedLyrics,
+                trackDurationMs = track.durationMs,
+                lyricDurationSec = resolved.durationSec,
+            )
             if (LrcParser.isSynced(parsedSynced)) {
                 writeTextCache(File(cacheDir, "$cacheKey.lrc"), resolved.syncedLyrics)
+                resolved.durationSec?.takeIf { it > 0 }?.let { durSec ->
+                    writeTextCache(File(cacheDir, "$cacheKey.dur"), durSec.toString())
+                }
                 return@withContext LyricsResult(
                     lines = parsedSynced,
                     source = LyricsSource.LRCLIB_SYNCED,
@@ -82,7 +107,7 @@ class LrcLibClient(
         LyricsResult()
     }
 
-    private data class LrcLibHit(
+    internal data class LrcLibHit(
         val trackName: String,
         val artistName: String,
         val durationSec: Int?,
@@ -130,31 +155,10 @@ class LrcLibClient(
         val array = runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return null
         if (array.isEmpty()) return null
 
-        val targetTitleTokens = tokenize(title)
-        val targetArtistTokens = tokenize(artist)
-
         val candidates = array.mapNotNull { el ->
             (el as? JsonObject)?.let(::parseHit)
-        }.filter { hit ->
-            val durOk = durationSec == null || hit.durationSec == null ||
-                abs(hit.durationSec - durationSec) <= MAX_DURATION_DRIFT_SEC
-            durOk && (hit.syncedLyrics.isNotBlank() || hit.plainLyrics.isNotBlank())
         }
-
-        return candidates.maxByOrNull { hit ->
-            var score = 0.0
-            score += tokenOverlap(targetTitleTokens, tokenize(hit.trackName)) * 70.0
-            if (targetArtistTokens.isNotEmpty()) {
-                score += tokenOverlap(targetArtistTokens, tokenize(hit.artistName)) * 30.0
-            }
-            if (hit.syncedLyrics.isNotBlank()) score += 18.0
-            if (durationSec != null && hit.durationSec != null) {
-                score -= abs(hit.durationSec - durationSec) * 1.5
-            }
-            score
-        }?.takeIf { best ->
-            tokenOverlap(targetTitleTokens, tokenize(best.trackName)) >= 0.45
-        }
+        return selectBestCandidate(candidates, title, artist, durationSec)
     }
 
     private fun parseHit(obj: JsonObject): LrcLibHit? {
@@ -192,12 +196,18 @@ class LrcLibClient(
         }
     }
 
-    private fun readFromCache(cacheKey: String): LyricsResult? {
+    private fun readFromCache(cacheKey: String, trackDurationMs: Long): LyricsResult? {
         val lrcFile = File(cacheDir, "$cacheKey.lrc")
         if (lrcFile.isFile && lrcFile.length() in 1L..MAX_CACHE_BYTES) {
             val content = runCatching { lrcFile.readText(Charsets.UTF_8) }.getOrNull()
             if (!content.isNullOrBlank()) {
-                val lines = LrcParser.parse(content)
+                val durFile = File(cacheDir, "$cacheKey.dur")
+                val cachedDurationSec = if (durFile.isFile) {
+                    runCatching { durFile.readText(Charsets.UTF_8).trim().toIntOrNull() }.getOrNull()
+                } else {
+                    null
+                }
+                val lines = LrcParser.parseScaled(content, trackDurationMs, cachedDurationSec)
                 if (LrcParser.isSynced(lines)) {
                     return LyricsResult(lines, LyricsSource.LRCLIB_SYNCED, isSynced = true)
                 }
@@ -268,19 +278,6 @@ class LrcLibClient(
         return digest.joinToString("") { "%02x".format(it) }.take(32)
     }
 
-    private fun tokenize(text: String): Set<String> {
-        return text.lowercase(Locale.US)
-            .split(NON_WORD_REGEX)
-            .filter { it.length >= 2 }
-            .toSet()
-    }
-
-    private fun tokenOverlap(a: Set<String>, b: Set<String>): Double {
-        if (a.isEmpty() || b.isEmpty()) return 0.0
-        val matches = a.count { it in b }
-        return matches.toDouble() / maxOf(a.size, b.size).toDouble()
-    }
-
     private fun encodeQuery(params: Map<String, String>): String {
         return params.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
@@ -296,9 +293,62 @@ class LrcLibClient(
         private const val BASE_URL = "https://lrclib.net/api"
         private val USER_AGENT =
             "Astral/${com.fahriadison.astral.BuildConfig.VERSION_NAME} (https://github.com/FahriAdison/Astral)"
+        private const val TIGHT_DURATION_TOLERANCE_SEC = 3
         private const val MAX_DURATION_DRIFT_SEC = 10
         private const val MAX_CACHE_BYTES = 512L * 1024L
         private const val NEGATIVE_CACHE_TTL_MS = 6L * 3600L * 1000L
+
+        internal fun selectBestCandidate(
+            candidates: List<LrcLibHit>,
+            targetTitle: String,
+            targetArtist: String,
+            durationSec: Int?,
+        ): LrcLibHit? {
+            val nonEmpty = candidates.filter { it.syncedLyrics.isNotBlank() || it.plainLyrics.isNotBlank() }
+            if (nonEmpty.isEmpty()) return null
+
+            val targetTitleTokens = tokenize(targetTitle)
+            val targetArtistTokens = tokenize(targetArtist)
+            // Prefer hits within bounded drift first; fall back to full set when all differ beyond 10s
+            // so proportionally scaled / alternate masters still resolve instead of failing empty.
+            val bounded = if (durationSec == null) {
+                nonEmpty
+            } else {
+                nonEmpty.filter { hit ->
+                    hit.durationSec == null || abs(hit.durationSec - durationSec) <= MAX_DURATION_DRIFT_SEC
+                }.ifEmpty { nonEmpty }
+            }
+
+            return bounded.maxByOrNull { hit ->
+                var score = 0.0
+                score += tokenOverlap(targetTitleTokens, tokenize(hit.trackName)) * 70.0
+                if (targetArtistTokens.isNotEmpty()) {
+                    score += tokenOverlap(targetArtistTokens, tokenize(hit.artistName)) * 30.0
+                }
+                if (hit.syncedLyrics.isNotBlank()) score += 20.0
+                if (durationSec != null && hit.durationSec != null) {
+                    val diff = abs(hit.durationSec - durationSec)
+                    if (diff <= TIGHT_DURATION_TOLERANCE_SEC) score += 50.0
+                    score -= diff * 2.5
+                }
+                score
+            }?.takeIf { best ->
+                tokenOverlap(targetTitleTokens, tokenize(best.trackName)) >= 0.45
+            }
+        }
+
+        private fun tokenize(text: String): Set<String> {
+            return text.lowercase(Locale.US)
+                .split(NON_WORD_REGEX)
+                .filter { it.length >= 2 }
+                .toSet()
+        }
+
+        private fun tokenOverlap(a: Set<String>, b: Set<String>): Double {
+            if (a.isEmpty() || b.isEmpty()) return 0.0
+            val matches = a.count { it in b }
+            return matches.toDouble() / maxOf(a.size, b.size).toDouble()
+        }
 
         private val BRACKETED_FEAT_REGEX = Regex("""[\[(]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^)\]]+[\])]""", RegexOption.IGNORE_CASE)
         private val BRACKETED_UPLOAD_NOISE_REGEX = Regex("""[\[(]\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|lyrics|visualizer)|lyrics?|hd|hq|4k|full\s*song)\s*[\])]""", RegexOption.IGNORE_CASE)
