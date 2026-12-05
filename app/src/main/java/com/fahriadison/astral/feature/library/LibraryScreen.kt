@@ -126,6 +126,9 @@ fun LibraryScreen(
     val isStartingYtRadio by viewModel.isStartingRadio.collectAsStateWithLifecycle()
     val ytActionError by viewModel.ytActionError.collectAsStateWithLifecycle()
     val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
+    val localFavoriteTracks = remember(uiState.favoriteTracks) {
+        uiState.favoriteTracks.filter { !it.isOnline }
+    }
     val isOnlineMode = uiState.librarySourceMode == LibrarySourceMode.ONLINE
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -149,9 +152,9 @@ fun LibraryScreen(
                 )
                 if (isOnlineMode) {
                     val subtitle = when {
-                        !uiState.preferences.ytMusicEnabled -> "YOUTUBE MUSIC NONAKTIF"
-                        ytHomeFeed.isLoading -> "MEMUAT BERANDA YOUTUBE MUSIC"
-                        else -> "YOUTUBE MUSIC TERINTEGRASI"
+                        !uiState.preferences.ytMusicEnabled -> "YOUTUBE MUSIC — NONAKTIF"
+                        ytHomeFeed.isLoading -> "YOUTUBE MUSIC — ONLINE · MEMUAT"
+                        else -> "YOUTUBE MUSIC — ONLINE · ${uiState.onlineTracks.size} LAGU"
                     }
                     Text(
                         text = subtitle,
@@ -160,11 +163,11 @@ fun LibraryScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else if (uiState.hasAudioPermission || uiState.tracks.isNotEmpty()) {
-                    val mergedCount = uiState.albums.sumOf { it.tracks.size }.coerceAtLeast(uiState.tracks.size)
+                    val localCount = uiState.albums.sumOf { it.tracks.size }.coerceAtLeast(uiState.tracks.size)
                     val subtitle = if (uiState.isScanning) {
                         "MEMINDAI PUSTAKA LOKAL"
                     } else {
-                        "$mergedCount LAGU · ${uiState.albums.size} ALBUM · ${uiState.artists.size} ARTIS"
+                        "$localCount LAGU · ${uiState.albums.size} ALBUM · ${uiState.artists.size} ARTIS"
                     }
                     Text(
                         text = subtitle,
@@ -208,10 +211,22 @@ fun LibraryScreen(
                 onOpenSettings = onOpenSettingsTab,
                 ytMusicEnabled = uiState.preferences.ytMusicEnabled,
                 ytHomeFeed = ytHomeFeed,
+                onlineTracks = uiState.onlineTracks,
+                onlineAlbums = uiState.onlineAlbums,
+                onlineArtists = uiState.onlineArtists,
+                onlineFavoriteTracks = uiState.onlineFavoriteTracks,
+                trackSortOrder = uiState.sortOrder,
+                albumSortOrder = uiState.albumSortOrder,
+                artistSortOrder = uiState.artistSortOrder,
                 activeTrackId = activeTrackId,
                 favoriteTrackIds = favoriteIds,
                 isStartingRadio = isStartingYtRadio,
                 ytActionError = ytActionError,
+                onTrackSortOrderChange = viewModel::updateSortOrder,
+                onAlbumSortOrderChange = viewModel::updateAlbumSortOrder,
+                onArtistSortOrderChange = viewModel::updateArtistSortOrder,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist,
                 onRefreshYtHome = viewModel::refreshYtMusicHome,
                 onClearYtActionError = viewModel::clearYtActionError,
                 onPlayYtTracks = viewModel::playYtTracks,
@@ -231,25 +246,25 @@ fun LibraryScreen(
                 )
             }
 
-            val hasMergedLibraryItems = uiState.tracks.isNotEmpty() ||
-                uiState.favoriteTracks.isNotEmpty() ||
+            val hasLocalLibraryItems = uiState.tracks.isNotEmpty() ||
+                localFavoriteTracks.isNotEmpty() ||
                 uiState.playlists.isNotEmpty()
 
             when {
-                !uiState.hasAudioPermission && !hasMergedLibraryItems -> {
+                !uiState.hasAudioPermission && !hasLocalLibraryItems -> {
                     AstralPermissionState(
                         permanentlyDenied = uiState.isAudioPermissionPermanentlyDenied,
                         onGrantPermission = onRequestPermission,
                         onOpenSettings = onOpenAppSettings,
                     )
                 }
-                uiState.isScanning && uiState.allTracks.isEmpty() && !hasMergedLibraryItems -> {
+                uiState.isScanning && uiState.allTracks.isEmpty() && !hasLocalLibraryItems -> {
                     AstralLoadingState(
                         title = "Memindai pustaka lokal",
                         detail = "Memfilter format audio dan durasi >= ${uiState.preferences.minDurationSeconds} detik.",
                     )
                 }
-                uiState.scanError != null && uiState.allTracks.isEmpty() && !hasMergedLibraryItems -> {
+                uiState.scanError != null && uiState.allTracks.isEmpty() && !hasLocalLibraryItems -> {
                     AstralErrorState(
                         title = "Pemindaian gagal",
                         message = uiState.scanError,
@@ -336,13 +351,13 @@ fun LibraryScreen(
         selectedTrackId,
         uiState.tracks,
         uiState.allTracks,
-        uiState.favoriteTracks,
+        localFavoriteTracks,
         favoriteIds,
     ) {
         selectedTrackId?.let { id ->
             val found = uiState.tracks.find { it.id == id }
                 ?: uiState.allTracks.find { it.id == id }
-                ?: uiState.favoriteTracks.find { it.id == id }
+                ?: localFavoriteTracks.find { it.id == id }
             found?.copy(isFavorite = found.id in favoriteIds || found.isFavorite)
         }
     }
@@ -503,7 +518,7 @@ private fun LibrarySegmentedTabs(
 }
 
 @Composable
-private fun TracksTabContent(
+internal fun TracksTabContent(
     tracks: List<Track>,
     searchQuery: String,
     sortOrder: TrackSortOrder,
@@ -519,6 +534,8 @@ private fun TracksTabContent(
     onRetry: () -> Unit,
     onOpenSettingsTab: () -> Unit,
     onInspectTrack: (String) -> Unit,
+    secondaryActionLabel: String? = "Atur Filter",
+    onSecondaryAction: (() -> Unit)? = onOpenSettingsTab,
 ) {
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val searchBg = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1
@@ -630,8 +647,8 @@ private fun TracksTabContent(
                     reason = emptyReason,
                     actionLabel = retryLabel,
                     onAction = onRetry,
-                    secondaryActionLabel = "Atur Filter",
-                    onSecondaryAction = onOpenSettingsTab,
+                    secondaryActionLabel = secondaryActionLabel,
+                    onSecondaryAction = onSecondaryAction,
                     icon = Icons.Rounded.LibraryMusic,
                 )
             }
@@ -726,7 +743,7 @@ private fun TracksTabContent(
 }
 
 @Composable
-private fun AlbumsTabContent(
+internal fun AlbumsTabContent(
     albums: List<AlbumSummary>,
     sortOrder: AlbumSortOrder,
     emptyReason: String,
@@ -735,6 +752,9 @@ private fun AlbumsTabContent(
     onOpenAlbum: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenSettingsTab: () -> Unit,
+    isOnlineBadge: Boolean = false,
+    secondaryActionLabel: String? = "Pengaturan",
+    onSecondaryAction: (() -> Unit)? = onOpenSettingsTab,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LazyRow(
@@ -760,8 +780,8 @@ private fun AlbumsTabContent(
                 reason = emptyReason,
                 actionLabel = retryLabel,
                 onAction = onRetry,
-                secondaryActionLabel = "Pengaturan",
-                onSecondaryAction = onOpenSettingsTab,
+                secondaryActionLabel = secondaryActionLabel,
+                onSecondaryAction = onSecondaryAction,
                 icon = Icons.Rounded.Album,
             )
         } else {
@@ -813,6 +833,7 @@ private fun AlbumsTabContent(
                                 )
                                 is GroupedListEntry.Item -> AlbumGridCard(
                                     album = entry.value,
+                                    isOnlineBadge = isOnlineBadge,
                                     onClick = { onOpenAlbum(entry.value.albumId) },
                                 )
                             }
@@ -824,6 +845,7 @@ private fun AlbumsTabContent(
                         ) { album ->
                             AlbumGridCard(
                                 album = album,
+                                isOnlineBadge = isOnlineBadge,
                                 onClick = { onOpenAlbum(album.albumId) },
                             )
                         }
@@ -853,6 +875,7 @@ private fun AlbumsTabContent(
 private fun AlbumGridCard(
     album: AlbumSummary,
     onClick: () -> Unit,
+    isOnlineBadge: Boolean = false,
 ) {
     Column(
         modifier = Modifier
@@ -880,15 +903,23 @@ private fun AlbumGridCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = "${album.tracks.size} lagu",
-            style = AstralTypography.TechBadgeMono,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+        ) {
+            if (isOnlineBadge) {
+                OnlineStreamingBadge()
+            }
+            Text(
+                text = "${album.tracks.size} lagu",
+                style = AstralTypography.TechBadgeMono,
+            )
+        }
     }
 }
 
 @Composable
-private fun ArtistsTabContent(
+internal fun ArtistsTabContent(
     artists: List<ArtistSummary>,
     sortOrder: ArtistSortOrder,
     emptyReason: String,
@@ -897,6 +928,9 @@ private fun ArtistsTabContent(
     onOpenArtist: (String) -> Unit,
     onRetry: () -> Unit,
     onOpenSettingsTab: () -> Unit,
+    isOnlineBadge: Boolean = false,
+    secondaryActionLabel: String? = "Pengaturan",
+    onSecondaryAction: (() -> Unit)? = onOpenSettingsTab,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LazyRow(
@@ -922,8 +956,8 @@ private fun ArtistsTabContent(
                 reason = emptyReason,
                 actionLabel = retryLabel,
                 onAction = onRetry,
-                secondaryActionLabel = "Pengaturan",
-                onSecondaryAction = onOpenSettingsTab,
+                secondaryActionLabel = secondaryActionLabel,
+                onSecondaryAction = onSecondaryAction,
                 icon = Icons.Rounded.Person,
             )
         } else {
@@ -967,6 +1001,7 @@ private fun ArtistsTabContent(
                                 )
                                 is GroupedListEntry.Item -> ArtistRow(
                                     artist = entry.value,
+                                    isOnlineBadge = isOnlineBadge,
                                     onClick = { onOpenArtist(entry.value.name) },
                                 )
                             }
@@ -978,6 +1013,7 @@ private fun ArtistsTabContent(
                         ) { artist ->
                             ArtistRow(
                                 artist = artist,
+                                isOnlineBadge = isOnlineBadge,
                                 onClick = { onOpenArtist(artist.name) },
                             )
                         }
@@ -1007,6 +1043,7 @@ private fun ArtistsTabContent(
 private fun ArtistRow(
     artist: ArtistSummary,
     onClick: () -> Unit,
+    isOnlineBadge: Boolean = false,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1033,10 +1070,18 @@ private fun ArtistRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "${artist.albumCount} album · ${artist.tracks.size} lagu",
-                    style = AstralTypography.TechBadgeMono,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                ) {
+                    if (isOnlineBadge) {
+                        OnlineStreamingBadge()
+                    }
+                    Text(
+                        text = "${artist.albumCount} album · ${artist.tracks.size} lagu",
+                        style = AstralTypography.TechBadgeMono,
+                    )
+                }
             }
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,

@@ -172,7 +172,7 @@ fun AlbumDetailScreen(
         val idx = album.tracks.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
             track = selectedTrack,
-            playlists = uiState.playlists,
+            playlists = if (selectedTrack.isOnline) emptyList() else uiState.playlists,
             onDismiss = { selectedTrackId = null },
             onPlayNow = { viewModel.playTracks(album.tracks, idx, album.name.uppercase()) },
             onPlayNext = { viewModel.playNext(listOf(selectedTrack)) },
@@ -360,7 +360,7 @@ fun ArtistDetailScreen(
         val idx = artist.tracks.indexOfFirst { it.id == selectedTrack.id }.coerceAtLeast(0)
         TrackDetailSheet(
             track = selectedTrack,
-            playlists = uiState.playlists,
+            playlists = if (selectedTrack.isOnline) emptyList() else uiState.playlists,
             onDismiss = { selectedTrackId = null },
             onPlayNow = { viewModel.playTracks(artist.tracks, idx, artist.name.uppercase()) },
             onPlayNext = { viewModel.playNext(listOf(selectedTrack)) },

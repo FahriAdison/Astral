@@ -514,6 +514,7 @@ fun AstralAppShell(
                 val rawId = entry.arguments?.getString("albumId").orEmpty()
                 val albumId = AstralRoutes.decodeArg(rawId)
                 val album = uiState.albums.find { it.albumId == albumId }
+                    ?: uiState.onlineAlbums.find { it.albumId == albumId }
                 AlbumDetailScreen(
                     album = album,
                     uiState = uiState,
@@ -529,6 +530,7 @@ fun AstralAppShell(
                 val rawName = entry.arguments?.getString("artistName").orEmpty()
                 val artistName = AstralRoutes.decodeArg(rawName)
                 val artist = uiState.artists.find { it.name.equals(artistName, ignoreCase = true) }
+                    ?: uiState.onlineArtists.find { it.name.equals(artistName, ignoreCase = true) }
                 ArtistDetailScreen(
                     artist = artist,
                     uiState = uiState,

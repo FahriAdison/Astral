@@ -96,7 +96,7 @@ fun TrackSourceBadge(
     val contentColor: Color
     when {
         track.isYouTubeMusic || track.isOnline -> {
-            label = "YT"
+            label = if (track.isYouTubeMusic) "YT ONLINE" else "ONLINE"
             containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
             borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
             contentColor = MaterialTheme.colorScheme.primary
@@ -113,6 +113,20 @@ fun TrackSourceBadge(
         containerColor = containerColor,
         borderColor = borderColor,
         contentColor = contentColor,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun OnlineStreamingBadge(
+    modifier: Modifier = Modifier,
+    label: String = "ONLINE",
+) {
+    SmallTrackBadge(
+        label = label,
+        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+        contentColor = MaterialTheme.colorScheme.primary,
         modifier = modifier,
     )
 }

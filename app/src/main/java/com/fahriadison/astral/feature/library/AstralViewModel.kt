@@ -117,6 +117,10 @@ data class AstralUiState(
     val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
     val preferences: UserPreferences = UserPreferences(),
     val librarySourceMode: LibrarySourceMode = LibrarySourceMode.LOCAL,
+    val onlineTracks: List<Track> = emptyList(),
+    val onlineAlbums: List<AlbumSummary> = emptyList(),
+    val onlineArtists: List<ArtistSummary> = emptyList(),
+    val onlineFavoriteTracks: List<Track> = emptyList(),
 )
 
 private data class HomeDiscoverySnapshot(
@@ -620,20 +624,34 @@ class AstralViewModel(
         fuzzySearchFlow,
         homeDiscoveryFlow,
     ) { ctrl, lib, prefs, (instantQuery, searchResults), discovery ->
-        val onlineLibraryTracks = if (prefs.ytMusicEnabled) {
-            (lib.favorites.filter { it.isOnline } + lib.cachedOnlineTracks).distinctBy { it.id }
-        } else {
-            emptyList()
-        }
-        val mergedLibraryTracks = (lib.allTracks + onlineLibraryTracks).distinctBy { it.id }
+        val localTracks = LibraryGrouping.filterLocalOnlyTracks(lib.allTracks)
         val filteredTracks = filterAndSortTracks(
-            tracks = mergedLibraryTracks,
+            tracks = localTracks,
             query = ctrl.searchQuery,
             sortOrder = prefs.libraryTrackSortOrder,
         )
-        val albums = LibraryGrouping.groupAlbums(mergedLibraryTracks, prefs.libraryAlbumSortOrder)
-        val artists = LibraryGrouping.groupArtists(mergedLibraryTracks, prefs.libraryArtistSortOrder)
-        val sortedByAdded = lib.allTracks.sortedByDescending { it.dateAddedEpochSec }
+        val albums = LibraryGrouping.groupAlbums(localTracks, prefs.libraryAlbumSortOrder)
+        val artists = LibraryGrouping.groupArtists(localTracks, prefs.libraryArtistSortOrder)
+
+        val onlineRawTracks = LibraryGrouping.filterOnlineOnlyTracks(
+            onlineFavorites = lib.favorites,
+            cachedOnlineTracks = lib.cachedOnlineTracks,
+            ytMusicEnabled = prefs.ytMusicEnabled,
+        )
+        val onlineTracks = filterAndSortTracks(
+            tracks = onlineRawTracks,
+            query = "",
+            sortOrder = prefs.libraryTrackSortOrder,
+        )
+        val onlineAlbums = LibraryGrouping.groupAlbums(onlineRawTracks, prefs.libraryAlbumSortOrder)
+        val onlineArtists = LibraryGrouping.groupArtists(onlineRawTracks, prefs.libraryArtistSortOrder)
+        val onlineFavorites = if (prefs.ytMusicEnabled) {
+            lib.favorites.filter { it.isOnline }.distinctBy { it.id }
+        } else {
+            emptyList()
+        }
+
+        val sortedByAdded = localTracks.sortedByDescending { it.dateAddedEpochSec }
         val newestTracks = sortedByAdded.take(8)
         val recentAlbums = sortedByAdded
             .take(40)
@@ -641,7 +659,7 @@ class AstralViewModel(
             .sortedByDescending { album -> album.tracks.maxOfOrNull { t -> t.dateAddedEpochSec } ?: 0L }
             .take(10)
         val folders = libraryRepository.buildFolderTree(
-            tracks = lib.allTracks,
+            tracks = localTracks,
             collapseSingleChild = ctrl.collapseSingleFolders,
         )
         val permanentlyDenied = !ctrl.hasAudioPermission &&
@@ -655,7 +673,7 @@ class AstralViewModel(
             isScanning = ctrl.activeScanCount > 0,
             scanError = ctrl.scanError,
             lastScanSummary = ctrl.lastScanSummary,
-            allTracks = lib.allTracks,
+            allTracks = localTracks,
             tracks = filteredTracks,
             favoriteTracks = lib.favorites,
             playlists = lib.playlists,
@@ -680,6 +698,10 @@ class AstralViewModel(
             artistSortOrder = prefs.libraryArtistSortOrder,
             preferences = prefs,
             librarySourceMode = ctrl.librarySourceMode,
+            onlineTracks = onlineTracks,
+            onlineAlbums = onlineAlbums,
+            onlineArtists = onlineArtists,
+            onlineFavoriteTracks = onlineFavorites,
         )
     }
         .flowOn(Dispatchers.Default)

@@ -168,6 +168,18 @@ object LibraryGrouping {
 
     val ALPHABET_RAIL_LABELS: List<String> = ('A'..'Z').map { it.toString() } + "#"
 
+    fun filterLocalOnlyTracks(tracks: List<Track>): List<Track> = tracks.filter { !it.isOnline }
+
+    fun filterOnlineOnlyTracks(
+        onlineFavorites: List<Track>,
+        cachedOnlineTracks: List<Track>,
+        ytMusicEnabled: Boolean = true,
+    ): List<Track> {
+        if (!ytMusicEnabled) return emptyList()
+        return (onlineFavorites.filter { it.isOnline } + cachedOnlineTracks.filter { it.isOnline })
+            .distinctBy { it.id }
+    }
+
     fun alphabetBucket(rawLabel: String): String {
         val trimmed = rawLabel.trim()
         if (trimmed.isEmpty()) return "#"

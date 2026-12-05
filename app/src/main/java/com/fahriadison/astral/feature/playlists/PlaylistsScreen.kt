@@ -142,10 +142,13 @@ fun PlaylistsScreen(
     }
     val userPlaylistTracks by detailTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
+    val localFavoriteTracks = remember(uiState.favoriteTracks) {
+        uiState.favoriteTracks.filter { !it.isOnline }
+    }
     val activeDetailTracks: List<Track> = when (selectedPlaylistId) {
-        FAVORITES_SELECTION -> uiState.favoriteTracks
+        FAVORITES_SELECTION -> localFavoriteTracks
         null -> emptyList()
-        else -> userPlaylistTracks
+        else -> userPlaylistTracks.filter { !it.isOnline }
     }
     var playlistSearchQuery by rememberSaveable(selectedPlaylistId) { mutableStateOf("") }
     val visibleDetailTracks = remember(activeDetailTracks, playlistSearchQuery) {
@@ -302,7 +305,7 @@ fun PlaylistsScreen(
                                         style = AstralTypography.TrackTitleList,
                                     )
                                     Text(
-                                        text = "${uiState.favoriteTracks.size} lagu ditandai",
+                                        text = "${localFavoriteTracks.size} lagu ditandai",
                                         style = AstralTypography.TechBadgeMono,
                                     )
                                 }
