@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,10 +25,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,12 +57,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -89,8 +99,11 @@ import com.fahriadison.astral.core.model.LibraryTab
 import com.fahriadison.astral.core.model.ScanSummary
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
+import com.fahriadison.astral.core.source.GroupedListEntry
+import com.fahriadison.astral.core.source.LibraryGrouping
 import com.fahriadison.astral.feature.playlists.PlaylistsScreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(
@@ -623,22 +636,88 @@ private fun TracksTabContent(
                 )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
-                verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
-            ) {
-                itemsIndexed(
-                    items = tracks,
-                    key = { _, track -> "${sourceLabel}_${track.id}" },
-                    contentType = { _, _ -> "track_row" },
-                ) { index, track ->
-                    TrackRow(
-                        track = track,
-                        isActiveTrack = track.id == activeTrackId,
-                        onClick = { onPlayTracks(tracks, index) },
-                        onToggleFavorite = { onToggleFavorite(track) },
-                        onMoreClick = { onInspectTrack(track.id) },
+            val isAlphabetMode = sortOrder == TrackSortOrder.TITLE_ASC
+            val grouped = remember(tracks, isAlphabetMode) {
+                if (isAlphabetMode) LibraryGrouping.buildAlphabetGroups(tracks) { it.title } else null
+            }
+            val listState = rememberLazyListState()
+            val coroutineScope = rememberCoroutineScope()
+            LaunchedEffect(sortOrder) {
+                listState.scrollToItem(0)
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        end = if (grouped != null) 24.dp else 0.dp,
+                        bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
+                ) {
+                    if (grouped != null) {
+                        items(
+                            items = grouped.flatEntries,
+                            key = { entry ->
+                                when (entry) {
+                                    is GroupedListEntry.Header -> "hdr_${sourceLabel}_${entry.letter}"
+                                    is GroupedListEntry.Item -> "${sourceLabel}_${entry.value.id}"
+                                }
+                            },
+                            contentType = { entry ->
+                                when (entry) {
+                                    is GroupedListEntry.Header -> "alpha_header"
+                                    is GroupedListEntry.Item -> "track_row"
+                                }
+                            },
+                        ) { entry ->
+                            when (entry) {
+                                is GroupedListEntry.Header -> AlphabetSectionHeader(
+                                    letter = entry.letter,
+                                    count = entry.count,
+                                )
+                                is GroupedListEntry.Item -> {
+                                    val track = entry.value
+                                    TrackRow(
+                                        track = track,
+                                        isActiveTrack = track.id == activeTrackId,
+                                        onClick = { onPlayTracks(grouped.orderedItems, entry.orderedIndex) },
+                                        onToggleFavorite = { onToggleFavorite(track) },
+                                        onMoreClick = { onInspectTrack(track.id) },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = tracks,
+                            key = { _, track -> "${sourceLabel}_${track.id}" },
+                            contentType = { _, _ -> "track_row" },
+                        ) { index, track ->
+                            TrackRow(
+                                track = track,
+                                isActiveTrack = track.id == activeTrackId,
+                                onClick = { onPlayTracks(tracks, index) },
+                                onToggleFavorite = { onToggleFavorite(track) },
+                                onMoreClick = { onInspectTrack(track.id) },
+                            )
+                        }
+                    }
+                }
+                if (grouped != null && grouped.sections.size > 1) {
+                    AlphabetFastScrollRail(
+                        letterToFirstIndex = grouped.letterToFirstIndex,
+                        onJumpToIndex = { targetIndex ->
+                            coroutineScope.launch { listState.scrollToItem(targetIndex) }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(
+                                end = 2.dp,
+                                top = AstralSpacing.Xs,
+                                bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                            ),
                     )
                 }
             }
@@ -686,25 +765,83 @@ private fun AlbumsTabContent(
                 icon = Icons.Rounded.Album,
             )
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 156.dp),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = AstralSpacing.ScreenHorizontal,
-                    end = AstralSpacing.ScreenHorizontal,
-                    top = AstralSpacing.Sm,
-                    bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
-                verticalArrangement = Arrangement.spacedBy(AstralSpacing.Lg),
-            ) {
-                gridItems(
-                    items = albums,
-                    key = { it.albumId },
-                ) { album ->
-                    AlbumGridCard(
-                        album = album,
-                        onClick = { onOpenAlbum(album.albumId) },
+            val isAlphabetMode = sortOrder == AlbumSortOrder.TITLE_ASC
+            val grouped = remember(albums, isAlphabetMode) {
+                if (isAlphabetMode) LibraryGrouping.buildAlphabetGroups(albums) { it.name } else null
+            }
+            val gridState = rememberLazyGridState()
+            val coroutineScope = rememberCoroutineScope()
+            LaunchedEffect(sortOrder) {
+                gridState.scrollToItem(0)
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = AstralSpacing.ScreenHorizontal,
+                        end = AstralSpacing.ScreenHorizontal + if (grouped != null) 20.dp else 0.dp,
+                        top = AstralSpacing.Sm,
+                        bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Md),
+                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.Lg),
+                ) {
+                    if (grouped != null) {
+                        gridItems(
+                            items = grouped.flatEntries,
+                            key = { entry ->
+                                when (entry) {
+                                    is GroupedListEntry.Header -> "hdr_album_${entry.letter}"
+                                    is GroupedListEntry.Item -> "album_${entry.value.albumId}"
+                                }
+                            },
+                            span = { entry ->
+                                if (entry is GroupedListEntry.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1)
+                            },
+                            contentType = { entry ->
+                                if (entry is GroupedListEntry.Header) "alpha_header" else "album_card"
+                            },
+                        ) { entry ->
+                            when (entry) {
+                                is GroupedListEntry.Header -> AlphabetSectionHeader(
+                                    letter = entry.letter,
+                                    count = entry.count,
+                                    useScreenHorizontalPadding = false,
+                                )
+                                is GroupedListEntry.Item -> AlbumGridCard(
+                                    album = entry.value,
+                                    onClick = { onOpenAlbum(entry.value.albumId) },
+                                )
+                            }
+                        }
+                    } else {
+                        gridItems(
+                            items = albums,
+                            key = { it.albumId },
+                        ) { album ->
+                            AlbumGridCard(
+                                album = album,
+                                onClick = { onOpenAlbum(album.albumId) },
+                            )
+                        }
+                    }
+                }
+                if (grouped != null && grouped.sections.size > 1) {
+                    AlphabetFastScrollRail(
+                        letterToFirstIndex = grouped.letterToFirstIndex,
+                        onJumpToIndex = { targetIndex ->
+                            coroutineScope.launch { gridState.scrollToItem(targetIndex) }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(
+                                end = 2.dp,
+                                top = AstralSpacing.Xs,
+                                bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                            ),
                     )
                 }
             }
@@ -790,18 +927,75 @@ private fun ArtistsTabContent(
                 icon = Icons.Rounded.Person,
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current),
-                verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
-            ) {
-                items(
-                    items = artists,
-                    key = { it.name },
-                ) { artist ->
-                    ArtistRow(
-                        artist = artist,
-                        onClick = { onOpenArtist(artist.name) },
+            val isAlphabetMode = sortOrder == ArtistSortOrder.NAME_ASC
+            val grouped = remember(artists, isAlphabetMode) {
+                if (isAlphabetMode) LibraryGrouping.buildAlphabetGroups(artists) { it.name } else null
+            }
+            val listState = rememberLazyListState()
+            val coroutineScope = rememberCoroutineScope()
+            LaunchedEffect(sortOrder) {
+                listState.scrollToItem(0)
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        end = if (grouped != null) 24.dp else 0.dp,
+                        bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(AstralSpacing.ListItemGap),
+                ) {
+                    if (grouped != null) {
+                        items(
+                            items = grouped.flatEntries,
+                            key = { entry ->
+                                when (entry) {
+                                    is GroupedListEntry.Header -> "hdr_artist_${entry.letter}"
+                                    is GroupedListEntry.Item -> "artist_${entry.value.name.lowercase()}"
+                                }
+                            },
+                            contentType = { entry ->
+                                if (entry is GroupedListEntry.Header) "alpha_header" else "artist_row"
+                            },
+                        ) { entry ->
+                            when (entry) {
+                                is GroupedListEntry.Header -> AlphabetSectionHeader(
+                                    letter = entry.letter,
+                                    count = entry.count,
+                                )
+                                is GroupedListEntry.Item -> ArtistRow(
+                                    artist = entry.value,
+                                    onClick = { onOpenArtist(entry.value.name) },
+                                )
+                            }
+                        }
+                    } else {
+                        items(
+                            items = artists,
+                            key = { it.name },
+                        ) { artist ->
+                            ArtistRow(
+                                artist = artist,
+                                onClick = { onOpenArtist(artist.name) },
+                            )
+                        }
+                    }
+                }
+                if (grouped != null && grouped.sections.size > 1) {
+                    AlphabetFastScrollRail(
+                        letterToFirstIndex = grouped.letterToFirstIndex,
+                        onJumpToIndex = { targetIndex ->
+                            coroutineScope.launch { listState.scrollToItem(targetIndex) }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(
+                                end = 2.dp,
+                                top = AstralSpacing.Xs,
+                                bottom = AstralSpacing.Xxl + LocalAstralBottomBarPadding.current,
+                            ),
                     )
                 }
             }
@@ -890,5 +1084,150 @@ private fun ScanSummaryBanner(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun AlphabetSectionHeader(
+    letter: String,
+    count: Int,
+    useScreenHorizontalPadding: Boolean = true,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = if (useScreenHorizontalPadding) AstralSpacing.ScreenHorizontal else 0.dp,
+                vertical = AstralSpacing.Xs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+    ) {
+        Text(
+            text = letter,
+            style = AstralTypography.TrackTitleList.copy(
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            ),
+        )
+        Text(
+            text = "$count",
+            style = AstralTypography.TechBadgeMono,
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = AstralShapeTokens.HairlineStroke,
+            color = AstralColors.BorderSubtle,
+        )
+    }
+}
+
+@Composable
+private fun AlphabetFastScrollRail(
+    letterToFirstIndex: Map<String, Int>,
+    onJumpToIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val railLabels = LibraryGrouping.ALPHABET_RAIL_LABELS
+    val latestMap by rememberUpdatedState(letterToFirstIndex)
+    val latestJump by rememberUpdatedState(onJumpToIndex)
+    val haptic = LocalHapticFeedback.current
+    val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
+    var activeLetter by remember { mutableStateOf<String?>(null) }
+
+    Row(
+        modifier = modifier.fillMaxHeight(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+    ) {
+        activeLetter?.let { current ->
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(AstralShapeTokens.ButtonCorner))
+                    .background(if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1)
+                    .border(
+                        width = AstralShapeTokens.HairlineStroke,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(AstralShapeTokens.ButtonCorner),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = current,
+                    style = AstralTypography.TrackTitleLarge.copy(color = MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .width(22.dp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    (if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1)
+                        .copy(alpha = if (activeLetter != null) 0.9f else 0.55f),
+                )
+                .padding(vertical = 4.dp)
+                .pointerInput(railLabels) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val totalHeight = size.height.toFloat().coerceAtLeast(1f)
+                        var lastJumpedLetter: String? = null
+
+                        fun handleY(y: Float) {
+                            val idx = ((y / totalHeight) * railLabels.size)
+                                .toInt()
+                                .coerceIn(0, railLabels.lastIndex)
+                            val letter = railLabels[idx]
+                            activeLetter = letter
+                            val targetIndex = latestMap[letter]
+                            if (targetIndex != null && letter != lastJumpedLetter) {
+                                lastJumpedLetter = letter
+                                latestJump(targetIndex)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+
+                        handleY(down.position.y)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                change.consume()
+                                handleY(change.position.y)
+                            }
+                        } finally {
+                            activeLetter = null
+                        }
+                    }
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            railLabels.forEach { letter ->
+                val isPresent = letter in letterToFirstIndex
+                val isSelected = letter == activeLetter
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = letter,
+                        style = AstralTypography.TechBadgeMono.copy(
+                            color = when {
+                                isSelected -> MaterialTheme.colorScheme.primary
+                                isPresent -> AstralColors.TextPrimary
+                                else -> AstralColors.TextSecondary.copy(alpha = 0.35f)
+                            },
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                    )
+                }
+            }
+        }
     }
 }

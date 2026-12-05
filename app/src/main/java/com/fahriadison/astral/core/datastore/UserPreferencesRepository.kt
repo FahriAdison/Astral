@@ -17,6 +17,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.fahriadison.astral.core.model.AlbumSortOrder
+import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
@@ -28,6 +30,7 @@ import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
 import com.fahriadison.astral.core.model.Track
+import com.fahriadison.astral.core.model.TrackSortOrder
 import com.fahriadison.astral.core.model.YtResolvedStream
 import com.fahriadison.astral.core.source.AstralBackupPreferences
 import com.fahriadison.astral.core.source.AudioFileFilter
@@ -147,6 +150,9 @@ class UserPreferencesRepository(context: Context) {
                 saveSearchHistory = prefs[Keys.SAVE_SEARCH_HISTORY] ?: true,
                 searchHistory = decodeQueue(rawHistory),
                 ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION],
+                libraryTrackSortOrder = readTrackSortOrder(prefs),
+                libraryAlbumSortOrder = readAlbumSortOrder(prefs),
+                libraryArtistSortOrder = readArtistSortOrder(prefs),
             )
         } catch (e: CancellationException) {
             throw e
@@ -715,6 +721,18 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it.remove(Keys.SEARCH_HISTORY_JSON) }
     }
 
+    suspend fun setLibraryTrackSortOrder(order: TrackSortOrder) {
+        saveTrackSortOrder(dataStore, order)
+    }
+
+    suspend fun setLibraryAlbumSortOrder(order: AlbumSortOrder) {
+        saveAlbumSortOrder(dataStore, order)
+    }
+
+    suspend fun setLibraryArtistSortOrder(order: ArtistSortOrder) {
+        saveArtistSortOrder(dataStore, order)
+    }
+
     private fun decodeQueue(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
@@ -846,6 +864,32 @@ class UserPreferencesRepository(context: Context) {
             if (!speed.isFinite()) return 1.0f
             return ((speed.coerceIn(0.5f, 2.0f) * 4f).roundToInt() / 4f).coerceIn(0.5f, 2.0f)
         }
+
+        private inline fun <reified T : Enum<T>> decodeEnum(raw: String?, fallback: T): T {
+            if (raw.isNullOrBlank()) return fallback
+            return runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
+        }
+
+        internal fun readTrackSortOrder(prefs: Preferences): TrackSortOrder =
+            decodeEnum(prefs[Keys.LIBRARY_TRACK_SORT_ORDER], TrackSortOrder.DATE_ADDED_DESC)
+
+        internal suspend fun saveTrackSortOrder(store: DataStore<Preferences>, order: TrackSortOrder) {
+            store.edit { it[Keys.LIBRARY_TRACK_SORT_ORDER] = order.name }
+        }
+
+        internal fun readAlbumSortOrder(prefs: Preferences): AlbumSortOrder =
+            decodeEnum(prefs[Keys.LIBRARY_ALBUM_SORT_ORDER], AlbumSortOrder.TITLE_ASC)
+
+        internal suspend fun saveAlbumSortOrder(store: DataStore<Preferences>, order: AlbumSortOrder) {
+            store.edit { it[Keys.LIBRARY_ALBUM_SORT_ORDER] = order.name }
+        }
+
+        internal fun readArtistSortOrder(prefs: Preferences): ArtistSortOrder =
+            decodeEnum(prefs[Keys.LIBRARY_ARTIST_SORT_ORDER], ArtistSortOrder.NAME_ASC)
+
+        internal suspend fun saveArtistSortOrder(store: DataStore<Preferences>, order: ArtistSortOrder) {
+            store.edit { it[Keys.LIBRARY_ARTIST_SORT_ORDER] = order.name }
+        }
     }
 
     private object Keys {
@@ -896,5 +940,8 @@ class UserPreferencesRepository(context: Context) {
         val SAVE_SEARCH_HISTORY = booleanPreferencesKey("save_search_history")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
+        val LIBRARY_TRACK_SORT_ORDER = stringPreferencesKey("library_track_sort_order")
+        val LIBRARY_ALBUM_SORT_ORDER = stringPreferencesKey("library_album_sort_order")
+        val LIBRARY_ARTIST_SORT_ORDER = stringPreferencesKey("library_artist_sort_order")
     }
 }

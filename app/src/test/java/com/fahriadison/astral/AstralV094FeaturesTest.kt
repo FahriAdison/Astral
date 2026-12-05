@@ -16,7 +16,7 @@ class AstralV094FeaturesTest {
     fun librarySort_defaultsToNewestFirstAndSortsNewestDownloadsFirst() {
         assertEquals(TrackSortOrder.DATE_ADDED_DESC, AstralUiState().sortOrder)
         assertEquals(TrackSortOrder.DATE_ADDED_DESC, TrackSortOrder.entries.first())
-        assertEquals("Terbaru", TrackSortOrder.DATE_ADDED_DESC.label)
+        assertEquals("Terbaru di-download", TrackSortOrder.DATE_ADDED_DESC.label)
 
         val tracks = listOf(
             track(id = "old", title = "Aaa Old", dateAddedEpochSec = 100L, dateModifiedSec = 100L),

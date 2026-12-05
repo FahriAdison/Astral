@@ -1,6 +1,8 @@
 package com.fahriadison.astral.core.datastore
 
 import androidx.compose.runtime.Immutable
+import com.fahriadison.astral.core.model.AlbumSortOrder
+import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.AstralFontScale
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.EqConfig
@@ -9,6 +11,7 @@ import com.fahriadison.astral.core.model.QueueTier
 import com.fahriadison.astral.core.model.RepeatMode
 import com.fahriadison.astral.core.model.ReplayGainMode
 import com.fahriadison.astral.core.model.StreamAudioQuality
+import com.fahriadison.astral.core.model.TrackSortOrder
 
 @Immutable
 data class UserPreferences(
@@ -53,4 +56,7 @@ data class UserPreferences(
     val saveSearchHistory: Boolean = true,
     val searchHistory: List<String> = emptyList(),
     val ignoredUpdateVersion: String? = null,
+    val libraryTrackSortOrder: TrackSortOrder = TrackSortOrder.DATE_ADDED_DESC,
+    val libraryAlbumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
+    val libraryArtistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
 )

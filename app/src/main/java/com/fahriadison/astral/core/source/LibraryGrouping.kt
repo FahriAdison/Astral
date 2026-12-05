@@ -6,7 +6,32 @@ import com.fahriadison.astral.core.model.ArtistSortOrder
 import com.fahriadison.astral.core.model.ArtistSummary
 import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.TrackSortOrder
+import java.text.Normalizer
 import java.util.Locale
+
+data class AlphabetSection<T>(
+    val letter: String,
+    val items: List<T>,
+)
+
+sealed interface GroupedListEntry<out T> {
+    data class Header(
+        val letter: String,
+        val count: Int,
+    ) : GroupedListEntry<Nothing>
+
+    data class Item<T>(
+        val value: T,
+        val orderedIndex: Int,
+    ) : GroupedListEntry<T>
+}
+
+data class AlphabetGroupedList<T>(
+    val sections: List<AlphabetSection<T>>,
+    val orderedItems: List<T>,
+    val flatEntries: List<GroupedListEntry<T>>,
+    val letterToFirstIndex: Map<String, Int>,
+)
 
 object LibraryGrouping {
 
@@ -49,7 +74,7 @@ object LibraryGrouping {
         }
 
         return when (sortOrder) {
-            AlbumSortOrder.TITLE_ASC -> albums.sortedBy { it.name.lowercase(Locale.US) }
+            AlbumSortOrder.TITLE_ASC -> sortByAlphabetBucket(albums) { it.name }
             AlbumSortOrder.ARTIST_ASC -> albums.sortedWith(
                 compareBy<AlbumSummary> { it.artist.lowercase(Locale.US) }
                     .thenBy { it.name.lowercase(Locale.US) },
@@ -86,7 +111,7 @@ object LibraryGrouping {
         }
 
         return when (sortOrder) {
-            ArtistSortOrder.NAME_ASC -> artists.sortedBy { it.name.lowercase(Locale.US) }
+            ArtistSortOrder.NAME_ASC -> sortByAlphabetBucket(artists) { it.name }
             ArtistSortOrder.TRACK_COUNT_DESC -> artists.sortedWith(
                 compareByDescending<ArtistSummary> { it.tracks.size }
                     .thenBy { it.name.lowercase(Locale.US) },
@@ -132,13 +157,84 @@ object LibraryGrouping {
                     .thenByDescending { it.dateModifiedSec }
                     .thenBy { it.title.lowercase(Locale.US) },
             )
-            TrackSortOrder.TITLE_ASC -> filtered.sortedBy { it.title.lowercase(Locale.US) }
+            TrackSortOrder.TITLE_ASC -> sortByAlphabetBucket(filtered) { it.title }
             TrackSortOrder.ARTIST_ASC -> filtered.sortedWith(
                 compareBy<Track> { it.artist.lowercase(Locale.US) }
                     .thenBy { it.title.lowercase(Locale.US) },
             )
             TrackSortOrder.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
         }
+    }
+
+    val ALPHABET_RAIL_LABELS: List<String> = ('A'..'Z').map { it.toString() } + "#"
+
+    fun alphabetBucket(rawLabel: String): String {
+        val trimmed = rawLabel.trim()
+        if (trimmed.isEmpty()) return "#"
+        val normalized = Normalizer.normalize(trimmed.substring(0, 1), Normalizer.Form.NFD)
+        val baseChar = normalized.firstOrNull {
+            Character.getType(it) != Character.NON_SPACING_MARK.toInt()
+        } ?: trimmed[0]
+        return if (baseChar in 'a'..'z' || baseChar in 'A'..'Z') {
+            baseChar.uppercaseChar().toString()
+        } else {
+            "#"
+        }
+    }
+
+    private fun <T> sortByAlphabetBucket(
+        items: List<T>,
+        labelSelector: (T) -> String,
+    ): List<T> {
+        return items.sortedWith(
+            compareBy<T> { if (alphabetBucket(labelSelector(it)) == "#") 1 else 0 }
+                .thenBy { alphabetBucket(labelSelector(it)) }
+                .thenBy { labelSelector(it).trim().lowercase(Locale.US) },
+        )
+    }
+
+    fun <T> buildAlphabetGroups(
+        items: List<T>,
+        labelSelector: (T) -> String,
+    ): AlphabetGroupedList<T> {
+        if (items.isEmpty()) {
+            return AlphabetGroupedList(
+                sections = emptyList(),
+                orderedItems = emptyList(),
+                flatEntries = emptyList(),
+                letterToFirstIndex = emptyMap(),
+            )
+        }
+
+        val grouped = items.groupBy { alphabetBucket(labelSelector(it)) }
+        val orderedBuckets = grouped.keys.sortedWith(
+            compareBy<String> { if (it == "#") 1 else 0 }.thenBy { it },
+        )
+
+        val sections = ArrayList<AlphabetSection<T>>(orderedBuckets.size)
+        val flatEntries = ArrayList<GroupedListEntry<T>>(items.size + orderedBuckets.size)
+        val orderedItems = ArrayList<T>(items.size)
+        val letterToFirstIndex = LinkedHashMap<String, Int>(orderedBuckets.size)
+
+        for (letter in orderedBuckets) {
+            val bucketItems = grouped[letter].orEmpty()
+                .sortedBy { labelSelector(it).trim().lowercase(Locale.US) }
+            sections.add(AlphabetSection(letter = letter, items = bucketItems))
+            letterToFirstIndex[letter] = flatEntries.size
+            flatEntries.add(GroupedListEntry.Header(letter = letter, count = bucketItems.size))
+            for (item in bucketItems) {
+                val orderedIdx = orderedItems.size
+                orderedItems.add(item)
+                flatEntries.add(GroupedListEntry.Item(value = item, orderedIndex = orderedIdx))
+            }
+        }
+
+        return AlphabetGroupedList(
+            sections = sections,
+            orderedItems = orderedItems,
+            flatEntries = flatEntries,
+            letterToFirstIndex = letterToFirstIndex,
+        )
     }
 
     fun formatTotalDuration(totalMs: Long): String {

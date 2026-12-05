@@ -137,9 +137,6 @@ private data class LocalUiControls(
     val selectedLibraryTab: LibraryTab = LibraryTab.TRACKS,
     val librarySourceMode: LibrarySourceMode = LibrarySourceMode.LOCAL,
     val searchQuery: String = "",
-    val sortOrder: TrackSortOrder = TrackSortOrder.DATE_ADDED_DESC,
-    val albumSortOrder: AlbumSortOrder = AlbumSortOrder.TITLE_ASC,
-    val artistSortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
 )
 
 private data class LibrarySnapshot(
@@ -377,7 +374,10 @@ class AstralViewModel(
                 old.ytAudioQualityCellular == new.ytAudioQualityCellular &&
                 old.saveSearchHistory == new.saveSearchHistory &&
                 old.searchHistory == new.searchHistory &&
-                old.ignoredUpdateVersion == new.ignoredUpdateVersion
+                old.ignoredUpdateVersion == new.ignoredUpdateVersion &&
+                old.libraryTrackSortOrder == new.libraryTrackSortOrder &&
+                old.libraryAlbumSortOrder == new.libraryAlbumSortOrder &&
+                old.libraryArtistSortOrder == new.libraryArtistSortOrder
         }
 
     val playHistoryGroups: StateFlow<List<HistoryTimeGroup>> = combine(
@@ -629,10 +629,10 @@ class AstralViewModel(
         val filteredTracks = filterAndSortTracks(
             tracks = mergedLibraryTracks,
             query = ctrl.searchQuery,
-            sortOrder = ctrl.sortOrder,
+            sortOrder = prefs.libraryTrackSortOrder,
         )
-        val albums = LibraryGrouping.groupAlbums(mergedLibraryTracks, ctrl.albumSortOrder)
-        val artists = LibraryGrouping.groupArtists(mergedLibraryTracks, ctrl.artistSortOrder)
+        val albums = LibraryGrouping.groupAlbums(mergedLibraryTracks, prefs.libraryAlbumSortOrder)
+        val artists = LibraryGrouping.groupArtists(mergedLibraryTracks, prefs.libraryArtistSortOrder)
         val sortedByAdded = lib.allTracks.sortedByDescending { it.dateAddedEpochSec }
         val newestTracks = sortedByAdded.take(8)
         val recentAlbums = sortedByAdded
@@ -675,9 +675,9 @@ class AstralViewModel(
             searchQuery = ctrl.searchQuery,
             instantSearchQuery = instantQuery,
             searchResults = searchResults,
-            sortOrder = ctrl.sortOrder,
-            albumSortOrder = ctrl.albumSortOrder,
-            artistSortOrder = ctrl.artistSortOrder,
+            sortOrder = prefs.libraryTrackSortOrder,
+            albumSortOrder = prefs.libraryAlbumSortOrder,
+            artistSortOrder = prefs.libraryArtistSortOrder,
             preferences = prefs,
             librarySourceMode = ctrl.librarySourceMode,
         )
@@ -870,15 +870,21 @@ class AstralViewModel(
     }
 
     fun updateSortOrder(order: TrackSortOrder) {
-        controls.update { it.copy(sortOrder = order) }
+        viewModelScope.launch {
+            preferencesRepository.setLibraryTrackSortOrder(order)
+        }
     }
 
     fun updateAlbumSortOrder(order: AlbumSortOrder) {
-        controls.update { it.copy(albumSortOrder = order) }
+        viewModelScope.launch {
+            preferencesRepository.setLibraryAlbumSortOrder(order)
+        }
     }
 
     fun updateArtistSortOrder(order: ArtistSortOrder) {
-        controls.update { it.copy(artistSortOrder = order) }
+        viewModelScope.launch {
+            preferencesRepository.setLibraryArtistSortOrder(order)
+        }
     }
 
     fun toggleCollapseSingleFolders() {

@@ -78,20 +78,20 @@ enum class LibraryTab(val label: String) {
 }
 
 enum class TrackSortOrder(val label: String) {
-    DATE_ADDED_DESC("Terbaru"),
-    TITLE_ASC("Title A-Z"),
+    DATE_ADDED_DESC("Terbaru di-download"),
+    TITLE_ASC("Abjad (A-Z)"),
     ARTIST_ASC("Artist"),
     DURATION_DESC("Duration"),
 }
 
 enum class AlbumSortOrder(val label: String) {
-    TITLE_ASC("Title A-Z"),
+    TITLE_ASC("Abjad (A-Z)"),
     ARTIST_ASC("Artist"),
     TRACK_COUNT_DESC("Most Tracks"),
 }
 
 enum class ArtistSortOrder(val label: String) {
-    NAME_ASC("Name A-Z"),
+    NAME_ASC("Abjad (A-Z)"),
     TRACK_COUNT_DESC("Most Tracks"),
 }
 
