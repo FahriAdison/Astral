@@ -81,12 +81,12 @@ class BluetoothAudioMonitor(
 
     private val audioCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-            refreshState()
+            refreshStateAsync()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
             routedDeviceOverride = null
-            refreshState()
+            refreshStateAsync()
         }
     }
 
@@ -104,7 +104,7 @@ class BluetoothAudioMonitor(
                     if (status != null) {
                         lastBroadcastCodecStatus = status
                     }
-                    refreshState()
+                    refreshStateAsync()
                 }
                 BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
                 BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED -> {
@@ -114,8 +114,7 @@ class BluetoothAudioMonitor(
                             lastBroadcastCodecStatus = null
                         }
                     }
-                    ensureProfileProxyIfPermitted()
-                    refreshState()
+                    refreshStateAsync()
                 }
             }
         }
@@ -125,7 +124,7 @@ class BluetoothAudioMonitor(
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
             if (profile == BluetoothProfile.A2DP && proxy is BluetoothA2dp) {
                 a2dpProxy = proxy
-                refreshState()
+                refreshStateAsync()
             }
         }
 
@@ -133,7 +132,7 @@ class BluetoothAudioMonitor(
             if (profile == BluetoothProfile.A2DP) {
                 a2dpProxy = null
                 lastBroadcastCodecStatus = null
-                refreshState()
+                refreshStateAsync()
             }
         }
     }

@@ -299,8 +299,17 @@ class AstralMediaSessionBitmapLoader(
         return mimeType.startsWith("image/", ignoreCase = true)
     }
 
+    fun release() {
+        executor.shutdownNow()
+        byteCache.evictAll()
+    }
+
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()
+        if (executor.isShutdown) {
+            future.setException(IOException("Bitmap loader telah dilepas"))
+            return future
+        }
         executor.execute {
             try {
                 val bitmap = AstralRemoteArtFetcher.decodeSampledBytes(data, SESSION_ART_TARGET_PX)
@@ -315,6 +324,10 @@ class AstralMediaSessionBitmapLoader(
 
     override fun loadBitmap(uri: AndroidUri): ListenableFuture<Bitmap> {
         val future = SettableFuture.create<Bitmap>()
+        if (executor.isShutdown) {
+            future.setException(IOException("Bitmap loader telah dilepas"))
+            return future
+        }
         executor.execute {
             try {
                 val uriText = uri.toString()

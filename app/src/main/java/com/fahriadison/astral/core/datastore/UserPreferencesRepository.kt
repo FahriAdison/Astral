@@ -209,7 +209,7 @@ class UserPreferencesRepository(context: Context) {
         saveCustomImagePreference(
             uri = uri,
             key = Keys.CUSTOM_PLAYER_BACKDROP_URI,
-            localFileName = "player_backdrop.jpg",
+            localFilePrefix = "player_backdrop",
         )
     }
 
@@ -217,18 +217,18 @@ class UserPreferencesRepository(context: Context) {
         saveCustomImagePreference(
             uri = uri,
             key = Keys.CUSTOM_APP_WALLPAPER_URI,
-            localFileName = "app_wallpaper.jpg",
+            localFilePrefix = "app_wallpaper",
         )
     }
 
     private suspend fun saveCustomImagePreference(
         uri: Uri?,
         key: Preferences.Key<String>,
-        localFileName: String,
+        localFilePrefix: String,
     ) {
         if (uri == null) {
             withContext(Dispatchers.IO) {
-                runCatching { File(appContext.filesDir, "custom_theme/$localFileName").delete() }
+                deleteCustomThemeFiles(localFilePrefix)
             }
             dataStore.edit { it.remove(key) }
             return
@@ -245,19 +245,31 @@ class UserPreferencesRepository(context: Context) {
 
         val storedUri = if (persisted) {
             withContext(Dispatchers.IO) {
-                runCatching { File(appContext.filesDir, "custom_theme/$localFileName").delete() }
+                deleteCustomThemeFiles(localFilePrefix)
             }
             uri.toString()
         } else {
-            // Photo Picker URIs may omit persistable grants; cache locally so custom art survives reboot.
-            copyPickedImageToInternalStorage(uri, localFileName) ?: uri.toString()
+            // Photo Picker URIs may omit persistable grants; cache locally with a timestamped name to bust Coil cache.
+            copyPickedImageToInternalStorage(uri, localFilePrefix) ?: uri.toString()
         }
         dataStore.edit { it[key] = storedUri }
     }
 
+    private fun deleteCustomThemeFiles(prefix: String, keepFileName: String? = null) {
+        val dir = File(appContext.filesDir, "custom_theme")
+        if (!dir.isDirectory) return
+        dir.listFiles()?.forEach { file ->
+            val matches = file.name == "$prefix.jpg" ||
+                (file.name.startsWith("${prefix}_") && file.name.endsWith(".jpg"))
+            if (matches && file.name != keepFileName) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     private suspend fun copyPickedImageToInternalStorage(
         uri: Uri,
-        fileName: String,
+        filePrefix: String,
     ): String? = withContext(Dispatchers.IO) {
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -279,13 +291,15 @@ class UserPreferencesRepository(context: Context) {
             } ?: return@runCatching null
 
             val dir = File(appContext.filesDir, "custom_theme").apply { mkdirs() }
-            val outFile = File(dir, fileName)
+            val timestampedName = "${filePrefix}_${System.currentTimeMillis()}.jpg"
+            val outFile = File(dir, timestampedName)
             FileOutputStream(outFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
             }
             if (!bitmap.isRecycled) {
                 bitmap.recycle()
             }
+            deleteCustomThemeFiles(filePrefix, keepFileName = timestampedName)
             Uri.fromFile(outFile).toString()
         }.getOrNull()
     }

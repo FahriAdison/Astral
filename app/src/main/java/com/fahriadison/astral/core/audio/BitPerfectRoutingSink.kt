@@ -7,6 +7,8 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.annotation.RequiresApi
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
@@ -25,6 +27,7 @@ import com.fahriadison.astral.core.model.UsbDacTransportMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.log10
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 @OptIn(UnstableApi::class)
@@ -58,6 +61,9 @@ class BitPerfectRoutingSink(
                         usingNativeAAudio = false
                         nativeStreamStarted = false
                         nativeEnded = false
+                        nativeEosRequestedAtMs = 0L
+                        nativeInputPcmEncoding = C.ENCODING_INVALID
+                        nativeTargetFormatCode = 0
                         basePresentationUs = C.TIME_UNSET
                         activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
                         pendingNativeClose = true
@@ -96,6 +102,12 @@ class BitPerfectRoutingSink(
     private var usingNativeAAudio: Boolean = false
     private var nativeStreamStarted: Boolean = false
     private var nativeEnded: Boolean = false
+    private var nativeEosRequestedAtMs: Long = 0L
+    private var nativeInputPcmEncoding: Int = C.ENCODING_INVALID
+    private var nativeTargetFormatCode: Int = 0
+    private var pcmConvertScratchBuffer: ByteBuffer? = null
+    @Volatile
+    private var currentOutputRouteType: AudioOutputRouteType? = bluetoothMonitor?.routeSnapshot?.value?.routeType
     private var basePresentationUs: Long = C.TIME_UNSET
     private var lastPositionUs: Long = 0L
 
@@ -161,6 +173,51 @@ class BitPerfectRoutingSink(
         super.setListener(listener)
     }
 
+    override fun supportsFormat(format: Format): Boolean {
+        // Reject float only for Native AAudio USB path; keep float for BT/normal and API 34+ Bit-Perfect Mixer.
+        if (shouldPreferIntegerPcmForUsb(format)) {
+            return false
+        }
+        return super.supportsFormat(format)
+    }
+
+    override fun getFormatSupport(format: Format): Int {
+        if (shouldPreferIntegerPcmForUsb(format)) {
+            return AudioSink.SINK_FORMAT_UNSUPPORTED
+        }
+        return super.getFormatSupport(format)
+    }
+
+    private fun shouldPreferIntegerPcmForUsb(format: Format): Boolean {
+        if (!usbBitPerfectEnabled || format.pcmEncoding != C.ENCODING_PCM_FLOAT) {
+            return false
+        }
+        val usbDevice = deviceMonitor.currentAudioDeviceInfo() ?: return false
+        val activeRoute = currentOutputRouteType ?: bluetoothMonitor?.routeSnapshot?.value?.routeType
+        val api34BitPerfect = hasApi34BitPerfectMixerSupport(usbDevice, format)
+        return shouldRejectFloatForUsbNativeAAudio(
+            usbBitPerfectEnabled = usbBitPerfectEnabled,
+            pcmEncoding = format.pcmEncoding,
+            hasUsbDevice = true,
+            activeRouteType = activeRoute,
+            hasApi34BitPerfectMixer = api34BitPerfect,
+            nativeAAudioAvailable = NativeAAudioBridge.isAvailable,
+        )
+    }
+
+    private fun hasApi34BitPerfectMixerSupport(
+        device: AudioDeviceInfo,
+        format: Format,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        return runCatching {
+            audioManager.getSupportedMixerAttributes(device).any { attr ->
+                attr.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                    (format.sampleRate <= 0 || attr.format.sampleRate == format.sampleRate)
+            }
+        }.getOrDefault(false)
+    }
+
     override fun configure(
         inputFormat: Format,
         specifiedBufferSize: Int,
@@ -185,6 +242,9 @@ class BitPerfectRoutingSink(
             usingNativeAAudio = false
             nativeStreamStarted = false
             nativeEnded = false
+            nativeEosRequestedAtMs = 0L
+            nativeInputPcmEncoding = C.ENCODING_INVALID
+            nativeTargetFormatCode = 0
             basePresentationUs = C.TIME_UNSET
             bitPerfectRequested = usbBitPerfectEnabled
             volumeToApply = currentVolume
@@ -239,35 +299,50 @@ class BitPerfectRoutingSink(
                 return
             }
 
-            // Tier 2: Native NDK AAudio Exclusive (or Shared direct fallback) on minSdk 26+
-            val aaudioFormat = toNativeAAudioFormat(inputFormat.pcmEncoding)
+            // Tier 2: Native NDK AAudio Exclusive (or Shared direct fallback) on minSdk 26+.
+            // Negotiate USB-supported integer PCM encodings first so UAC1/UAC2 DACs never fail on PCM_FLOAT.
+            val candidates = selectUsbNativeAAudioCandidates(
+                inputPcmEncoding = inputFormat.pcmEncoding,
+                deviceEncodings = usbDevice.encodings,
+                sdkInt = Build.VERSION.SDK_INT,
+            )
             val rateMatch = usbDevice.sampleRates.isEmpty() || inputFormat.sampleRate in usbDevice.sampleRates
-            if (aaudioFormat != null && rateMatch && NativeAAudioBridge.isAvailable) {
-                val exRes = NativeAAudioBridge.open(
-                    deviceId = usbDevice.id,
-                    sampleRate = inputFormat.sampleRate,
-                    channelCount = inputFormat.channelCount,
-                    formatCode = aaudioFormat,
-                    requireExclusive = true,
-                )
-                if (exRes == NativeAAudioBridge.OPEN_EXCLUSIVE) {
+            if (candidates.isNotEmpty() && rateMatch && NativeAAudioBridge.isAvailable) {
+                var openedExclusive: NativeAAudioCandidate? = null
+                for (candidate in candidates) {
+                    val exRes = NativeAAudioBridge.open(
+                        deviceId = usbDevice.id,
+                        sampleRate = inputFormat.sampleRate,
+                        channelCount = inputFormat.channelCount,
+                        formatCode = candidate.formatCode,
+                        requireExclusive = true,
+                    )
+                    if (exRes == NativeAAudioBridge.OPEN_EXCLUSIVE) {
+                        openedExclusive = candidate
+                        break
+                    }
+                }
+                if (openedExclusive != null) {
                     val nativeBufBytes = NativeAAudioBridge.getBufferSizeBytes().takeIf { it > 0 } ?: specifiedBufferSize
                     val snapshot = synchronized(stateLock) {
                         usingNativeAAudio = true
                         nativeStreamStarted = false
                         nativeEnded = false
+                        nativeEosRequestedAtMs = 0L
+                        nativeInputPcmEncoding = inputFormat.pcmEncoding
+                        nativeTargetFormatCode = openedExclusive.formatCode
                         basePresentationUs = C.TIME_UNSET
                         lastPositionUs = 0L
                         activeTransportMode = UsbDacTransportMode.AAUDIO_EXCLUSIVE
                         activeSampleRateHz = inputFormat.sampleRate
-                        activeBitDepth = targetBitDepth
+                        activeBitDepth = openedExclusive.bitDepth
                         activeChannelCount = channelCount
                         snapshotStatusLocked(
                             activeDevice = deviceSummary,
                             mode = UsbDacTransportMode.AAUDIO_EXCLUSIVE,
                             bitPerfect = true,
                             sampleRate = activeSampleRateHz,
-                            bitDepth = targetBitDepth,
+                            bitDepth = openedExclusive.bitDepth,
                             message = "AAudio Exclusive aktif (${deviceSummary?.productName ?: "USB DAC"})",
                         )
                     }
@@ -275,7 +350,7 @@ class BitPerfectRoutingSink(
                     onSinkConfigChanged?.invoke(
                         nativeBufBytes,
                         inputFormat.sampleRate.takeIf { it > 0 },
-                        targetBitDepth,
+                        openedExclusive.bitDepth,
                         channelCount,
                         "Bypassed · AAudio Exclusive USB",
                     )
@@ -283,31 +358,41 @@ class BitPerfectRoutingSink(
                 }
 
                 // Attempt Shared AAudio without resampling if exclusive was rejected by OEM HAL
-                val shRes = NativeAAudioBridge.open(
-                    deviceId = usbDevice.id,
-                    sampleRate = inputFormat.sampleRate,
-                    channelCount = inputFormat.channelCount,
-                    formatCode = aaudioFormat,
-                    requireExclusive = false,
-                )
-                if (shRes > 0) {
+                var openedShared: NativeAAudioCandidate? = null
+                for (candidate in candidates) {
+                    val shRes = NativeAAudioBridge.open(
+                        deviceId = usbDevice.id,
+                        sampleRate = inputFormat.sampleRate,
+                        channelCount = inputFormat.channelCount,
+                        formatCode = candidate.formatCode,
+                        requireExclusive = false,
+                    )
+                    if (shRes > 0) {
+                        openedShared = candidate
+                        break
+                    }
+                }
+                if (openedShared != null) {
                     val nativeBufBytes = NativeAAudioBridge.getBufferSizeBytes().takeIf { it > 0 } ?: specifiedBufferSize
                     val snapshot = synchronized(stateLock) {
                         usingNativeAAudio = true
                         nativeStreamStarted = false
                         nativeEnded = false
+                        nativeEosRequestedAtMs = 0L
+                        nativeInputPcmEncoding = inputFormat.pcmEncoding
+                        nativeTargetFormatCode = openedShared.formatCode
                         basePresentationUs = C.TIME_UNSET
                         lastPositionUs = 0L
                         activeTransportMode = UsbDacTransportMode.USB_LEGACY_FALLBACK
                         activeSampleRateHz = inputFormat.sampleRate
-                        activeBitDepth = targetBitDepth
+                        activeBitDepth = openedShared.bitDepth
                         activeChannelCount = channelCount
                         snapshotStatusLocked(
                             activeDevice = deviceSummary,
                             mode = UsbDacTransportMode.USB_LEGACY_FALLBACK,
                             bitPerfect = false,
                             sampleRate = activeSampleRateHz,
-                            bitDepth = targetBitDepth,
+                            bitDepth = openedShared.bitDepth,
                             message = "AAudio Shared USB (${deviceSummary?.productName ?: "USB DAC"})",
                         )
                     }
@@ -315,7 +400,7 @@ class BitPerfectRoutingSink(
                     onSinkConfigChanged?.invoke(
                         nativeBufBytes,
                         inputFormat.sampleRate.takeIf { it > 0 },
-                        targetBitDepth,
+                        openedShared.bitDepth,
                         channelCount,
                         "AAudio Shared Direct (USB)",
                     )
@@ -456,6 +541,7 @@ class BitPerfectRoutingSink(
                     if (usingNativeAAudio) {
                         nativeStreamStarted = true
                         nativeEnded = false
+                        nativeEosRequestedAtMs = 0L
                     }
                 }
             }
@@ -534,7 +620,7 @@ class BitPerfectRoutingSink(
             }
         }
 
-        val written = NativeAAudioBridge.writeBuffer(buffer)
+        val written = writeNativeAudioBuffer(buffer)
         if (written == NativeAAudioBridge.ERROR_DISCONNECTED || written < 0) {
             fallbackFromBrokenNativeSink(fromHandleBuffer = true)
             return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
@@ -555,28 +641,63 @@ class BitPerfectRoutingSink(
     }
 
     override fun playToEndOfStream() {
-        val useNative = synchronized(stateLock) {
+        var useNative = false
+        var needStart = false
+        synchronized(stateLock) {
             if (usingNativeAAudio) {
+                useNative = true
                 nativeEnded = true
-                true
-            } else {
-                false
+                if (nativeEosRequestedAtMs <= 0L) {
+                    nativeEosRequestedAtMs = SystemClock.elapsedRealtime()
+                }
+                needStart = !nativeStreamStarted
             }
         }
-        if (useNative) return
+        if (useNative) {
+            if (needStart) {
+                val startRes = NativeAAudioBridge.start()
+                if (startRes >= 0) {
+                    synchronized(stateLock) {
+                        if (usingNativeAAudio) {
+                            nativeStreamStarted = true
+                        }
+                    }
+                } else {
+                    fallbackFromBrokenNativeSink(fromHandleBuffer = false)
+                    super.playToEndOfStream()
+                }
+            }
+            return
+        }
         super.playToEndOfStream()
     }
 
     override fun isEnded(): Boolean {
-        val (useNative, ended) = synchronized(stateLock) { usingNativeAAudio to nativeEnded }
-        return if (useNative) ended else super.isEnded()
+        val useNative = synchronized(stateLock) { usingNativeAAudio }
+        if (!useNative) return super.isEnded()
+        val drainedHw = NativeAAudioBridge.isDrained()
+        val nowMs = SystemClock.elapsedRealtime()
+        return synchronized(stateLock) {
+            usingNativeAAudio &&
+                nativeEnded &&
+                isNativePlaybackDrained(drainedHw, nativeEosRequestedAtMs, nowMs)
+        }
     }
 
     override fun hasPendingData(): Boolean {
-        val (useNative, pending) = synchronized(stateLock) {
-            usingNativeAAudio to (nativeStreamStarted && !nativeEnded)
+        val useNative = synchronized(stateLock) { usingNativeAAudio }
+        if (!useNative) return super.hasPendingData()
+        val drainedHw = NativeAAudioBridge.isDrained()
+        val nowMs = SystemClock.elapsedRealtime()
+        return synchronized(stateLock) {
+            if (!usingNativeAAudio) {
+                false
+            } else if (!nativeEnded) {
+                nativeStreamStarted
+            } else {
+                !isNativePlaybackDrained(drainedHw, nativeEosRequestedAtMs, nowMs)
+            }
         }
-        return if (useNative) pending else super.hasPendingData()
     }
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
@@ -632,6 +753,7 @@ class BitPerfectRoutingSink(
     }
 
     fun onAudioRouteChanged(snapshot: ActiveAudioRouteSnapshot) {
+        currentOutputRouteType = snapshot.routeType
         var clearedMixer = false
         var bufSize = 0
         var sr: Int? = null
@@ -708,6 +830,7 @@ class BitPerfectRoutingSink(
             if (usingNativeAAudio) {
                 nativeStreamStarted = false
                 nativeEnded = false
+                nativeEosRequestedAtMs = 0L
                 basePresentationUs = C.TIME_UNSET
                 true
             } else {
@@ -746,6 +869,9 @@ class BitPerfectRoutingSink(
                 usingNativeAAudio = false
                 nativeStreamStarted = false
                 nativeEnded = false
+                nativeEosRequestedAtMs = 0L
+                nativeInputPcmEncoding = C.ENCODING_INVALID
+                nativeTargetFormatCode = 0
                 basePresentationUs = C.TIME_UNSET
                 activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
                 pendingNativeClose = true
@@ -838,6 +964,9 @@ class BitPerfectRoutingSink(
             usingNativeAAudio = false
             nativeStreamStarted = false
             nativeEnded = false
+            nativeEosRequestedAtMs = 0L
+            nativeInputPcmEncoding = C.ENCODING_INVALID
+            nativeTargetFormatCode = 0
             basePresentationUs = C.TIME_UNSET
             activeTransportMode = UsbDacTransportMode.NORMAL_MIXER
             pendingNativeClose = false
@@ -990,6 +1119,9 @@ class BitPerfectRoutingSink(
             usingNativeAAudio = false
             nativeStreamStarted = false
             nativeEnded = false
+            nativeEosRequestedAtMs = 0L
+            nativeInputPcmEncoding = C.ENCODING_INVALID
+            nativeTargetFormatCode = 0
             basePresentationUs = C.TIME_UNSET
             pendingNativeClose = false
             pendingNormalSinkFallback = false
@@ -1071,14 +1203,50 @@ class BitPerfectRoutingSink(
         )
     }
 
-    private fun toNativeAAudioFormat(pcmEncoding: Int): Int? {
-        return when (pcmEncoding) {
-            C.ENCODING_PCM_16BIT -> NativeAAudioBridge.FORMAT_PCM_I16
-            C.ENCODING_PCM_FLOAT -> NativeAAudioBridge.FORMAT_PCM_FLOAT
-            C.ENCODING_PCM_24BIT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) NativeAAudioBridge.FORMAT_PCM_I24_PACKED else null
-            C.ENCODING_PCM_32BIT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) NativeAAudioBridge.FORMAT_PCM_I32 else null
-            else -> null
+    private fun writeNativeAudioBuffer(buffer: ByteBuffer): Int {
+        val (inputEncoding, targetFormatCode) = synchronized(stateLock) {
+            nativeInputPcmEncoding to nativeTargetFormatCode
         }
+        if (isExactNativePassThrough(inputEncoding, targetFormatCode)) {
+            return NativeAAudioBridge.writeBuffer(buffer)
+        }
+        val inSampleBytes = pcmBytesPerSample(inputEncoding)
+        val outSampleBytes = nativeTargetBytesPerSample(targetFormatCode)
+        val remaining = buffer.remaining()
+        if (remaining <= 0) return 0
+        if (inSampleBytes <= 0 || outSampleBytes <= 0) {
+            Log.w(TAG, "Refusing mismatched PCM write (in=$inputEncoding, out=$targetFormatCode)")
+            return 0
+        }
+        if (remaining < inSampleBytes) {
+            Log.w(TAG, "Dropping partial trailing frame ($remaining < $inSampleBytes bytes)")
+            buffer.position(buffer.limit())
+            return 0
+        }
+        val sampleCount = remaining / inSampleBytes
+        val neededOutBytes = sampleCount * outSampleBytes
+        var scratch = pcmConvertScratchBuffer
+        if (scratch == null || scratch.capacity() < neededOutBytes) {
+            scratch = ByteBuffer.allocateDirect(maxOf(neededOutBytes, 16_384))
+                .order(ByteOrder.LITTLE_ENDIAN)
+            pcmConvertScratchBuffer = scratch
+        }
+        scratch.clear()
+        val origPos = buffer.position()
+        convertPcmSamplesToNativeTarget(
+            source = buffer,
+            inputPcmEncoding = inputEncoding,
+            targetFormatCode = targetFormatCode,
+            dest = scratch,
+        )
+        scratch.flip()
+        val writtenOutBytes = NativeAAudioBridge.writeBuffer(scratch)
+        if (writtenOutBytes > 0) {
+            val writtenSamples = writtenOutBytes / outSampleBytes
+            val consumedInBytes = (writtenSamples * inSampleBytes).coerceAtMost(remaining)
+            buffer.position(origPos + consumedInBytes)
+        }
+        return writtenOutBytes
     }
 
     private fun toPlatformAudioFormatEncoding(pcmEncoding: Int): Int? {
@@ -1140,9 +1308,147 @@ class BitPerfectRoutingSink(
     }
 
     companion object {
+        private const val TAG = "BitPerfectRoutingSink"
         const val SILENCE_ENTER_THRESHOLD_DBFS = -45.0f
         const val SILENCE_EXIT_THRESHOLD_DBFS = -43.5f
         private const val SILENCE_MIN_HOLD_US = 180_000L
+        const val NATIVE_EOS_DRAIN_TIMEOUT_MS = 2_000L
+
+        internal fun shouldRejectFloatForUsbNativeAAudio(
+            usbBitPerfectEnabled: Boolean,
+            pcmEncoding: Int,
+            hasUsbDevice: Boolean,
+            activeRouteType: AudioOutputRouteType?,
+            hasApi34BitPerfectMixer: Boolean,
+            nativeAAudioAvailable: Boolean,
+        ): Boolean {
+            if (!usbBitPerfectEnabled) return false
+            if (pcmEncoding != C.ENCODING_PCM_FLOAT) return false
+            if (!hasUsbDevice || !nativeAAudioAvailable) return false
+            if (activeRouteType != null && activeRouteType != AudioOutputRouteType.USB_DAC) return false
+            if (hasApi34BitPerfectMixer) return false
+            return true
+        }
+
+        internal data class NativeAAudioCandidate(
+            val formatCode: Int,
+            val bitDepth: Int,
+        )
+
+        internal fun isNativePlaybackDrained(
+            nativeDrained: Boolean,
+            eosRequestedAtMs: Long,
+            nowElapsedMs: Long,
+            maxDrainTimeoutMs: Long = NATIVE_EOS_DRAIN_TIMEOUT_MS,
+        ): Boolean {
+            if (nativeDrained) return true
+            if (eosRequestedAtMs <= 0L) return false
+            return (nowElapsedMs - eosRequestedAtMs) >= maxDrainTimeoutMs
+        }
+
+        internal fun isExactNativePassThrough(inputPcmEncoding: Int, targetFormatCode: Int): Boolean {
+            return when (inputPcmEncoding) {
+                C.ENCODING_PCM_16BIT -> targetFormatCode == NativeAAudioBridge.FORMAT_PCM_I16
+                C.ENCODING_PCM_24BIT -> targetFormatCode == NativeAAudioBridge.FORMAT_PCM_I24_PACKED
+                C.ENCODING_PCM_32BIT -> targetFormatCode == NativeAAudioBridge.FORMAT_PCM_I32
+                C.ENCODING_PCM_FLOAT -> targetFormatCode == NativeAAudioBridge.FORMAT_PCM_FLOAT
+                else -> false
+            }
+        }
+
+        internal fun selectUsbNativeAAudioCandidates(
+            inputPcmEncoding: Int,
+            deviceEncodings: IntArray,
+            sdkInt: Int,
+        ): List<NativeAAudioCandidate> {
+            val i16 = NativeAAudioCandidate(NativeAAudioBridge.FORMAT_PCM_I16, 16)
+            val i24 = if (sdkInt >= Build.VERSION_CODES.S) {
+                NativeAAudioCandidate(NativeAAudioBridge.FORMAT_PCM_I24_PACKED, 24)
+            } else {
+                null
+            }
+            val i32 = if (sdkInt >= Build.VERSION_CODES.S) {
+                NativeAAudioCandidate(NativeAAudioBridge.FORMAT_PCM_I32, 32)
+            } else {
+                null
+            }
+            val ordered = when (inputPcmEncoding) {
+                C.ENCODING_PCM_16BIT -> listOfNotNull(i16, i32, i24)
+                C.ENCODING_PCM_24BIT -> listOfNotNull(i24, i32, i16)
+                C.ENCODING_PCM_32BIT -> listOfNotNull(i32, i24, i16)
+                // Always prefer integer PCM for USB DAC exclusive/AAudio paths when ExoPlayer outputs float.
+                C.ENCODING_PCM_FLOAT -> listOfNotNull(i32, i24, i16)
+                else -> emptyList()
+            }
+            if (ordered.isEmpty() || deviceEncodings.isEmpty()) return ordered
+
+            val supportedPlatform = ordered.filter { candidate ->
+                when (candidate.formatCode) {
+                    NativeAAudioBridge.FORMAT_PCM_I16 -> AudioFormat.ENCODING_PCM_16BIT in deviceEncodings
+                    NativeAAudioBridge.FORMAT_PCM_I24_PACKED -> sdkInt >= Build.VERSION_CODES.S &&
+                        AudioFormat.ENCODING_PCM_24BIT_PACKED in deviceEncodings
+                    NativeAAudioBridge.FORMAT_PCM_I32 -> AudioFormat.ENCODING_PCM_32BIT in deviceEncodings
+                    else -> false
+                }
+            }
+            return supportedPlatform.ifEmpty { ordered }
+        }
+
+        private fun pcmBytesPerSample(pcmEncoding: Int): Int = when (pcmEncoding) {
+            C.ENCODING_PCM_16BIT -> 2
+            C.ENCODING_PCM_24BIT -> 3
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+            else -> 0
+        }
+
+        private fun nativeTargetBytesPerSample(formatCode: Int): Int = when (formatCode) {
+            NativeAAudioBridge.FORMAT_PCM_I16 -> 2
+            NativeAAudioBridge.FORMAT_PCM_I24_PACKED -> 3
+            NativeAAudioBridge.FORMAT_PCM_I32, NativeAAudioBridge.FORMAT_PCM_FLOAT -> 4
+            else -> 0
+        }
+
+        internal fun convertPcmSamplesToNativeTarget(
+            source: ByteBuffer,
+            inputPcmEncoding: Int,
+            targetFormatCode: Int,
+            dest: ByteBuffer,
+        ) {
+            val dup = source.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            dest.order(ByteOrder.LITTLE_ENDIAN)
+            val inBps = pcmBytesPerSample(inputPcmEncoding)
+            if (inBps <= 0) return
+            val samples = dup.remaining() / inBps
+            var pos = dup.position()
+            for (s in 0 until samples) {
+                val sampleInt32: Int = when (inputPcmEncoding) {
+                    C.ENCODING_PCM_16BIT -> (dup.getShort(pos).toInt()) shl 16
+                    C.ENCODING_PCM_24BIT -> {
+                        val b0 = dup.get(pos).toInt() and 0xFF
+                        val b1 = (dup.get(pos + 1).toInt() and 0xFF) shl 8
+                        val b2 = dup.get(pos + 2).toInt() shl 16
+                        (b0 or b1 or b2) shl 8
+                    }
+                    C.ENCODING_PCM_32BIT -> dup.getInt(pos)
+                    C.ENCODING_PCM_FLOAT -> {
+                        val f = dup.getFloat(pos).coerceIn(-1.0f, 1.0f)
+                        (f * 2147483647.0).roundToInt()
+                    }
+                    else -> 0
+                }
+                when (targetFormatCode) {
+                    NativeAAudioBridge.FORMAT_PCM_I32 -> dest.putInt(sampleInt32)
+                    NativeAAudioBridge.FORMAT_PCM_I24_PACKED -> {
+                        val v24 = sampleInt32 shr 8
+                        dest.put((v24 and 0xFF).toByte())
+                        dest.put(((v24 shr 8) and 0xFF).toByte())
+                        dest.put(((v24 shr 16) and 0xFF).toByte())
+                    }
+                    NativeAAudioBridge.FORMAT_PCM_I16 -> dest.putShort((sampleInt32 shr 16).toShort())
+                }
+                pos += inBps
+            }
+        }
 
         internal fun requiresWiredRouteReset(
             snapshotRouteType: AudioOutputRouteType,

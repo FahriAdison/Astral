@@ -76,6 +76,8 @@ internal object NativeAAudioBridge {
 
     fun flush(): Int = if (isAvailable) nativeFlush() else 0
 
+    fun isDrained(): Boolean = if (isAvailable) nativeIsDrained() else true
+
     fun getPlaybackPositionUs(): Long = if (isAvailable) nativeGetPlaybackPositionUs() else -1L
 
     fun getBufferSizeBytes(): Int = if (isAvailable) nativeGetBufferSizeBytes() else 0
@@ -108,6 +110,8 @@ internal object NativeAAudioBridge {
     private external fun nativePause(): Int
 
     private external fun nativeFlush(): Int
+
+    private external fun nativeIsDrained(): Boolean
 
     private external fun nativeGetPlaybackPositionUs(): Long
 

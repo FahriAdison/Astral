@@ -256,6 +256,7 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
                     MIGRATION_3_4,
                     MIGRATION_4_5,
                 )
+                // TODO: Design dedicated non-destructive schema migration/retention policy before removing fallback.
                 .fallbackToDestructiveMigration()
                 .build()
         }

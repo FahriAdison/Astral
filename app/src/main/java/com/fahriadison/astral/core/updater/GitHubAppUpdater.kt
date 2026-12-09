@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import com.fahriadison.astral.BuildConfig
@@ -44,6 +45,7 @@ data class GitHubReleaseInfo(
     val apkUrl: String?,
     val apkName: String?,
     val apkSizeBytes: Long,
+    val sha256AssetUrl: String? = null,
 )
 
 enum class AppUpdateStatus {
@@ -238,7 +240,6 @@ class GitHubAppUpdater(
                 val contentLength = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
                 var downloaded = 0L
                 val buf = ByteArray(16_384)
-                val digest = MessageDigest.getInstance("SHA-256")
                 var lastUiUpdateMs = 0L
 
                 conn.inputStream.use { input ->
@@ -247,7 +248,6 @@ class GitHubAppUpdater(
                             val read = input.read(buf)
                             if (read <= 0) break
                             output.write(buf, 0, read)
-                            digest.update(buf, 0, read)
                             downloaded += read
                             val now = System.currentTimeMillis()
                             if (now - lastUiUpdateMs >= 140L || (contentLength > 0L && downloaded >= contentLength)) {
@@ -277,19 +277,30 @@ class GitHubAppUpdater(
                     partFile.delete()
                     throw IOException("File APK kosong")
                 }
+                if (!isDownloadComplete(downloaded, contentLength)) {
+                    partFile.delete()
+                    throw IOException("Unduhan APK tidak lengkap ($downloaded/$contentLength byte)")
+                }
+                val shaAssetText = release.sha256AssetUrl
+                    ?.takeIf { isTrustedDownloadUrl(it) }
+                    ?.let { shaUrl -> runCatching { fetchTextAsset(shaUrl) }.getOrNull() }
+                val expectedSha = resolveExpectedSha256(shaAssetText, release.changelog)
+                val actualSha = computeSha256(partFile)
+                if (!verifyChecksumOrFailOpen(actualSha, expectedSha)) {
+                    runCatching {
+                        partFile.delete()
+                        finalFile.delete()
+                        hashFile.delete()
+                    }
+                    throw IOException("Verifikasi SHA-256 APK gagal: checksum tidak cocok")
+                }
+                if (expectedSha == null) {
+                    Log.w(TAG, "SHA-256 checksum unavailable for ${release.tagName}; proceeding (fail-open)")
+                }
                 if (finalFile.exists()) finalFile.delete()
                 if (!partFile.renameTo(finalFile)) {
                     partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
-                }
-                val expectedSha = digest.digest().toHexLower()
-                val actualSha = computeSha256(finalFile)
-                if (actualSha != expectedSha) {
-                    runCatching {
-                        finalFile.delete()
-                        hashFile.delete()
-                    }
-                    throw IOException("Verifikasi SHA-256 APK gagal setelah unduhan")
                 }
                 writeSha256Sidecar(finalFile, actualSha)
                 _state.update {
@@ -403,7 +414,10 @@ class GitHubAppUpdater(
         val expectedHash = runCatching {
             if (sidecar.exists()) sidecar.readText(Charsets.UTF_8).trim().lowercase(Locale.US) else ""
         }.getOrDefault("")
-        if (expectedHash.length != 64 || !expectedHash.all { it in '0'..'9' || it in 'a'..'f' }) {
+        val bodyExpectedHash = extractExpectedSha256FromBody(release.changelog)
+        if (expectedHash.length != 64 || !expectedHash.all { it in '0'..'9' || it in 'a'..'f' } ||
+            (bodyExpectedHash != null && expectedHash != bodyExpectedHash)
+        ) {
             runCatching {
                 candidate.delete()
                 sidecar.delete()
@@ -492,8 +506,8 @@ class GitHubAppUpdater(
                 ?: "https://github.com/FahriAdison/Astral/releases"
 
             val assets = (entry["assets"] as? JsonArray).orEmpty()
-            val apkAsset = assets
                 .mapNotNull { it as? JsonObject }
+            val apkAsset = assets
                 .firstOrNull { obj ->
                     val assetName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val mime = obj["content_type"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -502,6 +516,20 @@ class GitHubAppUpdater(
                         mime.equals("application/vnd.android.package-archive", ignoreCase = true)) &&
                         isTrustedDownloadUrl(dlUrl)
                 }
+            val apkName = apkAsset?.get("name")?.jsonPrimitive?.contentOrNull
+            val shaAsset = assets.firstOrNull { obj ->
+                val assetName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val dlUrl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                apkName != null &&
+                    assetName.equals("$apkName.sha256", ignoreCase = true) &&
+                    isTrustedDownloadUrl(dlUrl)
+            } ?: assets.firstOrNull { obj ->
+                val assetName = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val dlUrl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                (assetName.endsWith(".apk.sha256", ignoreCase = true) ||
+                    assetName.endsWith(".sha256", ignoreCase = true)) &&
+                    isTrustedDownloadUrl(dlUrl)
+            }
 
             // Draft disembunyikan saat pemilihan entry di atas; prerelease tetap ditawarkan.
 
@@ -513,9 +541,28 @@ class GitHubAppUpdater(
                 publishedAt = publishedAt,
                 htmlUrl = htmlUrl,
                 apkUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull,
-                apkName = apkAsset?.get("name")?.jsonPrimitive?.contentOrNull,
+                apkName = apkName,
                 apkSizeBytes = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L,
+                sha256AssetUrl = shaAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull,
             )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchTextAsset(assetUrl: String): String? {
+        val conn = openSecureConnectionWithRedirects(
+            initialUrl = assetUrl,
+            accept = "text/plain, application/octet-stream",
+            connectTimeoutMs = 8_000,
+            readTimeoutMs = 10_000,
+        )
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) return null
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                reader.readText().take(4096)
+            }
         } finally {
             conn.disconnect()
         }
@@ -568,10 +615,51 @@ class GitHubAppUpdater(
     }
 
     companion object {
+        private const val TAG = "GitHubAppUpdater"
         private const val LATEST_RELEASE_API =
             "https://api.github.com/repos/FahriAdison/Astral/releases?per_page=15"
         const val ERROR_RETRY_INTERVAL_MS = 5L * 60L * 1000L
         const val NORMAL_CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
+        private val SHA256_HEX_REGEX = Regex("""\b([A-Fa-f0-9]{64})\b""")
+        private val BODY_SHA256_REGEX = Regex(
+            """SHA-256\s*\(\s*APK\s*\)\s*:\s*`?([A-Fa-f0-9]{64})`?""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun isDownloadComplete(
+            downloadedBytes: Long,
+            expectedContentLength: Long,
+        ): Boolean {
+            if (downloadedBytes <= 0L) return false
+            if (expectedContentLength > 0L && downloadedBytes != expectedContentLength) return false
+            return true
+        }
+
+        internal fun parseSha256AssetText(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+            val match = SHA256_HEX_REGEX.find(trimmed) ?: return null
+            return match.groupValues[1].lowercase(Locale.US)
+        }
+
+        internal fun extractExpectedSha256FromBody(body: String?): String? {
+            if (body.isNullOrBlank()) return null
+            val match = BODY_SHA256_REGEX.find(body) ?: return null
+            return match.groupValues[1].lowercase(Locale.US)
+        }
+
+        internal fun resolveExpectedSha256(
+            shaAssetText: String?,
+            releaseBody: String?,
+        ): String? = parseSha256AssetText(shaAssetText) ?: extractExpectedSha256FromBody(releaseBody)
+
+        internal fun verifyChecksumOrFailOpen(
+            actualSha: String,
+            expectedSha: String?,
+        ): Boolean {
+            if (expectedSha == null) return true
+            return actualSha.equals(expectedSha, ignoreCase = true)
+        }
 
         fun nextAutoCheckDelayMs(status: AppUpdateStatus): Long =
             if (status == AppUpdateStatus.ERROR) ERROR_RETRY_INTERVAL_MS else NORMAL_CHECK_INTERVAL_MS

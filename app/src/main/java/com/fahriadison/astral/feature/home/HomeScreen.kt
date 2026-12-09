@@ -105,6 +105,9 @@ fun HomeScreen(
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     val ytHomeFeed by viewModel.ytHomeFeed.collectAsStateWithLifecycle()
     val favoriteIds = remember(uiState.favoriteTracks) { uiState.favoriteTracks.map { it.id }.toSet() }
+    val localFavoriteCount = remember(uiState.favoriteTracks) {
+        uiState.favoriteTracks.count { !it.isOnline }
+    }
     val onlineHomeShelves = remember(ytHomeFeed.shelves, ytHomeFeed.newReleaseShelves) {
         ytHomeFeed.shelves + ytHomeFeed.newReleaseShelves
     }
@@ -270,7 +273,7 @@ fun HomeScreen(
                                 }
                                 item(key = "favorites") {
                                     QuickAccessChip(
-                                        label = "Favorites (${uiState.favoriteTracks.size})",
+                                        label = "Favorites ($localFavoriteCount)",
                                         icon = Icons.Rounded.Favorite,
                                         onClick = onOpenFavorites,
                                     )
@@ -294,7 +297,7 @@ fun HomeScreen(
                             ListeningMinutesStatCard(
                                 minutesListened = totalListenedMinutes,
                                 trackCount = uiState.allTracks.size,
-                                favoriteCount = uiState.favoriteTracks.size,
+                                favoriteCount = localFavoriteCount,
                                 modifier = Modifier.padding(horizontal = AstralSpacing.ScreenHorizontal),
                             )
                         }

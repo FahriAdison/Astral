@@ -235,11 +235,35 @@ Java_com_fahriadison_astral_core_audio_NativeAAudioBridge_nativeFlush(JNIEnv *, 
     if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) {
         AAudioStream_requestPause(gHolder.stream);
         aaudio_stream_state_t nextState = state;
-        AAudioStream_waitForStateChange(gHolder.stream, state, &nextState, 500000000LL);
+        AAudioStream_waitForStateChange(gHolder.stream, state, &nextState, 150000000LL);
     }
     aaudio_result_t res = AAudioStream_requestFlush(gHolder.stream);
+    if (res == AAUDIO_OK) {
+        aaudio_stream_state_t flushState = AAudioStream_getState(gHolder.stream);
+        if (flushState != AAUDIO_STREAM_STATE_FLUSHED &&
+            flushState != AAUDIO_STREAM_STATE_CLOSED &&
+            flushState != AAUDIO_STREAM_STATE_DISCONNECTED) {
+            aaudio_stream_state_t afterFlush = flushState;
+            AAudioStream_waitForStateChange(gHolder.stream, flushState, &afterFlush, 100000000LL);
+        }
+    }
+    // Sample framesWrittenBase after FLUSHED state settles so post-seek position doesn't stick at 0.
     gHolder.framesWrittenBase = AAudioStream_getFramesWritten(gHolder.stream);
     return res;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_fahriadison_astral_core_audio_NativeAAudioBridge_nativeIsDrained(JNIEnv *, jobject) {
+    if (gHolder.detached.load()) {
+        return JNI_TRUE;
+    }
+    std::lock_guard<std::mutex> lock(gHolder.mutex);
+    if (gHolder.stream == nullptr || gHolder.detached.load()) {
+        return JNI_TRUE;
+    }
+    int64_t written = AAudioStream_getFramesWritten(gHolder.stream);
+    int64_t read = AAudioStream_getFramesRead(gHolder.stream);
+    return read >= written ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jlong JNICALL

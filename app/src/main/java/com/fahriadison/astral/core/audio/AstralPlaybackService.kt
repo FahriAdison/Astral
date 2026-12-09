@@ -243,6 +243,7 @@ class AstralPlaybackService : MediaSessionService() {
     }
 
     private var bitPerfectSink: BitPerfectRoutingSink? = null
+    private var sessionBitmapLoader: AstralMediaSessionBitmapLoader? = null
     private val silenceActiveFlow = MutableStateFlow(false)
     @Volatile
     private var usbBitPerfectPreferred: Boolean = false
@@ -517,14 +518,12 @@ class AstralPlaybackService : MediaSessionService() {
             }
         }
 
+        val bitmapLoader = AstralMediaSessionBitmapLoader(context = applicationContext)
+        sessionBitmapLoader = bitmapLoader
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
             .setCallback(callback)
-            .setBitmapLoader(
-                AstralMediaSessionBitmapLoader(
-                    context = applicationContext,
-                ),
-            )
+            .setBitmapLoader(bitmapLoader)
             .build()
         isServiceRunning = true
         AstralWidgetSyncManager.attach(this, serviceScope)
@@ -555,6 +554,8 @@ class AstralPlaybackService : MediaSessionService() {
             release()
             mediaSession = null
         }
+        sessionBitmapLoader?.release()
+        sessionBitmapLoader = null
         exoPlayer?.run {
             equalizerController.detachSession(audioSessionId)
             removeListener(audioSessionListener)
@@ -778,7 +779,7 @@ class AstralPlaybackService : MediaSessionService() {
 
         private const val NOTIFICATION_CHANNEL_ID = "astral_playback"
         private const val BACK_RESTART_THRESHOLD_MS = 10_000L
-        private const val YT_RESOLVE_TIMEOUT_MS = 2_800L
+        private const val YT_RESOLVE_TIMEOUT_MS = 12_000L
         private const val MAX_YT_OPEN_FALLBACKS = 2
     }
 }
