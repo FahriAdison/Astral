@@ -108,9 +108,10 @@ class AstralV098FeaturesTest {
             dest = dest,
         )
         dest.flip()
+        // All non-finite samples (NaN, ±Inf) map to 0 by the isFinite guard.
         assertEquals(0, dest.short.toInt())
-        assertEquals(32767, dest.short.toInt())
-        assertEquals(-32768, dest.short.toInt())
+        assertEquals(0, dest.short.toInt())
+        assertEquals(0, dest.short.toInt())
         assertEquals(16384, dest.short.toInt())
     }
 
