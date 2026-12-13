@@ -691,7 +691,7 @@ class AudioTagEditor(
     }
 
     private fun readBoundedFileForMp4(input: InputStream): ByteArray? {
-        // Check size safely so ultra-large (>180 MB) M4A/MP4 files avoid OOM on 4 GB devices.
+        // Cap in-memory MP4 buffering at 48 MB so large files reject safely instead of causing OOM on 4 GB devices.
         val out = ByteArrayOutputStream()
         val buf = ByteArray(65536)
         var total = 0L
@@ -938,213 +938,12 @@ class AudioTagEditor(
 
     // --- OGG (Vorbis / Opus) Page Rewriter ---
 
-    private data class OggPage(
-        val rawHeader: ByteArray,
-        val lacing: ByteArray,
-        val data: ByteArray,
-        val serial: Int,
-        val seqNo: Int,
-        val granule: Long,
-    ) {
-        val headerType: Int get() = rawHeader[5].toInt() and 0xFF
-    }
-
-    private fun readNextOggPage(input: InputStream): OggPage? {
-        val header = ByteArray(27)
-        if (!readFully(input, header, 0, 27)) return null
-        if (header[0] != 'O'.code.toByte() || header[1] != 'g'.code.toByte() ||
-            header[2] != 'g'.code.toByte() || header[3] != 'S'.code.toByte()
-        ) {
-            return null
-        }
-        val segCount = header[26].toInt() and 0xFF
-        val lacing = ByteArray(segCount)
-        if (segCount > 0 && !readFully(input, lacing, 0, segCount)) return null
-        val payloadLen = lacing.sumOf { it.toInt() and 0xFF }
-        val data = ByteArray(payloadLen)
-        if (payloadLen > 0 && !readFully(input, data, 0, payloadLen)) return null
-        return OggPage(
-            header, lacing, data,
-            serial = readU32LE(header, 14),
-            seqNo = readU32LE(header, 18),
-            granule = readI64LE(header, 6),
-        )
-    }
-
     private fun rewriteOgg(
         input: InputStream,
         dest: File,
         tags: EditableAudioTags,
         isOpus: Boolean,
-    ): Boolean {
-        val firstPage = readNextOggPage(input) ?: return false
-        val serial = firstPage.serial
-
-        // Collect all pages carrying the comment packet until it terminates (< 255 lacing segment).
-        val commentPages = ArrayList<OggPage>()
-        val packetBuf = ByteArrayOutputStream()
-        var trailingAudioInCommentPage = ByteArray(0)
-        var pageSeqNext = 1
-        var commentFinished = false
-
-        for (pIdx in 0 until 64) {
-            val page = readNextOggPage(input) ?: break
-            commentPages.add(page)
-            pageSeqNext = page.seqNo + 1
-
-            var dataPos = 0
-            for (seg in page.lacing) {
-                val len = seg.toInt() and 0xFF
-                if (!commentFinished) {
-                    packetBuf.write(page.data, dataPos, len)
-                    dataPos += len
-                    if (len < 255) {
-                        commentFinished = true
-                    }
-                } else {
-                    dataPos += len
-                }
-            }
-            if (commentFinished) {
-                // Only simple single-packet comment pages supported for rewrite; capture trailing if any.
-                if (dataPos < page.data.size) {
-                    trailingAudioInCommentPage = page.data.copyOfRange(dataPos, page.data.size)
-                }
-                break
-            }
-        }
-        if (!commentFinished || commentPages.isEmpty() || trailingAudioInCommentPage.isNotEmpty()) {
-            return false
-        }
-
-        val packet = packetBuf.toByteArray()
-        val prefixLen = if (isOpus) 8 else 7
-        val expectedPrefix = if (isOpus) "OpusTags" else "\u0003vorbis"
-        if (packet.size <= prefixLen || String(packet, 0, prefixLen, Charsets.ISO_8859_1) != expectedPrefix) {
-            return false
-        }
-
-        val commentSlice = packet.copyOfRange(prefixLen, packet.size)
-        val parsed = parseVorbisCommentEntries(commentSlice) ?: return false
-        val newCommentBody = buildVorbisCommentPayload(
-            vendor = parsed.first,
-            existingEntries = parsed.second,
-            tags = tags,
-            addFramingBit = !isOpus,
-        )
-        val newPacket = ByteArray(prefixLen + newCommentBody.size)
-        System.arraycopy(packet, 0, newPacket, 0, prefixLen)
-        System.arraycopy(newCommentBody, 0, newPacket, prefixLen, newCommentBody.size)
-
-        val rebuiltPages = packetizeOggPacket(
-            packet = newPacket,
-            serial = serial,
-            startSeqNo = 1,
-            granulePos = commentPages.last().granule,
-        )
-        var nextSeq = 1 + rebuiltPages.size
-        val seqDelta = nextSeq - pageSeqNext
-
-        FileOutputStream(dest).use { out ->
-            writeOggPageBytes(out, firstPage.rawHeader, firstPage.lacing, firstPage.data)
-            for (p in rebuiltPages) {
-                out.write(p)
-            }
-            while (true) {
-                val page = readNextOggPage(input) ?: break
-                if (seqDelta != 0 && page.serial == serial) {
-                    val updatedHeader = page.rawHeader.copyOf()
-                    val newSeq = page.seqNo + seqDelta
-                    writeU32LE(updatedHeader, 18, newSeq)
-                    writeOggPageWithRecomputedCrc(out, updatedHeader, page.lacing, page.data)
-                } else {
-                    writeOggPageBytes(out, page.rawHeader, page.lacing, page.data)
-                }
-            }
-        }
-        return true
-    }
-
-    private fun packetizeOggPacket(
-        packet: ByteArray,
-        serial: Int,
-        startSeqNo: Int,
-        granulePos: Long,
-    ): List<ByteArray> {
-        val pages = ArrayList<ByteArray>()
-        var offset = 0
-        var seqNo = startSeqNo
-        val maxPagePayload = 255 * 255
-        while (true) {
-            val remaining = packet.size - offset
-            val chunkLen = minOf(remaining, maxPagePayload)
-            val isLastChunk = offset + chunkLen == packet.size
-            val continued = offset > 0
-
-            val lacingOut = ByteArrayOutputStream()
-            var r = chunkLen
-            while (r >= 255) {
-                lacingOut.write(255)
-                r -= 255
-            }
-            if (isLastChunk) {
-                lacingOut.write(r)
-            }
-            val lacing = lacingOut.toByteArray()
-            val header = ByteArray(27).apply {
-                this[0] = 'O'.code.toByte()
-                this[1] = 'g'.code.toByte()
-                this[2] = 'g'.code.toByte()
-                this[3] = 'S'.code.toByte()
-                this[4] = 0
-                this[5] = (if (continued) 0x01 else 0x00).toByte()
-                writeI64LE(this, 6, if (isLastChunk) granulePos else -1L)
-                writeU32LE(this, 14, serial)
-                writeU32LE(this, 18, seqNo++)
-                this[26] = lacing.size.toByte()
-            }
-            val pageData = packet.copyOfRange(offset, offset + chunkLen)
-            val pageBytes = ByteArrayOutputStream()
-            writeOggPageWithRecomputedCrc(pageBytes, header, lacing, pageData)
-            pages.add(pageBytes.toByteArray())
-            offset += chunkLen
-            if (isLastChunk) break
-        }
-        return pages
-    }
-
-    private fun writeOggPageBytes(out: OutputStream, header: ByteArray, lacing: ByteArray, data: ByteArray) {
-        out.write(header)
-        out.write(lacing)
-        out.write(data)
-    }
-
-    private fun writeOggPageWithRecomputedCrc(
-        out: OutputStream,
-        header: ByteArray,
-        lacing: ByteArray,
-        data: ByteArray,
-    ) {
-        val copyHdr = header.copyOf()
-        copyHdr[22] = 0
-        copyHdr[23] = 0
-        copyHdr[24] = 0
-        copyHdr[25] = 0
-        var crc = oggCrcUpdate(0, copyHdr)
-        crc = oggCrcUpdate(crc, lacing)
-        crc = oggCrcUpdate(crc, data)
-        writeU32LE(copyHdr, 22, crc)
-        writeOggPageBytes(out, copyHdr, lacing, data)
-    }
-
-    private fun oggCrcUpdate(initialCrc: Int, data: ByteArray): Int {
-        var crc = initialCrc
-        for (b in data) {
-            val idx = ((crc ushr 24) xor (b.toInt() and 0xFF)) and 0xFF
-            crc = (crc shl 8) xor OGG_CRC_TABLE[idx]
-        }
-        return crc
-    }
+    ): Boolean = rewriteOggStream(input = input, dest = dest, tags = tags, isOpus = isOpus)
 
     // --- Shared VorbisComment + Binary Utilities ---
 
@@ -1158,64 +957,6 @@ class AudioTagEditor(
             }
         }
         return map
-    }
-
-    private fun parseVorbisCommentEntries(payload: ByteArray): Pair<String, List<String>>? {
-        if (payload.size < 8) return null
-        var pos = 0
-        val vendorLen = readU32LE(payload, pos)
-        pos += 4
-        if (vendorLen < 0 || pos.toLong() + vendorLen + 4 > payload.size) return null
-        val vendor = String(payload, pos, vendorLen, Charsets.UTF_8)
-        pos += vendorLen
-        val count = readU32LE(payload, pos)
-        pos += 4
-        if (count < 0 || count > 4096) return null
-        val entries = ArrayList<String>(count)
-        for (i in 0 until count) {
-            if (pos + 4 > payload.size) break
-            val len = readU32LE(payload, pos)
-            pos += 4
-            if (len < 0 || pos.toLong() + len > payload.size) break
-            entries.add(String(payload, pos, len, Charsets.UTF_8))
-            pos += len
-        }
-        return vendor to entries
-    }
-
-    private fun buildVorbisCommentPayload(
-        vendor: String,
-        existingEntries: List<String>,
-        tags: EditableAudioTags,
-        addFramingBit: Boolean,
-    ): ByteArray {
-        val kept = existingEntries.filter { entry ->
-            val eqIdx = entry.indexOf('=')
-            if (eqIdx <= 0) return@filter true
-            val key = entry.substring(0, eqIdx).trim().uppercase()
-            key !in REPLACED_VORBIS_KEYS
-        }.toMutableList()
-
-        kept.add(0, "TITLE=${tags.title}")
-        kept.add(1, "ARTIST=${tags.artist}")
-        kept.add(2, "ALBUM=${tags.album}")
-        if (tags.genre.isNotBlank()) kept.add("GENRE=${tags.genre}")
-        if (tags.year.isNotBlank()) kept.add("DATE=${tags.year}")
-
-        val vendorBytes = vendor.toByteArray(Charsets.UTF_8)
-        val out = ByteArrayOutputStream()
-        out.write(encodeU32LE(vendorBytes.size))
-        out.write(vendorBytes)
-        out.write(encodeU32LE(kept.size))
-        for (entry in kept) {
-            val bytes = entry.toByteArray(Charsets.UTF_8)
-            out.write(encodeU32LE(bytes.size))
-            out.write(bytes)
-        }
-        if (addFramingBit) {
-            out.write(0x01)
-        }
-        return out.toByteArray()
     }
 
     private fun skipId3ExtHeader(body: ByteArray, major: Int): Int {
@@ -1258,18 +999,6 @@ class AudioTagEditor(
             total += r
         }
         return if (total == count) out else out.copyOf(total)
-    }
-
-    private fun readFully(stream: InputStream, dst: ByteArray, offset: Int, length: Int): Boolean {
-        var rem = length
-        var pos = offset
-        while (rem > 0) {
-            val n = stream.read(dst, pos, rem)
-            if (n <= 0) return false
-            pos += n
-            rem -= n
-        }
-        return true
     }
 
     private fun skipExact(stream: InputStream, count: Long): Boolean {
@@ -1348,43 +1077,6 @@ class AudioTagEditor(
         }
     }
 
-    private fun readU32LE(b: ByteArray, o: Int): Int {
-        return (b[o].toInt() and 0xFF) or
-            ((b[o + 1].toInt() and 0xFF) shl 8) or
-            ((b[o + 2].toInt() and 0xFF) shl 16) or
-            ((b[o + 3].toInt() and 0xFF) shl 24)
-    }
-
-    private fun encodeU32LE(v: Int): ByteArray {
-        return byteArrayOf(
-            (v and 0xFF).toByte(),
-            ((v ushr 8) and 0xFF).toByte(),
-            ((v ushr 16) and 0xFF).toByte(),
-            ((v ushr 24) and 0xFF).toByte(),
-        )
-    }
-
-    private fun writeU32LE(b: ByteArray, o: Int, v: Int) {
-        b[o] = (v and 0xFF).toByte()
-        b[o + 1] = ((v ushr 8) and 0xFF).toByte()
-        b[o + 2] = ((v ushr 16) and 0xFF).toByte()
-        b[o + 3] = ((v ushr 24) and 0xFF).toByte()
-    }
-
-    private fun readI64LE(b: ByteArray, o: Int): Long {
-        var res = 0L
-        for (i in 7 downTo 0) {
-            res = (res shl 8) or (b[o + i].toLong() and 0xFFL)
-        }
-        return res
-    }
-
-    private fun writeI64LE(b: ByteArray, o: Int, v: Long) {
-        for (i in 0 until 8) {
-            b[o + i] = ((v ushr (i * 8)) and 0xFFL).toByte()
-        }
-    }
-
     private class PrefixedInputStream(
         private val prefix: ByteArray,
         private val delegate: InputStream,
@@ -1408,7 +1100,8 @@ class AudioTagEditor(
 
     companion object {
         private const val MAX_METADATA_BYTES = 16 * 1024 * 1024
-        private const val MAX_IN_MEMORY_MP4_BYTES = 160L * 1024L * 1024L
+        internal const val MAX_IN_MEMORY_MP4_BYTES = 48L * 1024L * 1024L
+        internal const val MAX_OGG_PAGE_PAYLOAD = 254 * 255
         private val REPLACED_ID3_FRAMES = setOf("TIT2", "TPE1", "TALB", "TCON", "TYER", "TDRC")
         private val REPLACED_VORBIS_KEYS = setOf("TITLE", "ARTIST", "ALBUM", "GENRE", "DATE", "YEAR")
 
@@ -1418,6 +1111,374 @@ class AudioTagEditor(
                 r = if ((r and 0x8000_0000.toInt()) != 0) (r shl 1) xor 0x04C11DB7 else r shl 1
             }
             r
+        }
+
+        private class OggPage(
+            val rawHeader: ByteArray,
+            val lacing: ByteArray,
+            val data: ByteArray,
+            val serial: Int,
+            val seqNo: Int,
+            val granule: Long,
+        ) {
+            val headerType: Int get() = rawHeader[5].toInt() and 0xFF
+        }
+
+        private fun readNextOggPage(input: InputStream): OggPage? {
+            val header = ByteArray(27)
+            if (!readFully(input, header, 0, 27)) return null
+            if (header[0] != 'O'.code.toByte() || header[1] != 'g'.code.toByte() ||
+                header[2] != 'g'.code.toByte() || header[3] != 'S'.code.toByte()
+            ) {
+                return null
+            }
+            val segCount = header[26].toInt() and 0xFF
+            val lacing = ByteArray(segCount)
+            if (segCount > 0 && !readFully(input, lacing, 0, segCount)) return null
+            val payloadLen = lacing.sumOf { it.toInt() and 0xFF }
+            val data = ByteArray(payloadLen)
+            if (payloadLen > 0 && !readFully(input, data, 0, payloadLen)) return null
+            return OggPage(
+                header, lacing, data,
+                serial = readU32LE(header, 14),
+                seqNo = readU32LE(header, 18),
+                granule = readI64LE(header, 6),
+            )
+        }
+
+        internal fun rewriteOggStream(
+            input: InputStream,
+            dest: File,
+            tags: EditableAudioTags,
+            isOpus: Boolean,
+        ): Boolean {
+            val firstPage = readNextOggPage(input) ?: return false
+            val serial = firstPage.serial
+
+            // Collect all pages carrying the comment packet until it terminates (< 255 lacing segment).
+            val commentPages = ArrayList<OggPage>()
+            val packetBuf = ByteArrayOutputStream()
+            var hasTrailingPackets = false
+            var pageSeqNext = 1
+            var commentFinished = false
+
+            for (pIdx in 0 until 64) {
+                val page = readNextOggPage(input) ?: break
+                // Multiplexed secondary streams (e.g. embedded cover art) interleaved in the
+                // header region are not supported for rewrite — pages consumed here would be
+                // lost from the output. Abort safely; the original file stays untouched.
+                if (page.serial != serial) {
+                    return false
+                }
+                commentPages.add(page)
+                pageSeqNext = page.seqNo + 1
+
+                var dataPos = 0
+                for (segIdx in page.lacing.indices) {
+                    val len = page.lacing[segIdx].toInt() and 0xFF
+                    if (dataPos + len > page.data.size) return false
+                    packetBuf.write(page.data, dataPos, len)
+                    dataPos += len
+                    if (len < 255) {
+                        commentFinished = true
+                        if (segIdx < page.lacing.lastIndex || dataPos < page.data.size) {
+                            hasTrailingPackets = true
+                        }
+                        // Stop immediately once comment packet terminates so trailing setup/audio packets stay detected.
+                        break
+                    }
+                }
+                if (commentFinished) {
+                    if (dataPos < page.data.size) {
+                        hasTrailingPackets = true
+                    }
+                    break
+                }
+            }
+            if (!commentFinished || commentPages.isEmpty() || hasTrailingPackets) {
+                return false
+            }
+
+            val packet = packetBuf.toByteArray()
+            val prefixLen = if (isOpus) 8 else 7
+            val expectedPrefix = if (isOpus) "OpusTags" else "\u0003vorbis"
+            if (packet.size <= prefixLen || String(packet, 0, prefixLen, Charsets.ISO_8859_1) != expectedPrefix) {
+                return false
+            }
+
+            val commentSlice = packet.copyOfRange(prefixLen, packet.size)
+            val parsed = parseVorbisCommentEntries(commentSlice) ?: return false
+            val newCommentBody = buildVorbisCommentPayload(
+                vendor = parsed.first,
+                existingEntries = parsed.second,
+                tags = tags,
+                addFramingBit = !isOpus,
+            )
+            val newPacket = ByteArray(prefixLen + newCommentBody.size)
+            System.arraycopy(packet, 0, newPacket, 0, prefixLen)
+            System.arraycopy(newCommentBody, 0, newPacket, prefixLen, newCommentBody.size)
+
+            val rebuiltPages = packetizeOggPacket(
+                packet = newPacket,
+                serial = serial,
+                startSeqNo = 1,
+                granulePos = commentPages.last().granule,
+            )
+            if (rebuiltPages.isEmpty()) return false
+            val nextSeq = 1 + rebuiltPages.size
+            val seqDelta = nextSeq - pageSeqNext
+
+            FileOutputStream(dest).use { out ->
+                writeOggPageBytes(out, firstPage.rawHeader, firstPage.lacing, firstPage.data)
+                for (p in rebuiltPages) {
+                    out.write(p)
+                }
+                while (true) {
+                    val page = readNextOggPage(input) ?: break
+                    if (seqDelta != 0 && page.serial == serial) {
+                        val updatedHeader = page.rawHeader.copyOf()
+                        val newSeq = page.seqNo + seqDelta
+                        writeU32LE(updatedHeader, 18, newSeq)
+                        writeOggPageWithRecomputedCrc(out, updatedHeader, page.lacing, page.data)
+                    } else {
+                        writeOggPageBytes(out, page.rawHeader, page.lacing, page.data)
+                    }
+                }
+            }
+            return true
+        }
+
+        internal fun encodeOggPageLacing(chunkLen: Int, isLastChunk: Boolean): ByteArray {
+            val lacingOut = ByteArrayOutputStream()
+            var r = chunkLen
+            while (r >= 255) {
+                lacingOut.write(255)
+                r -= 255
+            }
+            if (isLastChunk) {
+                lacingOut.write(r)
+            }
+            val lacing = lacingOut.toByteArray()
+            require(lacing.size in 1..255) {
+                "OGG lacing segment count overflow: ${lacing.size}"
+            }
+            return lacing
+        }
+
+        internal fun buildOggPageBytesForTest(
+            packets: List<ByteArray>,
+            serial: Int,
+            seqNo: Int,
+            granulePos: Long = 0L,
+            headerType: Int = 0,
+        ): ByteArray {
+            val lacingOut = ByteArrayOutputStream()
+            val dataOut = ByteArrayOutputStream()
+            for (pkt in packets) {
+                var r = pkt.size
+                while (r >= 255) {
+                    lacingOut.write(255)
+                    r -= 255
+                }
+                lacingOut.write(r)
+                dataOut.write(pkt)
+            }
+            val lacing = lacingOut.toByteArray()
+            val data = dataOut.toByteArray()
+            require(lacing.size <= 255)
+            val header = ByteArray(27).apply {
+                this[0] = 'O'.code.toByte()
+                this[1] = 'g'.code.toByte()
+                this[2] = 'g'.code.toByte()
+                this[3] = 'S'.code.toByte()
+                this[4] = 0
+                this[5] = headerType.toByte()
+                writeI64LE(this, 6, granulePos)
+                writeU32LE(this, 14, serial)
+                writeU32LE(this, 18, seqNo)
+                this[26] = lacing.size.toByte()
+            }
+            return ByteArrayOutputStream().apply {
+                writeOggPageWithRecomputedCrc(this, header, lacing, data)
+            }.toByteArray()
+        }
+
+        private fun packetizeOggPacket(
+            packet: ByteArray,
+            serial: Int,
+            startSeqNo: Int,
+            granulePos: Long,
+        ): List<ByteArray> {
+            val pages = ArrayList<ByteArray>()
+            var offset = 0
+            var seqNo = startSeqNo
+            while (true) {
+                val remaining = packet.size - offset
+                val chunkLen = minOf(remaining, MAX_OGG_PAGE_PAYLOAD)
+                val isLastChunk = offset + chunkLen == packet.size
+                val continued = offset > 0
+
+                val lacing = encodeOggPageLacing(chunkLen, isLastChunk)
+                val header = ByteArray(27).apply {
+                    this[0] = 'O'.code.toByte()
+                    this[1] = 'g'.code.toByte()
+                    this[2] = 'g'.code.toByte()
+                    this[3] = 'S'.code.toByte()
+                    this[4] = 0
+                    this[5] = (if (continued) 0x01 else 0x00).toByte()
+                    writeI64LE(this, 6, if (isLastChunk) granulePos else -1L)
+                    writeU32LE(this, 14, serial)
+                    writeU32LE(this, 18, seqNo++)
+                    this[26] = lacing.size.toByte()
+                }
+                val pageData = packet.copyOfRange(offset, offset + chunkLen)
+                val pageBytes = ByteArrayOutputStream()
+                writeOggPageWithRecomputedCrc(pageBytes, header, lacing, pageData)
+                pages.add(pageBytes.toByteArray())
+                offset += chunkLen
+                if (isLastChunk) break
+            }
+            return pages
+        }
+
+        private fun writeOggPageBytes(out: OutputStream, header: ByteArray, lacing: ByteArray, data: ByteArray) {
+            out.write(header)
+            out.write(lacing)
+            out.write(data)
+        }
+
+        private fun writeOggPageWithRecomputedCrc(
+            out: OutputStream,
+            header: ByteArray,
+            lacing: ByteArray,
+            data: ByteArray,
+        ) {
+            val copyHdr = header.copyOf()
+            copyHdr[22] = 0
+            copyHdr[23] = 0
+            copyHdr[24] = 0
+            copyHdr[25] = 0
+            var crc = oggCrcUpdate(0, copyHdr)
+            crc = oggCrcUpdate(crc, lacing)
+            crc = oggCrcUpdate(crc, data)
+            writeU32LE(copyHdr, 22, crc)
+            writeOggPageBytes(out, copyHdr, lacing, data)
+        }
+
+        private fun oggCrcUpdate(initialCrc: Int, data: ByteArray): Int {
+            var crc = initialCrc
+            for (b in data) {
+                val idx = ((crc ushr 24) xor (b.toInt() and 0xFF)) and 0xFF
+                crc = (crc shl 8) xor OGG_CRC_TABLE[idx]
+            }
+            return crc
+        }
+
+        private fun parseVorbisCommentEntries(payload: ByteArray): Pair<String, List<String>>? {
+            if (payload.size < 8) return null
+            var pos = 0
+            val vendorLen = readU32LE(payload, pos)
+            pos += 4
+            if (vendorLen < 0 || pos.toLong() + vendorLen + 4 > payload.size) return null
+            val vendor = String(payload, pos, vendorLen, Charsets.UTF_8)
+            pos += vendorLen
+            val count = readU32LE(payload, pos)
+            pos += 4
+            if (count < 0 || count > 4096) return null
+            val entries = ArrayList<String>(count)
+            for (i in 0 until count) {
+                if (pos + 4 > payload.size) break
+                val len = readU32LE(payload, pos)
+                pos += 4
+                if (len < 0 || pos.toLong() + len > payload.size) break
+                entries.add(String(payload, pos, len, Charsets.UTF_8))
+                pos += len
+            }
+            return vendor to entries
+        }
+
+        private fun buildVorbisCommentPayload(
+            vendor: String,
+            existingEntries: List<String>,
+            tags: EditableAudioTags,
+            addFramingBit: Boolean,
+        ): ByteArray {
+            val kept = existingEntries.filter { entry ->
+                val eqIdx = entry.indexOf('=')
+                if (eqIdx <= 0) return@filter true
+                val key = entry.substring(0, eqIdx).trim().uppercase()
+                key !in REPLACED_VORBIS_KEYS
+            }.toMutableList()
+
+            kept.add(0, "TITLE=${tags.title}")
+            kept.add(1, "ARTIST=${tags.artist}")
+            kept.add(2, "ALBUM=${tags.album}")
+            if (tags.genre.isNotBlank()) kept.add("GENRE=${tags.genre}")
+            if (tags.year.isNotBlank()) kept.add("DATE=${tags.year}")
+
+            val vendorBytes = vendor.toByteArray(Charsets.UTF_8)
+            val out = ByteArrayOutputStream()
+            out.write(encodeU32LE(vendorBytes.size))
+            out.write(vendorBytes)
+            out.write(encodeU32LE(kept.size))
+            for (entry in kept) {
+                val bytes = entry.toByteArray(Charsets.UTF_8)
+                out.write(encodeU32LE(bytes.size))
+                out.write(bytes)
+            }
+            if (addFramingBit) {
+                out.write(0x01)
+            }
+            return out.toByteArray()
+        }
+
+        private fun readFully(stream: InputStream, dst: ByteArray, offset: Int, length: Int): Boolean {
+            var rem = length
+            var pos = offset
+            while (rem > 0) {
+                val n = stream.read(dst, pos, rem)
+                if (n <= 0) return false
+                pos += n
+                rem -= n
+            }
+            return true
+        }
+
+        private fun readU32LE(b: ByteArray, o: Int): Int {
+            return (b[o].toInt() and 0xFF) or
+                ((b[o + 1].toInt() and 0xFF) shl 8) or
+                ((b[o + 2].toInt() and 0xFF) shl 16) or
+                ((b[o + 3].toInt() and 0xFF) shl 24)
+        }
+
+        private fun encodeU32LE(v: Int): ByteArray {
+            return byteArrayOf(
+                (v and 0xFF).toByte(),
+                ((v ushr 8) and 0xFF).toByte(),
+                ((v ushr 16) and 0xFF).toByte(),
+                ((v ushr 24) and 0xFF).toByte(),
+            )
+        }
+
+        private fun writeU32LE(b: ByteArray, o: Int, v: Int) {
+            b[o] = (v and 0xFF).toByte()
+            b[o + 1] = ((v ushr 8) and 0xFF).toByte()
+            b[o + 2] = ((v ushr 16) and 0xFF).toByte()
+            b[o + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+
+        private fun readI64LE(b: ByteArray, o: Int): Long {
+            var res = 0L
+            for (i in 7 downTo 0) {
+                res = (res shl 8) or (b[o + i].toLong() and 0xFFL)
+            }
+            return res
+        }
+
+        private fun writeI64LE(b: ByteArray, o: Int, v: Long) {
+            for (i in 0 until 8) {
+                b[o + i] = ((v ushr (i * 8)) and 0xFFL).toByte()
+            }
         }
     }
 }

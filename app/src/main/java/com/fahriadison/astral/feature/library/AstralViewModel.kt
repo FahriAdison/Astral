@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
@@ -1249,7 +1250,9 @@ class AstralViewModel(
         when (val outcome = audioTagEditor.writeTags(tags)) {
             is TagWriteOutcome.Success -> {
                 val updated = outcome.updatedTags
-                val updatedStats = audioTagEditor.resolveUpdatedFileStats(updated.uri)
+                val updatedStats = withContext(Dispatchers.IO) {
+                    audioTagEditor.resolveUpdatedFileStats(updated.uri)
+                }
                 libraryRepository.updateTrackTags(
                     trackId = updated.trackId,
                     title = updated.title,
@@ -1692,41 +1695,44 @@ class AstralViewModel(
 
     fun refreshAudioOutputState() {
         usbAudioDeviceMonitor.start()
-        usbAudioDeviceMonitor.refreshState()
-        val usbDevice = usbAudioDeviceMonitor.connectedDevice.value
-        val bitPerfectPref = uiState.value.preferences.usbDacBitPerfectEnabled
-        usbDacStatusMutableFlow.update { cur ->
-            if (cur.isBitPerfectActive) {
-                cur.copy(enabled = bitPerfectPref, activeDevice = usbDevice ?: cur.activeDevice)
-            } else {
-                val msg = when {
-                    usbDevice?.needsUsbPermission == true ->
-                        "Izin USB diperlukan untuk ${usbDevice.productName}"
-                    usbDevice != null && bitPerfectPref ->
-                        "${usbDevice.productName} siap untuk rute Bit-Perfect"
-                    usbDevice != null ->
-                        "${usbDevice.productName} terhubung (Mixer standar)"
-                    else -> "USB DAC tidak terhubung"
+        bluetoothAudioMonitor.start()
+        viewModelScope.launch {
+            val (usbDevice, route) = withContext(Dispatchers.IO) {
+                usbAudioDeviceMonitor.refreshState()
+                usbAudioDeviceMonitor.connectedDevice.value to bluetoothAudioMonitor.refreshState()
+            }
+            val bitPerfectPref = uiState.value.preferences.usbDacBitPerfectEnabled
+            usbDacStatusMutableFlow.update { cur ->
+                if (cur.isBitPerfectActive) {
+                    cur.copy(enabled = bitPerfectPref, activeDevice = usbDevice ?: cur.activeDevice)
+                } else {
+                    val msg = when {
+                        usbDevice?.needsUsbPermission == true ->
+                            "Izin USB diperlukan untuk ${usbDevice.productName}"
+                        usbDevice != null && bitPerfectPref ->
+                            "${usbDevice.productName} siap untuk rute Bit-Perfect"
+                        usbDevice != null ->
+                            "${usbDevice.productName} terhubung (Mixer standar)"
+                        else -> "USB DAC tidak terhubung"
+                    }
+                    cur.copy(
+                        enabled = bitPerfectPref,
+                        activeDevice = usbDevice,
+                        mode = if (usbDevice == null) UsbDacTransportMode.NORMAL_MIXER else cur.mode,
+                        statusMessage = msg,
+                    )
                 }
+            }
+            audioPipelineStatusMutableFlow.update { cur ->
                 cur.copy(
-                    enabled = bitPerfectPref,
-                    activeDevice = usbDevice,
-                    mode = if (usbDevice == null) UsbDacTransportMode.NORMAL_MIXER else cur.mode,
-                    statusMessage = msg,
+                    outputDeviceName = route.deviceName,
+                    outputRouteType = route.routeType,
+                    outputTransportLabel = route.transportLabel,
+                    supportedDeviceRates = route.supportedRates,
+                    supportedDeviceEncodings = route.supportedEncodings,
+                    bluetoothStatus = route.bluetoothStatus,
                 )
             }
-        }
-        bluetoothAudioMonitor.start()
-        val route = bluetoothAudioMonitor.refreshState()
-        audioPipelineStatusMutableFlow.update { cur ->
-            cur.copy(
-                outputDeviceName = route.deviceName,
-                outputRouteType = route.routeType,
-                outputTransportLabel = route.transportLabel,
-                supportedDeviceRates = route.supportedRates,
-                supportedDeviceEncodings = route.supportedEncodings,
-                bluetoothStatus = route.bluetoothStatus,
-            )
         }
     }
 

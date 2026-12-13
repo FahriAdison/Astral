@@ -210,10 +210,16 @@ class BitPerfectRoutingSink(
         format: Format,
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        val targetEncoding = toPlatformAudioFormatEncoding(format.pcmEncoding) ?: return false
         return runCatching {
             audioManager.getSupportedMixerAttributes(device).any { attr ->
-                attr.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
-                    (format.sampleRate <= 0 || attr.format.sampleRate == format.sampleRate)
+                matchesApi34BitPerfectMixerAttributes(
+                    mixerBehavior = attr.mixerBehavior,
+                    attrSampleRate = attr.format.sampleRate,
+                    attrEncoding = attr.format.encoding,
+                    targetSampleRate = format.sampleRate,
+                    targetPlatformEncoding = targetEncoding,
+                )
             }
         }.getOrDefault(false)
     }
@@ -1314,6 +1320,19 @@ class BitPerfectRoutingSink(
         private const val SILENCE_MIN_HOLD_US = 180_000L
         const val NATIVE_EOS_DRAIN_TIMEOUT_MS = 2_000L
 
+        internal fun matchesApi34BitPerfectMixerAttributes(
+            mixerBehavior: Int,
+            attrSampleRate: Int,
+            attrEncoding: Int,
+            targetSampleRate: Int,
+            targetPlatformEncoding: Int?,
+        ): Boolean {
+            if (mixerBehavior != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) return false
+            val rateOk = targetSampleRate <= 0 || attrSampleRate == targetSampleRate
+            val encodingOk = targetPlatformEncoding != null && attrEncoding == targetPlatformEncoding
+            return rateOk && encodingOk
+        }
+
         internal fun shouldRejectFloatForUsbNativeAAudio(
             usbBitPerfectEnabled: Boolean,
             pcmEncoding: Int,
@@ -1431,7 +1450,8 @@ class BitPerfectRoutingSink(
                     }
                     C.ENCODING_PCM_32BIT -> dup.getInt(pos)
                     C.ENCODING_PCM_FLOAT -> {
-                        val f = dup.getFloat(pos).coerceIn(-1.0f, 1.0f)
+                        val raw = dup.getFloat(pos)
+                        val f = if (raw.isFinite()) raw.coerceIn(-1.0f, 1.0f) else 0f
                         (f * 2147483647.0).roundToInt()
                     }
                     else -> 0
@@ -1488,7 +1508,10 @@ class BitPerfectRoutingSink(
                 val byteIdx = start + sampleIndex * sampleBytes
                 val normalized = when (pcmEncoding) {
                     C.ENCODING_PCM_16BIT -> dup.getShort(byteIdx).toDouble() / 32768.0
-                    C.ENCODING_PCM_FLOAT -> dup.getFloat(byteIdx).toDouble().coerceIn(-1.0, 1.0)
+                    C.ENCODING_PCM_FLOAT -> {
+                        val raw = dup.getFloat(byteIdx)
+                        (if (raw.isFinite()) raw else 0f).toDouble().coerceIn(-1.0, 1.0)
+                    }
                     C.ENCODING_PCM_32BIT -> dup.getInt(byteIdx).toDouble() / 2147483648.0
                     C.ENCODING_PCM_24BIT -> {
                         val b0 = dup.get(byteIdx).toInt() and 0xFF

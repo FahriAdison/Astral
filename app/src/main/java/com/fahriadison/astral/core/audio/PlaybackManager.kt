@@ -210,21 +210,7 @@ class PlaybackManager(
 
                 val mc = activeConnectedController()
                 if (mc != null && mc.mediaItemCount > 0 && mutation.insertedCount > 0) {
-                    if (mc.mediaItemCount != snapshot.activeQueue.size) {
-                        // Timeline drift: partial insertion would land at a wrong tier boundary.
-                        syncAroundActiveItem(mc, snapshot)
-                    } else {
-                        val insertAt = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
-                        val insertedEnd = (insertAt + mutation.insertedCount).coerceAtMost(mc.mediaItemCount)
-                        val insertedEntries = if (insertAt < insertedEnd) {
-                            snapshot.activeQueue.subList(insertAt, insertedEnd)
-                        } else {
-                            emptyList()
-                        }
-                        if (insertedEntries.isNotEmpty()) {
-                            mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
-                        }
-                    }
+                    applyIncrementalQueueInsertOrSync(mc, snapshot, mutation)
                 }
                 persistSessionNow()
             }
@@ -259,21 +245,7 @@ class PlaybackManager(
                 } else {
                     val mc = activeConnectedController()
                     if (mc != null && mc.mediaItemCount > 0 && mutation.insertedCount > 0) {
-                        if (mc.mediaItemCount != snapshot.activeQueue.size) {
-                            // Timeline drift: partial insertion would land at a wrong tier boundary.
-                            syncAroundActiveItem(mc, snapshot)
-                        } else {
-                            val insertAt = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
-                            val insertedEnd = (insertAt + mutation.insertedCount).coerceAtMost(mc.mediaItemCount)
-                            val insertedEntries = if (insertAt < insertedEnd) {
-                                snapshot.activeQueue.subList(insertAt, insertedEnd)
-                            } else {
-                                emptyList()
-                            }
-                            if (insertedEntries.isNotEmpty()) {
-                                mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
-                            }
-                        }
+                        applyIncrementalQueueInsertOrSync(mc, snapshot, mutation)
                     }
                 }
                 persistSessionNow()
@@ -309,21 +281,7 @@ class PlaybackManager(
                 } else {
                     val mc = activeConnectedController()
                     if (mc != null && mc.mediaItemCount > 0 && mutation.insertedCount > 0) {
-                        if (mc.mediaItemCount != snapshot.activeQueue.size) {
-                            // Timeline drift: partial insertion would land at a wrong tier boundary.
-                            syncAroundActiveItem(mc, snapshot)
-                        } else {
-                            val insertAt = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
-                            val insertedEnd = (insertAt + mutation.insertedCount).coerceAtMost(mc.mediaItemCount)
-                            val insertedEntries = if (insertAt < insertedEnd) {
-                                snapshot.activeQueue.subList(insertAt, insertedEnd)
-                            } else {
-                                emptyList()
-                            }
-                            if (insertedEntries.isNotEmpty()) {
-                                mc.addMediaItems(insertAt, insertedEntries.map(::toMediaItem))
-                            }
-                        }
+                        applyIncrementalQueueInsertOrSync(mc, snapshot, mutation)
                     }
                 }
                 persistSessionNow()
@@ -1282,7 +1240,7 @@ class PlaybackManager(
         if (persistTickerJob?.isActive != true) {
             persistTickerJob = mainScope.launch {
                 while (isActive) {
-                    delay(5_000L)
+                    delay(20_000L)
                     val mc = activeConnectedController() ?: break
                     if (mc.isPlaying) {
                         persistSessionNow(positionMs = mc.currentPosition.coerceAtLeast(0L))
@@ -1825,11 +1783,47 @@ class PlaybackManager(
         }
     }
 
+    private fun applyIncrementalQueueInsertOrSync(
+        mc: MediaController,
+        snapshot: QueueSnapshot,
+        mutation: QueueMutationResult,
+    ) {
+        val range = computeIncrementalInsertRange(
+            mcMediaItemCount = mc.mediaItemCount,
+            snapshotSize = snapshot.activeQueue.size,
+            insertedAt = mutation.insertedAt,
+            insertedCount = mutation.insertedCount,
+        )
+        if (range == null) {
+            // Timeline drift: partial insertion would land at a wrong tier boundary.
+            syncAroundActiveItem(mc, snapshot)
+        } else {
+            val insertedEntries = snapshot.activeQueue.subList(range.first, range.last + 1)
+            mc.addMediaItems(range.first, insertedEntries.map(::toMediaItem))
+        }
+    }
+
     private fun fromExoRepeatMode(exoMode: Int): RepeatMode {
         return when (exoMode) {
             Player.REPEAT_MODE_ALL -> RepeatMode.ALL
             Player.REPEAT_MODE_ONE -> RepeatMode.ONE
             else -> RepeatMode.OFF
+        }
+    }
+
+    companion object {
+        internal fun computeIncrementalInsertRange(
+            mcMediaItemCount: Int,
+            snapshotSize: Int,
+            insertedAt: Int,
+            insertedCount: Int,
+        ): IntRange? {
+            if (mcMediaItemCount <= 0 || insertedCount <= 0) return null
+            val expectedPreInsertCount = snapshotSize - insertedCount
+            if (mcMediaItemCount != expectedPreInsertCount) return null
+            val safeInsertAt = insertedAt.coerceIn(0, mcMediaItemCount)
+            val safeEnd = (safeInsertAt + insertedCount).coerceAtMost(snapshotSize)
+            return if (safeInsertAt < safeEnd) safeInsertAt until safeEnd else null
         }
     }
 }
