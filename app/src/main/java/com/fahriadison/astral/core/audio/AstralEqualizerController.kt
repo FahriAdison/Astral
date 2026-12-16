@@ -3,6 +3,7 @@ package com.fahriadison.astral.core.audio
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.os.Build
+import android.util.Log
 import androidx.annotation.RequiresApi
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
 import com.fahriadison.astral.core.model.EqConfig
@@ -33,7 +34,9 @@ class AstralEqualizerController(
     private val preferencesRepository: UserPreferencesRepository,
 ) {
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+            Log.e("AstralEqualizerController", "Uncaught coroutine error", throwable)
+        },
     )
     private val effectMutex = Mutex()
 

@@ -281,12 +281,28 @@ class GitHubAppUpdater(
                     partFile.delete()
                     throw IOException("Unduhan APK tidak lengkap ($downloaded/$contentLength byte)")
                 }
+                val shaAssetDeclared = !release.sha256AssetUrl.isNullOrBlank()
                 val shaAssetText = release.sha256AssetUrl
                     ?.takeIf { isTrustedDownloadUrl(it) }
                     ?.let { shaUrl -> runCatching { fetchTextAsset(shaUrl) }.getOrNull() }
-                val expectedSha = resolveExpectedSha256(shaAssetText, release.changelog)
+                val parsedAssetSha = parseSha256AssetText(shaAssetText)
+                if (shaAssetDeclared && parsedAssetSha == null) {
+                    runCatching {
+                        partFile.delete()
+                        finalFile.delete()
+                        hashFile.delete()
+                    }
+                    throw IOException("Gagal mengunduh atau memverifikasi file checksum SHA-256 rilis")
+                }
+                val expectedSha = parsedAssetSha ?: extractExpectedSha256FromBody(release.changelog)
                 val actualSha = computeSha256(partFile)
-                if (!verifyChecksumOrFailOpen(actualSha, expectedSha)) {
+                if (!verifyChecksumWithPolicy(
+                        actualSha = actualSha,
+                        expectedSha = expectedSha,
+                        shaAssetDeclared = shaAssetDeclared,
+                        shaAssetParsed = parsedAssetSha != null,
+                    )
+                ) {
                     runCatching {
                         partFile.delete()
                         finalFile.delete()
@@ -659,6 +675,16 @@ class GitHubAppUpdater(
         ): Boolean {
             if (expectedSha == null) return true
             return actualSha.equals(expectedSha, ignoreCase = true)
+        }
+
+        internal fun verifyChecksumWithPolicy(
+            actualSha: String,
+            expectedSha: String?,
+            shaAssetDeclared: Boolean,
+            shaAssetParsed: Boolean,
+        ): Boolean {
+            if (shaAssetDeclared && !shaAssetParsed) return false
+            return verifyChecksumOrFailOpen(actualSha, expectedSha)
         }
 
         fun nextAutoCheckDelayMs(status: AppUpdateStatus): Long =

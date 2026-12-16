@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -76,13 +77,27 @@ class PlaybackManager(
     private val equalizerController: AstralEqualizerController,
 ) {
     private val appContext = context.applicationContext
-    private val scopeExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("PlaybackManager", "Uncaught coroutine error", throwable)
+    }
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
 
     private val queueEngine = QueueOrderEngine()
     private val playbackMutex = Mutex()
     private val sessionPersistMutex = Mutex()
+
+    @Volatile
+    private var lastSavedTrackId: String? = null
+
+    @Volatile
+    private var lastSavedIndex: Int = -1
+
+    @Volatile
+    private var lastSavedPositionMs: Long = -1L
+
+    @Volatile
+    private var lastSavedAtElapsedMs: Long = 0L
 
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
@@ -664,15 +679,26 @@ class PlaybackManager(
         }
         val flushedListen = drainPendingListenMs()
         val snapshot = queueEngine.currentSnapshot()
-        if ((snapshot.activeQueue.isEmpty() || !rememberLastQueueEnabled) && flushedListen <= 0L) return
+        val hasQueueToSave = snapshot.activeQueue.isNotEmpty() && rememberLastQueueEnabled
+        if (!hasQueueToSave && flushedListen <= 0L) return
+
         val safePos = positionMs.coerceAtLeast(0L)
+        val currentIndex = snapshot.currentIndex.coerceAtLeast(0)
         val trackId = snapshot.currentEntry?.track?.id
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val sessionUnchangedRecently = trackId == lastSavedTrackId &&
+            currentIndex == lastSavedIndex &&
+            kotlin.math.abs(safePos - lastSavedPositionMs) < 1_500L &&
+            (nowElapsed - lastSavedAtElapsedMs) < 2_500L
+        val shouldPersistSession = hasQueueToSave && !sessionUnchangedRecently
+        if (!shouldPersistSession && flushedListen <= 0L) return
+
         runBlocking(Dispatchers.IO) {
-            withTimeoutOrNull(750L) {
+            withTimeoutOrNull(280L) {
                 if (flushedListen > 0L) {
                     preferencesRepository.addListenedMs(flushedListen)
                 }
-                if (snapshot.activeQueue.isNotEmpty() && rememberLastQueueEnabled) {
+                if (shouldPersistSession) {
                     sessionPersistMutex.withLock {
                         if (!rememberLastQueueEnabled) return@withLock
                         preferencesRepository.saveLastPlaybackSession(
@@ -680,13 +706,17 @@ class PlaybackManager(
                             originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
                             queueTiers = snapshot.activeQueue.map { it.tier },
                             originalQueueTiers = snapshot.originalOrder.map { it.tier },
-                            currentIndex = snapshot.currentIndex.coerceAtLeast(0),
+                            currentIndex = currentIndex,
                             trackId = trackId,
                             positionMs = safePos,
                             isShuffled = snapshot.isShuffled,
                             repeatMode = snapshot.repeatMode,
                             sourceLabel = snapshot.sourceLabel,
                         )
+                        lastSavedTrackId = trackId
+                        lastSavedIndex = currentIndex
+                        lastSavedPositionMs = safePos
+                        lastSavedAtElapsedMs = SystemClock.elapsedRealtime()
                     }
                 }
             }
@@ -1331,6 +1361,7 @@ class PlaybackManager(
         snapshot: QueueSnapshot,
         positionMs: Long = _playbackState.value.positionMs,
     ) {
+        lastSavedAtElapsedMs = 0L
         val currentTrack = snapshot.currentEntry?.track
         val sameTrack = _playbackState.value.currentTrack?.id == currentTrack?.id
         if (!sameTrack ||
@@ -1698,6 +1729,7 @@ class PlaybackManager(
         val snapshot = queueEngine.currentSnapshot()
         if (snapshot.activeQueue.isEmpty()) return
         val safePos = positionMs.coerceAtLeast(0L)
+        val currentIndex = snapshot.currentIndex.coerceAtLeast(0)
         val activeId = snapshot.currentEntry?.track?.id
         ioScope.launch {
             sessionPersistMutex.withLock {
@@ -1707,13 +1739,17 @@ class PlaybackManager(
                     originalQueueTrackIds = snapshot.originalOrder.map { it.track.id },
                     queueTiers = snapshot.activeQueue.map { it.tier },
                     originalQueueTiers = snapshot.originalOrder.map { it.tier },
-                    currentIndex = snapshot.currentIndex.coerceAtLeast(0),
+                    currentIndex = currentIndex,
                     trackId = activeId,
                     positionMs = safePos,
                     isShuffled = snapshot.isShuffled,
                     repeatMode = snapshot.repeatMode,
                     sourceLabel = snapshot.sourceLabel,
                 )
+                lastSavedTrackId = activeId
+                lastSavedIndex = currentIndex
+                lastSavedPositionMs = safePos
+                lastSavedAtElapsedMs = SystemClock.elapsedRealtime()
             }
         }
     }

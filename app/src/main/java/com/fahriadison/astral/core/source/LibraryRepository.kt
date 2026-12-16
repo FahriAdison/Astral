@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Log
 import androidx.room.withTransaction
 import com.fahriadison.astral.core.audio.ReplayGainAnalyzer
 import com.fahriadison.astral.core.database.AstralDatabase
@@ -53,7 +54,9 @@ class LibraryRepository(
 ) {
     private val scanMutex = Mutex()
     private val workerScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+            Log.e("LibraryRepository", "Uncaught coroutine error", throwable)
+        },
     )
     private val replayGainWriteMutex = Mutex()
     private val attemptedReplayGainIds: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())

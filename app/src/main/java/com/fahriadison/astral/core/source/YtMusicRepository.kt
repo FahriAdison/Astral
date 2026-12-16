@@ -2,6 +2,7 @@ package com.fahriadison.astral.core.source
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.util.Log
 import com.fahriadison.astral.core.database.OnlineTrackDao
 import com.fahriadison.astral.core.database.OnlineTrackEntity
 import com.fahriadison.astral.core.datastore.UserPreferencesRepository
@@ -71,7 +72,9 @@ class YtMusicRepository(
     private val homeLoadGeneration = AtomicLong(0L)
     private val streamHydrationMutex = Mutex()
     private val repoScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+            Log.e("YtMusicRepository", "Uncaught coroutine error", throwable)
+        },
     )
     private val innerTubeDelegate = lazy(innerTubeProvider)
     private val innerTube: InnerTubeClient by innerTubeDelegate

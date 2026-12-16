@@ -162,4 +162,44 @@ class AstralV097FeaturesTest {
         assertTrue(GitHubAppUpdater.verifyChecksumOrFailOpen(sampleActual, expectedSha = "C".repeat(64)))
         assertFalse(GitHubAppUpdater.verifyChecksumOrFailOpen(sampleActual, expectedSha = "d".repeat(64)))
     }
+
+    @Test
+    fun updaterShaPolicy_failsClosedWhenDeclaredShaAssetFailsToDownloadOrParse() {
+        val sampleActual = "e".repeat(64)
+        // Declared .sha256 asset failed to download or parse -> must fail closed even if body has SHA or null.
+        assertFalse(
+            GitHubAppUpdater.verifyChecksumWithPolicy(
+                actualSha = sampleActual,
+                expectedSha = null,
+                shaAssetDeclared = true,
+                shaAssetParsed = false,
+            ),
+        )
+        assertFalse(
+            GitHubAppUpdater.verifyChecksumWithPolicy(
+                actualSha = sampleActual,
+                expectedSha = sampleActual,
+                shaAssetDeclared = true,
+                shaAssetParsed = false,
+            ),
+        )
+        // Declared .sha256 asset parsed and matches -> allowed.
+        assertTrue(
+            GitHubAppUpdater.verifyChecksumWithPolicy(
+                actualSha = sampleActual,
+                expectedSha = sampleActual.uppercase(),
+                shaAssetDeclared = true,
+                shaAssetParsed = true,
+            ),
+        )
+        // No .sha256 asset declared and no changelog SHA -> fail-open preserved.
+        assertTrue(
+            GitHubAppUpdater.verifyChecksumWithPolicy(
+                actualSha = sampleActual,
+                expectedSha = null,
+                shaAssetDeclared = false,
+                shaAssetParsed = false,
+            ),
+        )
+    }
 }

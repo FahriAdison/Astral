@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -49,6 +50,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +64,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Foreground Media3 session service managing gapless ExoPlayer lifecycle,
@@ -71,7 +75,9 @@ import java.util.concurrent.CopyOnWriteArraySet
 class AstralPlaybackService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, _ -> },
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, throwable ->
+            Log.e("AstralPlaybackService", "Uncaught coroutine error", throwable)
+        },
     )
 
     private var exoPlayer: ExoPlayer? = null
@@ -662,55 +668,99 @@ class AstralPlaybackService : MediaSessionService() {
         }
     }
 
-    private class AstralStreamDataSource(
+    internal class AstralStreamDataSource(
         private val baseDataSource: DataSource,
-        private val container: AppContainer,
         private val isYtMusicEnabled: () -> Boolean,
+        private val peekCachedStream: (String) -> YtResolvedStream?,
+        private val resolveStream: suspend (videoId: String, excludedProfiles: Set<String>, forceRefresh: Boolean) -> YtResolvedStream?,
+        private val invalidateSessionAndCache: (String) -> Unit,
     ) : DataSource {
+
+        constructor(
+            baseDataSource: DataSource,
+            container: AppContainer,
+            isYtMusicEnabled: () -> Boolean,
+        ) : this(
+            baseDataSource = baseDataSource,
+            isYtMusicEnabled = isYtMusicEnabled,
+            peekCachedStream = { videoId -> container.ytMusicRepository.peekCachedStream(videoId) },
+            resolveStream = { videoId, excludedProfiles, forceRefresh ->
+                container.ytMusicRepository.resolvePlayableStream(
+                    videoId = videoId,
+                    excludedProfiles = excludedProfiles,
+                    forceRefresh = forceRefresh,
+                )
+            },
+            invalidateSessionAndCache = { videoId ->
+                container.ytMusicRepository.invalidateSessionAndCache(videoId)
+            },
+        )
+
+        private val closed = AtomicBoolean(false)
+        private val activeResolveJob = AtomicReference<Job?>(null)
 
         override fun addTransferListener(transferListener: TransferListener) {
             baseDataSource.addTransferListener(transferListener)
         }
 
         override fun open(dataSpec: DataSpec): Long {
+            closed.set(false)
             val uri = dataSpec.uri
             if (uri.scheme.equals("astral", ignoreCase = true) &&
                 uri.host.equals("ytmusic", ignoreCase = true)
             ) {
-                return openYouTubeMusicWithFallback(dataSpec, uri)
+                val videoId = uri.lastPathSegment?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("ID audio YouTube Music tidak valid")
+                return openYouTubeMusicWithFallback(videoId) { resolved ->
+                    val targetSpec = dataSpec.buildUpon()
+                        .setUri(Uri.parse(resolved.url))
+                        .setHttpRequestHeaders(resolved.headers)
+                        .build()
+                    baseDataSource.open(targetSpec)
+                }
             }
             return baseDataSource.open(dataSpec)
         }
 
-        private fun openYouTubeMusicWithFallback(dataSpec: DataSpec, uri: Uri): Long {
+        internal fun openYouTubeMusicForTest(
+            videoId: String,
+            openTarget: (YtResolvedStream) -> Long = { 0L },
+        ): Long {
+            closed.set(false)
+            return openYouTubeMusicWithFallback(videoId, openTarget)
+        }
+
+        private fun openYouTubeMusicWithFallback(
+            videoId: String,
+            openTarget: (YtResolvedStream) -> Long,
+        ): Long {
             if (!isYtMusicEnabled()) {
                 throw IOException("YouTube Music sedang dinonaktifkan")
             }
-            val videoId = uri.lastPathSegment?.takeIf { it.isNotBlank() }
-                ?: throw IOException("ID audio YouTube Music tidak valid")
 
             val failedProfiles = linkedSetOf<String>()
             var lastError: Throwable? = null
             for (attempt in 0..MAX_YT_OPEN_FALLBACKS) {
+                if (closed.get()) {
+                    throw IOException("Stream audio YouTube Music dibatalkan")
+                }
                 val resolved: YtResolvedStream? = if (attempt == 0) {
-                    container.ytMusicRepository.peekCachedStream(videoId)
-                        ?: runBlocking(Dispatchers.IO) {
-                            withTimeoutOrNull(YT_RESOLVE_TIMEOUT_MS) {
-                                container.ytMusicRepository.resolvePlayableStream(videoId)
-                            }
-                        }
+                    peekCachedStream(videoId) ?: resolveWithCancellation(
+                        videoId = videoId,
+                        excludedProfiles = emptySet(),
+                        forceRefresh = false,
+                    )
                 } else {
-                    runBlocking(Dispatchers.IO) {
-                        withTimeoutOrNull(YT_RESOLVE_TIMEOUT_MS) {
-                            container.ytMusicRepository.resolvePlayableStream(
-                                videoId = videoId,
-                                excludedProfiles = failedProfiles.toSet(),
-                                forceRefresh = true,
-                            )
-                        }
-                    }
+                    resolveWithCancellation(
+                        videoId = videoId,
+                        excludedProfiles = failedProfiles.toSet(),
+                        forceRefresh = true,
+                    )
                 }
 
+                if (closed.get()) {
+                    throw IOException("Stream audio YouTube Music dibatalkan")
+                }
                 if (resolved == null) {
                     break
                 }
@@ -718,21 +768,19 @@ class AstralPlaybackService : MediaSessionService() {
                     break
                 }
 
-                val targetSpec = dataSpec.buildUpon()
-                    .setUri(Uri.parse(resolved.url))
-                    .setHttpRequestHeaders(resolved.headers)
-                    .build()
-
                 try {
-                    return baseDataSource.open(targetSpec)
+                    return openTarget(resolved)
                 } catch (e: CancellationException) {
-                    throw e
+                    throw if (closed.get()) IOException("Stream audio YouTube Music dibatalkan", e) else e
                 } catch (t: Throwable) {
                     runCatching { baseDataSource.close() }
+                    if (closed.get()) {
+                        throw IOException("Stream audio YouTube Music dibatalkan", t)
+                    }
                     val code = extractHttpResponseCode(t)
                     if ((code == 403 || code == 404 || code == 410) && attempt < MAX_YT_OPEN_FALLBACKS) {
                         failedProfiles.add(resolved.clientProfile)
-                        container.ytMusicRepository.invalidateSessionAndCache(videoId)
+                        invalidateSessionAndCache(videoId)
                         lastError = t
                         continue
                     }
@@ -740,10 +788,39 @@ class AstralPlaybackService : MediaSessionService() {
                 }
             }
 
+            if (closed.get()) {
+                throw IOException("Stream audio YouTube Music dibatalkan")
+            }
             if (lastError != null) {
                 throw lastError
             }
             throw IOException("Stream audio YouTube Music tidak tersedia atau diblokir (403)")
+        }
+
+        private fun resolveWithCancellation(
+            videoId: String,
+            excludedProfiles: Set<String>,
+            forceRefresh: Boolean,
+        ): YtResolvedStream? {
+            return try {
+                runBlocking(Dispatchers.IO) {
+                    val job = coroutineContext[Job]
+                    activeResolveJob.set(job)
+                    if (closed.get()) {
+                        job?.cancel()
+                        return@runBlocking null
+                    }
+                    try {
+                        withTimeoutOrNull(YT_RESOLVE_TIMEOUT_MS) {
+                            resolveStream(videoId, excludedProfiles, forceRefresh)
+                        }
+                    } finally {
+                        activeResolveJob.compareAndSet(job, null)
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (closed.get()) null else throw e
+            }
         }
 
         private fun extractHttpResponseCode(throwable: Throwable): Int? {
@@ -768,6 +845,8 @@ class AstralPlaybackService : MediaSessionService() {
         override fun getResponseHeaders(): Map<String, List<String>> = baseDataSource.responseHeaders
 
         override fun close() {
+            closed.set(true)
+            activeResolveJob.getAndSet(null)?.cancel()
             baseDataSource.close()
         }
     }

@@ -2,6 +2,7 @@ package com.fahriadison.astral.core.audio
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.util.Log
 import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothCodecConfig
@@ -162,7 +163,9 @@ class BluetoothAudioMonitor(
     }
 
     private val refreshScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> },
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+            Log.e("BluetoothAudioMonitor", "Uncaught coroutine error", throwable)
+        },
     )
     @Volatile
     private var refreshJob: Job? = null

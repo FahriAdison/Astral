@@ -943,9 +943,10 @@ class BitPerfectRoutingSink(
         if (closeNative) {
             NativeAAudioBridge.close()
         }
-        if (fallbackNormal && fmt != null) {
+        val safeFmt = fmt
+        if (fallbackNormal && safeFmt != null) {
             reconfigureNormalSinkAfterFallback(
-                fmt = fmt!!,
+                fmt = safeFmt,
                 bufferSize = bufSize,
                 outputChannels = channels,
                 volume = vol,

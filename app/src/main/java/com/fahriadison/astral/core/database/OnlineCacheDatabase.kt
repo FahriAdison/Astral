@@ -240,7 +240,6 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) = ensureLatestColumns(db)
         }
 
-        @Suppress("DEPRECATION")
         fun build(context: Context): OnlineCacheDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
@@ -256,8 +255,6 @@ abstract class OnlineCacheDatabase : RoomDatabase() {
                     MIGRATION_3_4,
                     MIGRATION_4_5,
                 )
-                // TODO: Design dedicated non-destructive schema migration/retention policy before removing fallback.
-                .fallbackToDestructiveMigration()
                 .build()
         }
     }
