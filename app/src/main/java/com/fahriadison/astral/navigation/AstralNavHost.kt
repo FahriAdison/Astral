@@ -319,6 +319,7 @@ fun AstralAppShell(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             MiniPlayerBar(
                                 playbackState = playbackState,
+                                playbackPositionMsFlow = viewModel.playbackPositionMs,
                                 onOpenNowPlaying = { showNowPlaying = true },
                                 onTogglePlayPause = { viewModel.togglePlayPause() },
                                 onSkipNext = { viewModel.skipToNext() },
@@ -340,6 +341,7 @@ fun AstralAppShell(
                     Column {
                         MiniPlayerBar(
                             playbackState = playbackState,
+                            playbackPositionMsFlow = viewModel.playbackPositionMs,
                             onOpenNowPlaying = { showNowPlaying = true },
                             onTogglePlayPause = { viewModel.togglePlayPause() },
                             onSkipNext = { viewModel.skipToNext() },
@@ -565,6 +567,7 @@ fun AstralAppShell(
             NowPlayingSheet(
                 visible = showNowPlaying,
                 playbackState = playbackState,
+                playbackPositionMsFlow = viewModel.playbackPositionMs,
                 lyricsResult = lyricsResult,
                 eqEnabled = eqConfig.enabled,
                 sleepTimerState = sleepTimerState,

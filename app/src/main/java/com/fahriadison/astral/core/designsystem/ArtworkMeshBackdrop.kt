@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -59,10 +60,16 @@ fun ArtworkMeshBackdrop(
     val context = LocalContext.current
     val capabilities = rememberLiquidGlassCapabilities()
     val isLowRam = capabilities.isLowRam
+    val compactMediaDecode = capabilities.compactMediaDecode
     val activePrimary = if (fullScreenArtworkBackdrop) artworkUri?.takeIf { it.isNotBlank() } else null
     val activeFallback = if (fullScreenArtworkBackdrop) fallbackMediaUri?.takeIf { it.isNotBlank() } else null
     val cacheKey = if (activePrimary != null || activeFallback != null) {
-        "${if (isLowRam) "LR" else "HQ"}|${scrimProfile.name}|${activePrimary.orEmpty()}|${activeFallback.orEmpty()}"
+        val tier = when {
+            isLowRam -> "LR"
+            compactMediaDecode -> "CR"
+            else -> "HQ"
+        }
+        "$tier|${scrimProfile.name}|${activePrimary.orEmpty()}|${activeFallback.orEmpty()}"
     } else {
         null
     }
@@ -70,7 +77,7 @@ fun ArtworkMeshBackdrop(
     val backdropState by produceState<Pair<String?, ImageBitmap?>>(
         initialValue = cacheKey to cacheKey?.let { ArtworkBackdropCache.get(it) },
         key1 = cacheKey,
-        key2 = isLowRam,
+        key2 = compactMediaDecode,
     ) {
         if (cacheKey == null) {
             value = null to null
@@ -87,12 +94,42 @@ fun ArtworkMeshBackdrop(
                 fallbackMediaUri = activeFallback,
                 scrimProfile = scrimProfile,
                 isLowRam = isLowRam,
+                compactMediaDecode = compactMediaDecode,
             )
         }
         if (built != null) {
             ArtworkBackdropCache.put(cacheKey, built)
         }
         value = cacheKey to built
+    }
+
+    val scrim = remember(canvasColor, scrimProfile, strongScrim) {
+        when {
+            scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> Brush.verticalGradient(
+                0.0f to canvasColor.copy(alpha = 0.36f),
+                0.40f to canvasColor.copy(alpha = 0.52f),
+                1.0f to canvasColor.copy(alpha = 0.76f),
+            )
+            strongScrim -> Brush.verticalGradient(
+                0.00f to canvasColor.copy(alpha = 0.42f),
+                0.22f to canvasColor.copy(alpha = 0.28f),
+                0.48f to canvasColor.copy(alpha = 0.36f),
+                0.70f to canvasColor.copy(alpha = 0.58f),
+                0.88f to canvasColor.copy(alpha = 0.82f),
+                1.00f to canvasColor.copy(alpha = 0.96f),
+            )
+            else -> Brush.verticalGradient(
+                0.00f to canvasColor.copy(alpha = 0.34f),
+                0.12f to canvasColor.copy(alpha = 0.08f),
+                0.28f to canvasColor.copy(alpha = 0.04f),
+                0.44f to canvasColor.copy(alpha = 0.12f),
+                0.58f to canvasColor.copy(alpha = 0.30f),
+                0.72f to canvasColor.copy(alpha = 0.56f),
+                0.85f to canvasColor.copy(alpha = 0.80f),
+                0.94f to canvasColor.copy(alpha = 0.94f),
+                1.00f to canvasColor.copy(alpha = 1.00f),
+            )
+        }
     }
 
     val fadeDurationMs = capabilities.scaleDurationMs(480, minMs = 120)
@@ -133,33 +170,7 @@ fun ArtworkMeshBackdrop(
                     srcSize = srcSize,
                     dstSize = IntSize(canvasW, canvasH),
                     alpha = imageAlpha,
-                    filterQuality = if (isLowRam) FilterQuality.Low else FilterQuality.Medium,
-                )
-            }
-            val scrim = when {
-                scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> Brush.verticalGradient(
-                    0.0f to canvasColor.copy(alpha = 0.36f),
-                    0.40f to canvasColor.copy(alpha = 0.52f),
-                    1.0f to canvasColor.copy(alpha = 0.76f),
-                )
-                strongScrim -> Brush.verticalGradient(
-                    0.00f to canvasColor.copy(alpha = 0.42f),
-                    0.22f to canvasColor.copy(alpha = 0.28f),
-                    0.48f to canvasColor.copy(alpha = 0.36f),
-                    0.70f to canvasColor.copy(alpha = 0.58f),
-                    0.88f to canvasColor.copy(alpha = 0.82f),
-                    1.00f to canvasColor.copy(alpha = 0.96f),
-                )
-                else -> Brush.verticalGradient(
-                    0.00f to canvasColor.copy(alpha = 0.34f),
-                    0.12f to canvasColor.copy(alpha = 0.08f),
-                    0.28f to canvasColor.copy(alpha = 0.04f),
-                    0.44f to canvasColor.copy(alpha = 0.12f),
-                    0.58f to canvasColor.copy(alpha = 0.30f),
-                    0.72f to canvasColor.copy(alpha = 0.56f),
-                    0.85f to canvasColor.copy(alpha = 0.80f),
-                    0.94f to canvasColor.copy(alpha = 0.94f),
-                    1.00f to canvasColor.copy(alpha = 1.00f),
+                    filterQuality = if (compactMediaDecode) FilterQuality.Low else FilterQuality.Medium,
                 )
             }
             drawRect(brush = scrim)
@@ -173,9 +184,14 @@ private fun buildFullBleedBackdropBitmap(
     fallbackMediaUri: String?,
     scrimProfile: BackdropScrimProfile,
     isLowRam: Boolean,
+    compactMediaDecode: Boolean,
 ): ImageBitmap? {
-    val decodeTargetPx = if (isLowRam) 96 else 360
-    val maxRemoteBytes = if (isLowRam) 1024 * 1024 else 4 * 1024 * 1024
+    val decodeTargetPx = when {
+        isLowRam -> 96
+        compactMediaDecode -> 180
+        else -> 360
+    }
+    val maxRemoteBytes = if (compactMediaDecode) 1024 * 1024 else 4 * 1024 * 1024
     val decoded = AstralRemoteArtFetcher.decodeSampledBitmap(
         context = context,
         artworkUri = primaryUri,
@@ -186,7 +202,11 @@ private fun buildFullBleedBackdropBitmap(
 
     var scaled: Bitmap? = null
     return try {
-        val maxSide = if (isLowRam) 48 else 220
+        val maxSide = when {
+            isLowRam -> 48
+            compactMediaDecode -> 112
+            else -> 220
+        }
         val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
         val targetW = ((decoded.width.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
         val targetH = ((decoded.height.toFloat() / longest) * maxSide).roundToInt().coerceIn(16, maxSide)
@@ -218,6 +238,7 @@ private fun buildFullBleedBackdropBitmap(
 
         val (passes, blurRadius) = when {
             isLowRam -> 1 to 3
+            compactMediaDecode -> 2 to 6
             scrimProfile == BackdropScrimProfile.APP_WALLPAPER -> 2 to 6
             else -> 3 to 11
         }

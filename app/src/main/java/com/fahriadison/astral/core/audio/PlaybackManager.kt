@@ -102,6 +102,9 @@ class PlaybackManager(
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
+    private val _playbackPositionMs = MutableStateFlow(0L)
+    val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
+
     private val _lyricsResult = MutableStateFlow(LyricsResult())
     val lyricsResult: StateFlow<LyricsResult> = _lyricsResult.asStateFlow()
 
@@ -241,7 +244,7 @@ class PlaybackManager(
                 val wasEmpty = snapshotBefore.activeQueue.isEmpty()
                 val mutation = queueEngine.addToQueueWithInsertion(tracks)
                 val snapshot = mutation.snapshot
-                publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackState.value.positionMs)
+                publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackPositionMs.value)
 
                 if (wasEmpty) {
                     restoredStartPositionMs = 0L
@@ -277,7 +280,7 @@ class PlaybackManager(
                 val mutation = queueEngine.appendAutoplayWithInsertion(tracks)
                 if (mutation.insertedCount <= 0 && !wasEmpty) return@withLock
                 val snapshot = mutation.snapshot
-                publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackState.value.positionMs)
+                publishQueueSnapshot(snapshot, positionMs = if (wasEmpty) 0L else _playbackPositionMs.value)
 
                 if (wasEmpty) {
                     restoredStartPositionMs = 0L
@@ -371,7 +374,7 @@ class PlaybackManager(
         val snapshot = result.snapshot
         publishQueueSnapshot(
             snapshot,
-            positionMs = if (result.removedActiveTrack) 0L else _playbackState.value.positionMs,
+            positionMs = if (result.removedActiveTrack) 0L else _playbackPositionMs.value,
         )
 
         val mc = activeConnectedController()
@@ -421,6 +424,7 @@ class PlaybackManager(
         equalizerController.setReplayGain(enabled = false, gainDb = 0f)
         cancelSleepTimer()
         _lyricsResult.value = LyricsResult()
+        _playbackPositionMs.value = 0L
         _playbackState.value = PlaybackState(
             isShuffled = snapshot.isShuffled,
             repeatMode = snapshot.repeatMode,
@@ -571,7 +575,7 @@ class PlaybackManager(
                     positionMs.coerceAtLeast(0L)
                 }
                 restoredStartPositionMs = clamped
-                _playbackState.update { it.copy(positionMs = clamped) }
+                _playbackPositionMs.value = clamped
                 val mc = activeConnectedController()
                 if (mc != null && mc.mediaItemCount > 0) {
                     mc.seekTo(clamped)
@@ -669,7 +673,7 @@ class PlaybackManager(
 
     fun flushSessionPosition() {
         val pos = activeConnectedController()?.currentPosition?.takeIf { it >= 0L }
-            ?: _playbackState.value.positionMs
+            ?: _playbackPositionMs.value
         persistSessionNow(positionMs = pos)
     }
 
@@ -895,7 +899,7 @@ class PlaybackManager(
 
                     publishQueueSnapshot(
                         updated,
-                        positionMs = if (result.removedActiveTrack) 0L else _playbackState.value.positionMs,
+                        positionMs = if (result.removedActiveTrack) 0L else _playbackPositionMs.value,
                     )
 
                     val mc = activeConnectedController()
@@ -1074,10 +1078,11 @@ class PlaybackManager(
         mc.addListener(
             object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    val currentPos = mc.currentPosition.coerceAtLeast(0L)
+                    _playbackPositionMs.value = currentPos
                     _playbackState.update { state ->
                         state.copy(
                             isPlaying = isPlaying,
-                            positionMs = mc.currentPosition.coerceAtLeast(0L),
                             durationMs = resolveDuration(mc, state.currentTrack),
                             playbackError = if (isPlaying) null else state.playbackError,
                         )
@@ -1232,7 +1237,7 @@ class PlaybackManager(
                         sampleListenDeltaLocked()
                         lastListenSampleElapsedMs = if (mc.isPlaying) SystemClock.elapsedRealtime() else 0L
                     }
-                    _playbackState.update { it.copy(positionMs = newPosition.positionMs.coerceAtLeast(0L)) }
+                    _playbackPositionMs.value = newPosition.positionMs.coerceAtLeast(0L)
                 }
 
                 override fun onRepeatModeChanged(repeatMode: Int) {
@@ -1254,11 +1259,16 @@ class PlaybackManager(
                             flushListenTimeAsync(clearAnchor = false)
                         }
                     }
-                    _playbackState.update { state ->
-                        state.copy(
-                            positionMs = mc.currentPosition.coerceAtLeast(0L),
-                            durationMs = resolveDuration(mc, state.currentTrack),
-                        )
+                    val currentPos = mc.currentPosition.coerceAtLeast(0L)
+                    _playbackPositionMs.value = currentPos
+                    val currentState = _playbackState.value
+                    val resolvedDuration = resolveDuration(mc, currentState.currentTrack)
+                    if (resolvedDuration != currentState.durationMs) {
+                        _playbackState.update { state ->
+                            state.copy(
+                                durationMs = resolveDuration(mc, state.currentTrack),
+                            )
+                        }
                     }
                     val speed = mc.playbackParameters.speed.takeIf { it > 0.1f }
                         ?: _playbackState.value.playbackSpeed.coerceAtLeast(0.5f)
@@ -1359,9 +1369,10 @@ class PlaybackManager(
 
     private fun publishQueueSnapshot(
         snapshot: QueueSnapshot,
-        positionMs: Long = _playbackState.value.positionMs,
+        positionMs: Long = _playbackPositionMs.value,
     ) {
         lastSavedAtElapsedMs = 0L
+        _playbackPositionMs.value = positionMs
         val currentTrack = snapshot.currentEntry?.track
         val sameTrack = _playbackState.value.currentTrack?.id == currentTrack?.id
         if (!sameTrack ||
@@ -1724,7 +1735,7 @@ class PlaybackManager(
         }
     }
 
-    private fun persistSessionNow(positionMs: Long = _playbackState.value.positionMs) {
+    private fun persistSessionNow(positionMs: Long = _playbackPositionMs.value) {
         if (!rememberLastQueueEnabled) return
         val snapshot = queueEngine.currentSnapshot()
         if (snapshot.activeQueue.isEmpty()) return

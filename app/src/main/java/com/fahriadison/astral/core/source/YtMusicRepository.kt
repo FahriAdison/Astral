@@ -89,6 +89,7 @@ class YtMusicRepository(
     private var cachedHomeTracks: List<Track> = emptyList()
 
     private val radioCache = ConcurrentHashMap<String, CachedRadioQueue>()
+    private val radioCacheEvictionLock = Any()
 
     init {
         repoScope.launch {
@@ -349,8 +350,12 @@ class YtMusicRepository(
             val enriched = enrichAndCacheBrowseTracks(tracks)
             if (enriched.isNotEmpty()) {
                 if (radioCache.size >= RADIO_CACHE_MAX_ENTRIES) {
-                    val oldestKey = radioCache.entries.minByOrNull { it.value.cachedAtMs }?.key
-                    if (oldestKey != null) radioCache.remove(oldestKey)
+                    synchronized(radioCacheEvictionLock) {
+                        if (radioCache.size >= RADIO_CACHE_MAX_ENTRIES) {
+                            val oldestKey = radioCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+                            if (oldestKey != null) radioCache.remove(oldestKey)
+                        }
+                    }
                 }
                 radioCache[cacheKey] = CachedRadioQueue(enriched, System.currentTimeMillis())
             }

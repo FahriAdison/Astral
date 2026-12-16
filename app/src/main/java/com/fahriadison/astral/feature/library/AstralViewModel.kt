@@ -202,6 +202,7 @@ class AstralViewModel(
 ) : ViewModel() {
 
     val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
+    val playbackPositionMs: StateFlow<Long> = playbackManager.playbackPositionMs
     val lyricsResult: StateFlow<LyricsResult> = playbackManager.lyricsResult
     val sleepTimerState: StateFlow<SleepTimerState> = playbackManager.sleepTimerState
     val eqConfig: StateFlow<EqConfig> = equalizerController.eqConfig

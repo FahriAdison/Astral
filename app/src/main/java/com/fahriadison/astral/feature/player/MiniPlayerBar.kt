@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
@@ -53,6 +54,7 @@ import com.fahriadison.astral.core.designsystem.astralSpecularRimBrush
 import com.fahriadison.astral.core.model.AstralVisualStyle
 import com.fahriadison.astral.core.model.PlaybackState
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 
 @Composable
@@ -63,17 +65,13 @@ fun MiniPlayerBar(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     modifier: Modifier = Modifier,
+    playbackPositionMsFlow: StateFlow<Long>? = null,
     containerColor: Color? = null,
     showTopDivider: Boolean = true,
     showBottomDivider: Boolean = false,
 ) {
     val track = playbackState.currentTrack ?: return
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
-    val progress = if (playbackState.durationMs > 0L) {
-        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
 
     val density = LocalDensity.current
     val skipThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
@@ -157,7 +155,9 @@ fun MiniPlayerBar(
             }
             if (!isLiquid) {
                 MiniPlayerProgressBar(
-                    progress = progress,
+                    playbackPositionMsFlow = playbackPositionMsFlow,
+                    fallbackPositionMs = playbackState.positionMs,
+                    durationMs = playbackState.durationMs,
                     insetHorizontal = false,
                 )
             }
@@ -232,7 +232,9 @@ fun MiniPlayerBar(
             }
             if (isLiquid) {
                 MiniPlayerProgressBar(
-                    progress = progress,
+                    playbackPositionMsFlow = playbackPositionMsFlow,
+                    fallbackPositionMs = playbackState.positionMs,
+                    durationMs = playbackState.durationMs,
                     insetHorizontal = true,
                 )
             }
@@ -248,9 +250,21 @@ fun MiniPlayerBar(
 
 @Composable
 private fun MiniPlayerProgressBar(
-    progress: Float,
+    playbackPositionMsFlow: StateFlow<Long>?,
+    fallbackPositionMs: Long,
+    durationMs: Long,
     insetHorizontal: Boolean,
 ) {
+    val positionMs = if (playbackPositionMsFlow != null) {
+        playbackPositionMsFlow.collectAsStateWithLifecycle().value
+    } else {
+        fallbackPositionMs
+    }
+    val progress = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     val barModifier = if (insetHorizontal) {
         Modifier
             .fillMaxWidth()

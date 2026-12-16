@@ -98,8 +98,11 @@ fun AstralTheme(
         fontScale = baseDensity.fontScale * fontScale.scale,
     )
 
+    val glassCapabilities = rememberLiquidGlassCapabilities()
+
     CompositionLocalProvider(
         LocalAstralVisualStyle provides visualStyle,
+        LocalAstralGlassCapabilities provides glassCapabilities,
         LocalDensity provides scaledDensity,
     ) {
         MaterialTheme(

@@ -99,6 +99,7 @@ class InnerTubeClient {
     private val json: Json by lazy { Json { ignoreUnknownKeys = true } }
     private val sessionMutex = Mutex()
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val streamCacheEvictionLock = Any()
     private val clientVisitorIds = ConcurrentHashMap<String, String>()
     private val random = SecureRandom()
 
@@ -652,7 +653,7 @@ class InnerTubeClient {
             resolvedUrl = appendMissingQueryParam(resolvedUrl, "pot", URLEncoder.encode(poToken, "UTF-8"))
         }
 
-        val itag = obj["itag"]?.jsonPrimitive?.intOrNull ?: 0
+        val itag = obj.intOrNull("itag") ?: 0
         val lowerMime = mimeRaw.lowercase(Locale.US)
         val isOpus = "opus" in lowerMime || itag in OPUS_ITAGS
         val isM4a = "mp4a" in lowerMime || "audio/mp4" in lowerMime || itag in M4A_ITAGS
@@ -663,18 +664,14 @@ class InnerTubeClient {
             else -> "STREAM"
         }
 
-        val rawBitrate = obj["averageBitrate"]?.jsonPrimitive?.intOrNull
-            ?: obj["bitrate"]?.jsonPrimitive?.intOrNull
+        val rawBitrate = obj.intOrNull("averageBitrate")
+            ?: obj.intOrNull("bitrate")
             ?: 0
         val kbps = (rawBitrate / 1000).coerceAtLeast(0)
-        val sampleRate = obj.str("audioSampleRate").toIntOrNull()
-            ?: obj["audioSampleRate"]?.jsonPrimitive?.intOrNull
-        val channels = obj["audioChannels"]?.jsonPrimitive?.intOrNull
-        val contentLength = obj.str("contentLength").toLongOrNull()
-            ?: obj["contentLength"]?.jsonPrimitive?.longOrNull
-        val approxDurationMs = obj.str("approxDurationMs").toLongOrNull()
-            ?: obj["approxDurationMs"]?.jsonPrimitive?.longOrNull
-            ?: 0L
+        val sampleRate = obj.intOrNull("audioSampleRate")
+        val channels = obj.intOrNull("audioChannels")
+        val contentLength = obj.longOrNull("contentLength")
+        val approxDurationMs = obj.longOrNull("approxDurationMs") ?: 0L
 
         return AudioCandidate(
             url = resolvedUrl,
@@ -910,17 +907,21 @@ class InnerTubeClient {
         }
     }
 
-    private fun rememberResolvedStream(
+    internal fun rememberResolvedStream(
         key: String,
         stream: YtResolvedStream,
-        nowMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
         expiresAtMs: Long = computeExpiresAtMs(stream.url, nowMs),
     ) {
         if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
-            streamCache.entries.removeAll { it.value.expiresAtMs <= nowMs }
-            if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
-                val eldest = streamCache.entries.firstOrNull()
-                if (eldest != null) streamCache.remove(eldest.key)
+            synchronized(streamCacheEvictionLock) {
+                if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
+                    streamCache.entries.removeAll { it.value.expiresAtMs <= nowMs }
+                    if (streamCache.size >= MAX_STREAM_CACHE_SIZE) {
+                        val earliestKey = streamCache.entries.minByOrNull { it.value.expiresAtMs }?.key
+                        if (earliestKey != null) streamCache.remove(earliestKey)
+                    }
+                }
             }
         }
         streamCache[key] = CachedStream(stream.copy(expiresAtMs = expiresAtMs), expiresAtMs)
@@ -984,7 +985,7 @@ class InnerTubeClient {
             if (code !in 200..299) {
                 throw HttpStatusException(code, "YouTube Music HTTP $code")
             }
-            json.parseToJsonElement(text).jsonObject
+            parseJsonObjectOrThrow(text)
         } finally {
             conn.disconnect()
         }
@@ -1063,9 +1064,38 @@ class InnerTubeClient {
         return subreason ?: direct
     }
 
+    internal fun parseJsonObjectOrThrow(raw: String): JsonObject {
+        val parsed = try {
+            json.parseToJsonElement(raw)
+        } catch (e: Exception) {
+            throw IOException("Respons InnerTube bukan JSON valid", e)
+        }
+        return (parsed as? JsonObject)
+            ?: throw IOException("Respons InnerTube bukan JSON object")
+    }
+
+    internal fun parseAudioCandidateForTest(obj: JsonObject): AudioCandidate? =
+        parseAudioCandidate(
+            obj = obj,
+            allowMuxed = false,
+            playerJsScript = null,
+            cpn = "testcpn",
+            poToken = null,
+        )
+
     private fun JsonObject?.str(key: String): String {
         val el = this?.get(key) ?: return ""
         return runCatching { el.jsonPrimitive.content }.getOrDefault("")
+    }
+
+    private fun JsonObject?.intOrNull(key: String): Int? {
+        val prim = (this?.get(key) as? JsonPrimitive) ?: return null
+        return prim.intOrNull ?: prim.contentOrNull?.toIntOrNull()
+    }
+
+    private fun JsonObject?.longOrNull(key: String): Long? {
+        val prim = (this?.get(key) as? JsonPrimitive) ?: return null
+        return prim.longOrNull ?: prim.contentOrNull?.toLongOrNull()
     }
 
     private class HttpStatusException(val statusCode: Int, message: String) : IOException(message)
@@ -1084,7 +1114,7 @@ class InnerTubeClient {
         private const val STREAM_CACHE_TTL_MS = 18L * 60L * 1000L
         private const val MIN_STREAM_CACHE_TTL_MS = 45_000L
         private const val STREAM_EXPIRY_SAFETY_MARGIN_MS = 90_000L
-        private const val MAX_STREAM_CACHE_SIZE = 48
+        internal const val MAX_STREAM_CACHE_SIZE = 48
         private const val NONCE_ALPHABET =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 

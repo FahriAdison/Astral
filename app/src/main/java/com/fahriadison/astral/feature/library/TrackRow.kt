@@ -71,6 +71,7 @@ import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralSurfaceCard
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.AudioTelemetryPill
+import com.fahriadison.astral.core.designsystem.LocalAstralGlassCapabilities
 import com.fahriadison.astral.core.designsystem.rememberLiquidGlassCapabilities
 import com.fahriadison.astral.core.model.Playlist
 import com.fahriadison.astral.core.model.Track
@@ -271,9 +272,9 @@ fun TrackArtworkThumbnail(
     decodeSizePx: Int = 192,
 ) {
     val context = LocalContext.current
-    val capabilities = rememberLiquidGlassCapabilities()
-    val targetSizePx = if (capabilities.isLowRam) minOf(decodeSizePx, 128) else decodeSizePx
-    val imageRequest = remember(context, artworkUri, targetSizePx, capabilities.isLowRam) {
+    val capabilities = LocalAstralGlassCapabilities.current ?: rememberLiquidGlassCapabilities()
+    val targetSizePx = if (capabilities.compactMediaDecode) minOf(decodeSizePx, 128) else decodeSizePx
+    val imageRequest = remember(context, artworkUri, targetSizePx, capabilities.compactMediaDecode) {
         if (artworkUri.isNullOrBlank()) {
             null
         } else {
@@ -281,7 +282,7 @@ fun TrackArtworkThumbnail(
                 .data(artworkUri)
                 .size(targetSizePx)
                 .precision(Precision.INEXACT)
-                .crossfade(!capabilities.isLowRam)
+                .crossfade(!capabilities.compactMediaDecode)
                 .build()
         }
     }

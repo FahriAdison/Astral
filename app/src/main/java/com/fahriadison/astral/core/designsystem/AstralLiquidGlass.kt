@@ -37,8 +37,10 @@ import dev.chrisbanes.haze.hazeEffect
 val LocalAstralVisualStyle = staticCompositionLocalOf { AstralVisualStyle.LIQUID_GLASS }
 val LocalAstralBottomBarPadding = staticCompositionLocalOf { 0.dp }
 val LocalAstralHazeState = staticCompositionLocalOf<HazeState?> { null }
+val LocalAstralGlassCapabilities = staticCompositionLocalOf<AstralLiquidGlassCapabilities?> { null }
 
 private const val LOW_RAM_TOTAL_BYTES_THRESHOLD = 3L * 1024L * 1024L * 1024L
+private const val CONSTRAINED_RAM_TOTAL_BYTES_THRESHOLD = 4_500_000_000L
 private const val LOW_RAM_MEMORY_CLASS_MB = 128
 
 internal fun shouldUseLowRamProfile(
@@ -52,10 +54,19 @@ internal fun shouldUseLowRamProfile(
     return false
 }
 
+internal fun shouldUseCompactMediaDecode(
+    isLowRam: Boolean,
+    totalMemBytes: Long,
+): Boolean {
+    if (isLowRam) return true
+    return totalMemBytes in 1L..CONSTRAINED_RAM_TOTAL_BYTES_THRESHOLD
+}
+
 @Immutable
 data class AstralLiquidGlassCapabilities(
     val blurSupported: Boolean,
     val isLowRam: Boolean = false,
+    val compactMediaDecode: Boolean = isLowRam,
     val enableSpecularRim: Boolean = !isLowRam,
     val animationDurationScale: Float = if (isLowRam) 0.35f else 1.0f,
 ) {
@@ -66,6 +77,9 @@ data class AstralLiquidGlassCapabilities(
 object AstralDeviceCapabilities {
     @Volatile
     private var cachedLowRam: Boolean? = null
+
+    @Volatile
+    private var cachedCompactMediaDecode: Boolean? = null
 
     fun isLowRamDevice(context: Context): Boolean {
         cachedLowRam?.let { return it }
@@ -87,12 +101,38 @@ object AstralDeviceCapabilities {
         return resolved
     }
 
+    fun isCompactMediaDecodeDevice(context: Context): Boolean {
+        cachedCompactMediaDecode?.let { return it }
+        val lowRam = isLowRamDevice(context)
+        val resolved = if (lowRam) {
+            true
+        } else {
+            runCatching {
+                val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                if (am == null) {
+                    false
+                } else {
+                    val memInfo = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(memInfo)
+                    shouldUseCompactMediaDecode(
+                        isLowRam = false,
+                        totalMemBytes = memInfo.totalMem,
+                    )
+                }
+            }.getOrDefault(false)
+        }
+        cachedCompactMediaDecode = resolved
+        return resolved
+    }
+
     fun capabilities(context: Context): AstralLiquidGlassCapabilities {
         val lowRam = isLowRamDevice(context)
+        val compactDecode = isCompactMediaDecodeDevice(context)
         val apiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         return AstralLiquidGlassCapabilities(
             blurSupported = apiSupported && !lowRam,
             isLowRam = lowRam,
+            compactMediaDecode = compactDecode,
             enableSpecularRim = !lowRam,
             animationDurationScale = if (lowRam) 0.35f else 1.0f,
         )
@@ -108,6 +148,7 @@ enum class AstralGlassTier {
 
 @Composable
 fun rememberLiquidGlassCapabilities(): AstralLiquidGlassCapabilities {
+    LocalAstralGlassCapabilities.current?.let { return it }
     val context = LocalContext.current
     return remember(context) { AstralDeviceCapabilities.capabilities(context) }
 }

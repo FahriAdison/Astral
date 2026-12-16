@@ -119,6 +119,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -158,6 +159,7 @@ import com.fahriadison.astral.core.model.Track
 import com.fahriadison.astral.core.model.UsbDacRuntimeStatus
 import com.fahriadison.astral.feature.library.TrackArtworkThumbnail
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -193,6 +195,7 @@ fun NowPlayingSheet(
     usePureBlack: Boolean,
     fullScreenArtworkBackdrop: Boolean = true,
     customPlayerBackdropUri: String? = null,
+    playbackPositionMsFlow: StateFlow<Long>? = null,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -405,6 +408,7 @@ fun NowPlayingSheet(
                         FullScreenLyricsPane(
                             track = track,
                             playbackState = playbackState,
+                            playbackPositionMsFlow = playbackPositionMsFlow,
                             lyricsResult = effectiveLyrics,
                             isLiquid = isLiquid,
                             glassCaps = glassCaps,
@@ -705,7 +709,8 @@ fun NowPlayingSheet(
 
                             InlineLyricPreviewBanner(
                                 lyricsResult = effectiveLyrics,
-                                positionMs = playbackState.positionMs,
+                                playbackPositionMsFlow = playbackPositionMsFlow,
+                                fallbackPositionMs = playbackState.positionMs,
                                 isLiquid = isLiquid,
                                 glassCaps = glassCaps,
                                 hazeState = sheetHazeState,
@@ -728,7 +733,8 @@ fun NowPlayingSheet(
 
                             NowPlayingProgressSection(
                                 trackId = track.id,
-                                positionMs = playbackState.positionMs,
+                                playbackPositionMsFlow = playbackPositionMsFlow,
+                                fallbackPositionMs = playbackState.positionMs,
                                 durationMs = playbackState.durationMs,
                                 waveformAmplitudes = playbackState.waveformAmplitudes,
                                 onSeekToFraction = onSeekToFraction,
@@ -931,6 +937,7 @@ fun NowPlayingSheet(
 private fun FullScreenLyricsPane(
     track: Track,
     playbackState: PlaybackState,
+    playbackPositionMsFlow: StateFlow<Long>? = null,
     lyricsResult: LyricsResult,
     isLiquid: Boolean,
     glassCaps: AstralLiquidGlassCapabilities,
@@ -945,7 +952,11 @@ private fun FullScreenLyricsPane(
 ) {
     val listState = rememberLazyListState()
     var isUserScrolling by remember(track.id) { mutableStateOf(false) }
-    val displayPositionMs = playbackState.positionMs
+    val displayPositionMs = if (playbackPositionMsFlow != null) {
+        playbackPositionMsFlow.collectAsStateWithLifecycle().value
+    } else {
+        playbackState.positionMs
+    }
     val displayFraction = if (playbackState.durationMs > 0L) {
         (displayPositionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -1431,13 +1442,19 @@ private fun NowPlayingHeroArtworkCard(
 @Composable
 private fun InlineLyricPreviewBanner(
     lyricsResult: LyricsResult,
-    positionMs: Long,
+    playbackPositionMsFlow: StateFlow<Long>?,
+    fallbackPositionMs: Long,
     isLiquid: Boolean,
     glassCaps: AstralLiquidGlassCapabilities,
     hazeState: HazeState?,
     onClick: () -> Unit,
 ) {
     if (lyricsResult.lines.isEmpty()) return
+    val positionMs = if (playbackPositionMsFlow != null) {
+        playbackPositionMsFlow.collectAsStateWithLifecycle().value
+    } else {
+        fallbackPositionMs
+    }
     val activeLyricIndex = remember(lyricsResult.lines, positionMs, lyricsResult.isSynced) {
         if (lyricsResult.isSynced) {
             LrcParser.findActiveLineIndex(lyricsResult.lines, positionMs)
@@ -1529,11 +1546,17 @@ private fun InlineLyricPreviewBanner(
 @Composable
 private fun NowPlayingProgressSection(
     trackId: String,
-    positionMs: Long,
+    playbackPositionMsFlow: StateFlow<Long>?,
+    fallbackPositionMs: Long,
     durationMs: Long,
     waveformAmplitudes: FloatArray,
     onSeekToFraction: (Float) -> Unit,
 ) {
+    val positionMs = if (playbackPositionMsFlow != null) {
+        playbackPositionMsFlow.collectAsStateWithLifecycle().value
+    } else {
+        fallbackPositionMs
+    }
     var scrubFraction by remember(trackId) { mutableStateOf<Float?>(null) }
     val baseFraction = if (durationMs > 0L) {
         (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
