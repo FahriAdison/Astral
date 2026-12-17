@@ -1075,7 +1075,7 @@ class InnerTubeClient {
     }
 
     internal fun parseAudioCandidateForTest(obj: JsonObject): AudioCandidate? =
-        parseAudioCandidate(
+        parseCandidate(
             obj = obj,
             allowMuxed = false,
             playerJsScript = null,
