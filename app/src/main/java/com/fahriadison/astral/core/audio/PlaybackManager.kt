@@ -384,9 +384,10 @@ class PlaybackManager(
                 val snapshot = mutation.snapshot
                 publishQueueSnapshot(snapshot, positionMs = _playbackPositionMs.value)
                 val mc = activeConnectedController()
-                if (mc != null) {
+                val restoredEntry = snapshot.activeQueue.getOrNull(mutation.insertedAt)
+                if (mc != null && restoredEntry != null) {
                     val insertIdx = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
-                    mc.addMediaItem(insertIdx, toMediaItem(removed.track))
+                    mc.addMediaItem(insertIdx, toMediaItem(restoredEntry))
                     if (mc.playbackState == Player.STATE_IDLE && snapshot.activeQueue.isNotEmpty()) {
                         mc.prepare()
                     }

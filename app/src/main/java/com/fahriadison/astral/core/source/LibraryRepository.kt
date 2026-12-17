@@ -383,7 +383,7 @@ class LibraryRepository(
                 throw IOException("File playlist tidak berisi daftar lagu yang valid")
             }
 
-            val allLocalTracks = tracks.first()
+            val allLocalTracks = allTracks.first()
             val lookupIndex = AstralBackupManager.buildTrackLookupIndex(allLocalTracks)
             val matchedTracks = ArrayList<Track>()
             val seenIds = HashSet<String>()

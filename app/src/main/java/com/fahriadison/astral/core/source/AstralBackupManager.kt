@@ -184,7 +184,7 @@ object AstralBackupManager {
             if (track.uri.isNotBlank()) byUri[track.uri] = track.id
             bySignature[signatureKey(track.title, track.artist, track.album)] = track.id
         }
-        return TrackLookupIndex(byId, byUri, bySignature, tracks)
+        return TrackLookupIndex(byId, byUri, bySignature, libraryTracks)
     }
 
     class TrackLookupIndex(
