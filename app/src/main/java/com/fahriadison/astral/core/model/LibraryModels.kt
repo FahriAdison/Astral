@@ -55,9 +55,17 @@ data class ArtistSummary(
 )
 
 @Immutable
+data class LyricWordSpan(
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val text: String,
+)
+
+@Immutable
 data class LyricLine(
     val timeMs: Long,
     val text: String,
+    val words: List<LyricWordSpan> = emptyList(),
 )
 
 @Immutable

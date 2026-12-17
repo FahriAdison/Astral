@@ -29,17 +29,23 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,12 +58,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.fahriadison.astral.core.audio.RemovedQueueEntry
 import com.fahriadison.astral.core.designsystem.AstralColors
 import com.fahriadison.astral.core.designsystem.AstralGlassSurface
 import com.fahriadison.astral.core.designsystem.AstralGlassTier
 import com.fahriadison.astral.core.designsystem.AstralGlassTokens
 import com.fahriadison.astral.core.designsystem.AstralIconButton
 import com.fahriadison.astral.core.designsystem.AstralShapeTokens
+import kotlinx.coroutines.launch
 import com.fahriadison.astral.core.designsystem.AstralSpacing
 import com.fahriadison.astral.core.designsystem.AstralTypography
 import com.fahriadison.astral.core.designsystem.LocalAstralVisualStyle
@@ -97,11 +105,14 @@ fun QueueSheet(
     onDismiss: () -> Unit,
     onSelectIndex: (Int) -> Unit,
     onReorder: (Int, Int) -> Unit,
-    onRemoveEntry: (String) -> Unit,
+    onRemoveEntry: (String, (RemovedQueueEntry) -> Unit) -> Unit,
+    onRestoreEntry: (RemovedQueueEntry) -> Unit,
     onClearQueue: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val currentOnReorder by rememberUpdatedState(onReorder)
 
@@ -129,6 +140,16 @@ fun QueueSheet(
             activeEntryId = activeEntryId,
             sourceLabel = playbackState.sourceLabel,
         )
+    }
+    val activeDisplayRowIndex = remember(displayRows, activeEntryId) {
+        if (activeEntryId == null) -1
+        else displayRows.indexOfFirst { it is QueueDisplayRow.EntryRow && it.entry.entryId == activeEntryId }
+    }
+    val showJumpToActive by remember(activeDisplayRowIndex) {
+        derivedStateOf {
+            activeDisplayRowIndex >= 0 &&
+                listState.layoutInfo.visibleItemsInfo.none { it.index == activeDisplayRowIndex }
+        }
     }
 
     ModalBottomSheet(
@@ -465,7 +486,21 @@ fun QueueSheet(
                                             icon = Icons.Rounded.Close,
                                             contentDescription = "Hapus ${entry.track.title} dari antrean",
                                             tint = AstralColors.TextSecondary,
-                                            onClick = { onRemoveEntry(entry.entryId) },
+                                            onClick = {
+                                                onRemoveEntry(entry.entryId) { removed ->
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                                        val res = snackbarHostState.showSnackbar(
+                                                            message = "Dihapus: ${removed.track.title}",
+                                                            actionLabel = "Urungkan",
+                                                            duration = SnackbarDuration.Short,
+                                                        )
+                                                        if (res == SnackbarResult.ActionPerformed) {
+                                                            onRestoreEntry(removed)
+                                                        }
+                                                    }
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -474,6 +509,44 @@ fun QueueSheet(
                     }
                 }
             }
+            if (showJumpToActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = AstralSpacing.Xs),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        onClick = {
+                            if (activeDisplayRowIndex >= 0) {
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem(activeDisplayRowIndex)
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Lompat ke lagu aktif",
+                                style = AstralTypography.SubtitleMeta,
+                            )
+                        }
+                    }
+                }
+            }
+            SnackbarHost(hostState = snackbarHostState)
         }
     }
 }

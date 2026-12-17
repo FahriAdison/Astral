@@ -27,6 +27,8 @@ data class UserPreferences(
     val includedFolders: Set<String> = emptySet(),
     val excludedFolders: Set<String> = emptySet(),
     val pauseOnHeadsetDisconnect: Boolean = true,
+    val resumeOnHeadsetConnect: Boolean = false,
+    val broadcastPlaybackStatus: Boolean = false,
     val rememberLastQueue: Boolean = true,
     val lastQueueTrackIds: List<String> = emptyList(),
     val lastOriginalQueueTrackIds: List<String> = emptyList(),

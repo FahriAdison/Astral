@@ -698,6 +698,28 @@ fun SettingsScreen(
                     color = AstralColors.BorderSubtle,
                 )
                 SettingToggleRow(
+                    title = "Lanjutkan saat headset terhubung",
+                    description = "Otomatis putar ulang sesi terakhir saat headset kabel, Bluetooth A2DP, atau USB DAC tersambung.",
+                    checked = prefs.resumeOnHeadsetConnect,
+                    onCheckedChange = viewModel::setResumeOnHeadsetConnect,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
+                    title = "Kirim status putar ke Scrobbler",
+                    description = "Kirim broadcast standar (metachanged/playstatechanged) untuk Pano Scrobbler / Last.fm.",
+                    checked = prefs.broadcastPlaybackStatus,
+                    onCheckedChange = viewModel::setBroadcastPlaybackStatus,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
                     title = "Ingat antrean terakhir",
                     description = "Simpan posisi lagu terakhir untuk Continue Listening.",
                     checked = prefs.rememberLastQueue,

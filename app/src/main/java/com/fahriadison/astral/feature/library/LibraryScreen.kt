@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
@@ -54,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,6 +121,7 @@ fun LibraryScreen(
     openFavoritesSignal: Int = 0,
     onFavoritesSignalConsumed: () -> Unit = {},
     onOpenYtBrowse: (String) -> Unit = {},
+    scrollToTopSignal: Int = 0,
 ) {
     var selectedTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectedYtTrack by remember { mutableStateOf<Track?>(null) }
@@ -304,6 +307,9 @@ fun LibraryScreen(
                                 onRetry = viewModel::rescanLibrary,
                                 onOpenSettingsTab = onOpenSettingsTab,
                                 onInspectTrack = { selectedTrackId = it },
+                                scrollToTopSignal = scrollToTopSignal,
+                                onSwipePlayNext = { track -> viewModel.playNext(listOf(track)) },
+                                onSwipeAddToQueue = { track -> viewModel.addToQueue(listOf(track)) },
                             )
                         }
                         LibraryTab.ALBUMS -> {
@@ -536,6 +542,9 @@ internal fun TracksTabContent(
     onInspectTrack: (String) -> Unit,
     secondaryActionLabel: String? = "Atur Filter",
     onSecondaryAction: (() -> Unit)? = onOpenSettingsTab,
+    scrollToTopSignal: Int = 0,
+    onSwipePlayNext: ((Track) -> Unit)? = null,
+    onSwipeAddToQueue: ((Track) -> Unit)? = null,
 ) {
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val searchBg = if (isLiquid) AstralGlassTokens.PanelSurface else AstralColors.Surface1
@@ -662,6 +671,30 @@ internal fun TracksTabContent(
             LaunchedEffect(sortOrder) {
                 listState.scrollToItem(0)
             }
+            LaunchedEffect(scrollToTopSignal) {
+                if (scrollToTopSignal > 0) {
+                    if (listState.firstVisibleItemIndex > 40) {
+                        listState.scrollToItem(0)
+                    } else {
+                        listState.animateScrollToItem(0)
+                    }
+                }
+            }
+
+            val activeLazyIndex = remember(grouped, tracks, activeTrackId) {
+                if (activeTrackId == null) -1
+                else if (grouped != null) {
+                    grouped.flatEntries.indexOfFirst { it is GroupedListEntry.Item && it.value.id == activeTrackId }
+                } else {
+                    tracks.indexOfFirst { it.id == activeTrackId }
+                }
+            }
+            val showJumpToActive by remember(activeLazyIndex) {
+                derivedStateOf {
+                    activeLazyIndex >= 0 &&
+                        listState.layoutInfo.visibleItemsInfo.none { it.index == activeLazyIndex }
+                }
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
@@ -702,6 +735,8 @@ internal fun TracksTabContent(
                                         onClick = { onPlayTracks(grouped.orderedItems, entry.orderedIndex) },
                                         onToggleFavorite = { onToggleFavorite(track) },
                                         onMoreClick = { onInspectTrack(track.id) },
+                                        onSwipePlayNext = onSwipePlayNext?.let { cb -> { cb(track) } },
+                                        onSwipeAddToQueue = onSwipeAddToQueue?.let { cb -> { cb(track) } },
                                     )
                                 }
                             }
@@ -718,6 +753,45 @@ internal fun TracksTabContent(
                                 onClick = { onPlayTracks(tracks, index) },
                                 onToggleFavorite = { onToggleFavorite(track) },
                                 onMoreClick = { onInspectTrack(track.id) },
+                                onSwipePlayNext = onSwipePlayNext?.let { cb -> { cb(track) } },
+                                onSwipeAddToQueue = onSwipeAddToQueue?.let { cb -> { cb(track) } },
+                            )
+                        }
+                    }
+                }
+                if (showJumpToActive) {
+                    Surface(
+                        onClick = {
+                            if (activeLazyIndex >= 0) {
+                                coroutineScope.launch {
+                                    if (kotlin.math.abs(listState.firstVisibleItemIndex - activeLazyIndex) > 40) {
+                                        listState.scrollToItem(activeLazyIndex)
+                                    } else {
+                                        listState.animateScrollToItem(activeLazyIndex)
+                                    }
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = LocalAstralBottomBarPadding.current + AstralSpacing.Sm),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Lompat ke lagu aktif",
+                                style = AstralTypography.SubtitleMeta,
                             )
                         }
                     }

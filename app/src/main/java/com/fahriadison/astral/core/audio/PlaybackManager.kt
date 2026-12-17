@@ -359,13 +359,40 @@ class PlaybackManager(
         }
     }
 
-    fun removeFromQueueByEntryId(entryId: String) {
+    fun removeFromQueueByEntryId(
+        entryId: String,
+        onRemoved: (RemovedQueueEntry) -> Unit = {},
+    ) {
         mainScope.launch {
+            var removedEntry: RemovedQueueEntry? = null
             playbackMutex.withLock {
                 val currentIdx = queueEngine.currentSnapshot().activeQueue.indexOfFirst { it.entryId == entryId }
                 if (currentIdx < 0) return@withLock
                 val result = queueEngine.removeAt(currentIdx)
+                removedEntry = result.removedEntry
                 applyQueueRemovalLocked(currentIdx, result)
+            }
+            removedEntry?.let(onRemoved)
+        }
+    }
+
+    fun restoreQueueEntry(removed: RemovedQueueEntry) {
+        mainScope.launch {
+            playbackMutex.withLock {
+                val mutation = queueEngine.restoreEntry(removed)
+                if (mutation.insertedCount <= 0 || mutation.insertedAt < 0) return@withLock
+                val snapshot = mutation.snapshot
+                publishQueueSnapshot(snapshot, positionMs = _playbackPositionMs.value)
+                val mc = activeConnectedController()
+                if (mc != null) {
+                    val insertIdx = mutation.insertedAt.coerceIn(0, mc.mediaItemCount)
+                    mc.addMediaItem(insertIdx, toMediaItem(removed.track))
+                    if (mc.playbackState == Player.STATE_IDLE && snapshot.activeQueue.isNotEmpty()) {
+                        mc.prepare()
+                    }
+                }
+                lastSavedAtElapsedMs = 0L
+                persistSessionNow()
             }
         }
     }

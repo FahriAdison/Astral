@@ -98,6 +98,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1197,23 +1200,45 @@ private fun FullScreenLyricsPane(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = line.text,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 21.sp,
-                                    lineHeight = 29.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AstralColors.TextPrimary,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer {
-                                        alpha = lineAlpha
-                                        scaleX = lineScale
-                                        scaleY = lineScale
-                                        transformOrigin = LyricLeftOrigin
-                                    },
+                            val lyricTextStyle = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = 21.sp,
+                                lineHeight = 29.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AstralColors.TextPrimary,
                             )
+                            val lyricTextModifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = lineAlpha
+                                    scaleX = lineScale
+                                    scaleY = lineScale
+                                    transformOrigin = LyricLeftOrigin
+                                }
+                            if (isActive && line.words.isNotEmpty()) {
+                                val annotated = buildAnnotatedString {
+                                    for (word in line.words) {
+                                        val wordColor = when {
+                                            displayPositionMs >= word.endTimeMs -> AstralColors.TextPrimary
+                                            displayPositionMs >= word.startTimeMs -> accent
+                                            else -> AstralColors.TextPrimary.copy(alpha = 0.45f)
+                                        }
+                                        withStyle(SpanStyle(color = wordColor)) {
+                                            append(word.text)
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = annotated,
+                                    style = lyricTextStyle,
+                                    modifier = lyricTextModifier,
+                                )
+                            } else {
+                                Text(
+                                    text = line.text,
+                                    style = lyricTextStyle,
+                                    modifier = lyricTextModifier,
+                                )
+                            }
                         }
                     }
                 }

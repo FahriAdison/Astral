@@ -115,6 +115,8 @@ class UserPreferencesRepository(context: Context) {
                 includedFolders = prefs[Keys.INCLUDED_FOLDERS] ?: emptySet(),
                 excludedFolders = prefs[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
                 pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
+                resumeOnHeadsetConnect = prefs[Keys.RESUME_ON_HEADSET_CONNECT] ?: false,
+                broadcastPlaybackStatus = prefs[Keys.BROADCAST_PLAYBACK_STATUS] ?: false,
                 rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
                 lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
                 lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
@@ -356,6 +358,14 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.PAUSE_ON_HEADSET_DISCONNECT] = enabled }
     }
 
+    suspend fun setResumeOnHeadsetConnect(enabled: Boolean) {
+        dataStore.edit { it[Keys.RESUME_ON_HEADSET_CONNECT] = enabled }
+    }
+
+    suspend fun setBroadcastPlaybackStatus(enabled: Boolean) {
+        dataStore.edit { it[Keys.BROADCAST_PLAYBACK_STATUS] = enabled }
+    }
+
     suspend fun setIgnoredUpdateVersion(version: String?) {
         dataStore.edit { prefs ->
             val cleaned = version?.trim()?.takeIf { it.isNotBlank() }
@@ -509,6 +519,8 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.INCLUDED_FOLDERS] = included
             prefs[Keys.EXCLUDED_FOLDERS] = excluded
             prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] = backupPrefs.pauseOnHeadsetDisconnect
+            prefs[Keys.RESUME_ON_HEADSET_CONNECT] = backupPrefs.resumeOnHeadsetConnect
+            prefs[Keys.BROADCAST_PLAYBACK_STATUS] = backupPrefs.broadcastPlaybackStatus
             prefs[Keys.REMEMBER_LAST_QUEUE] = backupPrefs.rememberLastQueue
             prefs[Keys.AUDIO_BOOST_PERCENT] = ((backupPrefs.audioBoostPercent.coerceIn(100, 200) / 5) * 5)
             prefs[Keys.REPLAY_GAIN_ENABLED] = backupPrefs.replayGainEnabled
@@ -919,6 +931,8 @@ class UserPreferencesRepository(context: Context) {
         val INCLUDED_FOLDERS = stringSetPreferencesKey("included_folders")
         val EXCLUDED_FOLDERS = stringSetPreferencesKey("excluded_folders")
         val PAUSE_ON_HEADSET_DISCONNECT = booleanPreferencesKey("pause_on_headset_disconnect")
+        val RESUME_ON_HEADSET_CONNECT = booleanPreferencesKey("resume_on_headset_connect")
+        val BROADCAST_PLAYBACK_STATUS = booleanPreferencesKey("broadcast_playback_status")
         val REMEMBER_LAST_QUEUE = booleanPreferencesKey("remember_last_queue")
         val LAST_QUEUE_IDS_JSON = stringPreferencesKey("last_queue_ids_json")
         val LAST_ORIGINAL_QUEUE_IDS_JSON = stringPreferencesKey("last_original_queue_ids_json")

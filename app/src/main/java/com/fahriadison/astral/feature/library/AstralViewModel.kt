@@ -364,6 +364,8 @@ class AstralViewModel(
                 old.includedFolders == new.includedFolders &&
                 old.excludedFolders == new.excludedFolders &&
                 old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
+                old.resumeOnHeadsetConnect == new.resumeOnHeadsetConnect &&
+                old.broadcastPlaybackStatus == new.broadcastPlaybackStatus &&
                 old.rememberLastQueue == new.rememberLastQueue &&
                 old.lastScanEpochMs == new.lastScanEpochMs &&
                 old.customEqPresets == new.customEqPresets &&
@@ -1039,6 +1041,18 @@ class AstralViewModel(
         }
     }
 
+    fun setResumeOnHeadsetConnect(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setResumeOnHeadsetConnect(enabled)
+        }
+    }
+
+    fun setBroadcastPlaybackStatus(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setBroadcastPlaybackStatus(enabled)
+        }
+    }
+
     fun setRememberLastQueue(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setRememberLastQueue(enabled)
@@ -1083,8 +1097,15 @@ class AstralViewModel(
         playbackManager.removeFromQueue(index)
     }
 
-    fun removeFromQueueByEntryId(entryId: String) {
-        playbackManager.removeFromQueueByEntryId(entryId)
+    fun removeFromQueueByEntryId(
+        entryId: String,
+        onRemoved: (com.fahriadison.astral.core.audio.RemovedQueueEntry) -> Unit = {},
+    ) {
+        playbackManager.removeFromQueueByEntryId(entryId, onRemoved)
+    }
+
+    fun restoreQueueEntry(removed: com.fahriadison.astral.core.audio.RemovedQueueEntry) {
+        playbackManager.restoreQueueEntry(removed)
     }
 
     fun clearQueue() {
@@ -1879,6 +1900,30 @@ class AstralViewModel(
             _dataTransferNotice.value = result.fold(
                 onSuccess = { count -> "Playlist '$playlistName' ($count lagu) diekspor ke .m3u8." },
                 onFailure = { err -> "Gagal ekspor playlist: ${err.message ?: "kesalahan I/O"}" },
+            )
+        }
+    }
+
+    fun importPlaylistM3u8(
+        context: Context,
+        sourceUri: Uri,
+        fallbackName: String = "Imported Playlist",
+    ) {
+        viewModelScope.launch {
+            val result = libraryRepository.importPlaylistM3u8(
+                resolver = context.applicationContext.contentResolver,
+                sourceUri = sourceUri,
+                fallbackName = fallbackName,
+            )
+            _dataTransferNotice.value = result.fold(
+                onSuccess = { summary ->
+                    if (summary.unmatchedCount > 0) {
+                        "Playlist '${summary.playlistName}' diimpor (${summary.matchedCount} lagu cocok, ${summary.unmatchedCount} tidak ditemukan)."
+                    } else {
+                        "Playlist '${summary.playlistName}' diimpor (${summary.matchedCount} lagu)."
+                    }
+                },
+                onFailure = { err -> "Gagal impor playlist: ${err.message ?: "format tidak didukung"}" },
             )
         }
     }

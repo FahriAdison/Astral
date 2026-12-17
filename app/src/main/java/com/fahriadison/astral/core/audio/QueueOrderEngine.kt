@@ -19,9 +19,17 @@ data class QueueSnapshot(
         get() = activeQueue.getOrNull(currentIndex)
 }
 
+data class RemovedQueueEntry(
+    val entryId: String,
+    val track: Track,
+    val tier: QueueTier,
+    val originalIndex: Int,
+)
+
 data class QueueRemoveResult(
     val snapshot: QueueSnapshot,
     val removedActiveTrack: Boolean,
+    val removedEntry: RemovedQueueEntry? = null,
 )
 
 data class QueueMutationResult(
@@ -324,7 +332,7 @@ class QueueOrderEngine(
 
     fun removeAt(index: Int): QueueRemoveResult {
         if (index !in state.activeQueue.indices) {
-            return QueueRemoveResult(snapshot = state, removedActiveTrack = false)
+            return QueueRemoveResult(snapshot = state, removedActiveTrack = false, removedEntry = null)
         }
 
         val mutableActive = state.activeQueue.toMutableList()
@@ -344,13 +352,76 @@ class QueueOrderEngine(
             activeQueue = mutableActive,
             currentIndex = nextIndex,
         )
-        return QueueRemoveResult(snapshot = state, removedActiveTrack = removedActive)
+        return QueueRemoveResult(
+            snapshot = state,
+            removedActiveTrack = removedActive,
+            removedEntry = RemovedQueueEntry(
+                entryId = removed.entryId,
+                track = removed.track,
+                tier = removed.tier,
+                originalIndex = index,
+            ),
+        )
+    }
+
+    fun restoreEntry(removed: RemovedQueueEntry): QueueMutationResult {
+        if (state.activeQueue.any { it.entryId == removed.entryId }) {
+            return QueueMutationResult(state, insertedAt = -1, insertedCount = 0)
+        }
+
+        val targetActiveIdx = removed.originalIndex.coerceIn(0, state.activeQueue.size)
+        val restoredEntry = QueueEntry(
+            entryId = removed.entryId,
+            track = removed.track,
+            tier = removed.tier,
+        )
+        val mutableActive = state.activeQueue.toMutableList().apply {
+            add(targetActiveIdx, restoredEntry)
+        }
+        val nextCurrentIndex = when {
+            state.activeQueue.isEmpty() -> 0
+            state.currentIndex < 0 -> 0
+            targetActiveIdx <= state.currentIndex -> state.currentIndex + 1
+            else -> state.currentIndex
+        }
+
+        val updatedOriginal = if (!state.isShuffled) {
+            mutableActive.toList()
+        } else {
+            val mutableOrig = state.originalOrder.toMutableList()
+            val prevEntry = mutableActive.getOrNull(targetActiveIdx - 1)
+            val nextEntry = mutableActive.getOrNull(targetActiveIdx + 1)
+            val prevOrigIdx = prevEntry?.let { p -> mutableOrig.indexOfFirst { it.entryId == p.entryId } } ?: -1
+            val nextOrigIdx = nextEntry?.let { n -> mutableOrig.indexOfFirst { it.entryId == n.entryId } } ?: -1
+
+            val insertOrigIdx = when {
+                removed.tier == QueueTier.USER_QUEUE && prevOrigIdx >= 0 -> prevOrigIdx + 1
+                removed.tier == QueueTier.USER_QUEUE && nextOrigIdx >= 0 -> nextOrigIdx
+                prevEntry?.tier == removed.tier && prevOrigIdx >= 0 -> prevOrigIdx + 1
+                nextEntry?.tier == removed.tier && nextOrigIdx >= 0 -> nextOrigIdx
+                removed.tier == QueueTier.CONTEXT -> {
+                    val firstAutoplay = mutableOrig.indexOfFirst { it.tier == QueueTier.AUTOPLAY }
+                    if (firstAutoplay >= 0) firstAutoplay else mutableOrig.size
+                }
+                else -> mutableOrig.size
+            }.coerceIn(0, mutableOrig.size)
+
+            mutableOrig.add(insertOrigIdx, restoredEntry)
+            mutableOrig.toList()
+        }
+
+        state = state.copy(
+            originalOrder = updatedOriginal,
+            activeQueue = mutableActive,
+            currentIndex = nextCurrentIndex,
+        )
+        return QueueMutationResult(state, insertedAt = targetActiveIdx, insertedCount = 1)
     }
 
     fun removeByEntryId(entryId: String): QueueRemoveResult {
         val index = state.activeQueue.indexOfFirst { it.entryId == entryId }
         if (index < 0) {
-            return QueueRemoveResult(snapshot = state, removedActiveTrack = false)
+            return QueueRemoveResult(snapshot = state, removedActiveTrack = false, removedEntry = null)
         }
         return removeAt(index)
     }

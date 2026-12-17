@@ -1,11 +1,23 @@
 package com.fahriadison.astral.core.audio
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.FlagSet
@@ -87,6 +99,13 @@ class AstralPlaybackService : MediaSessionService() {
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
     private var prewarmedVideoId: String? = null
+    private val scrobbleEmitter = ScrobbleBroadcastEmitter()
+    @Volatile
+    private var resumeOnHeadsetConnectEnabled: Boolean = false
+    @Volatile
+    private var broadcastPlaybackStatusEnabled: Boolean = false
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var headsetCallbackRegisteredAtMs: Long = 0L
 
     private val audioSessionListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -435,6 +454,43 @@ class AstralPlaybackService : MediaSessionService() {
         }
 
         serviceScope.launch {
+            container.preferencesRepository.preferences
+                .map { it.resumeOnHeadsetConnect to it.broadcastPlaybackStatus }
+                .distinctUntilChanged()
+                .collect { (resumeOnConnect, broadcastStatus) ->
+                    resumeOnHeadsetConnectEnabled = resumeOnConnect
+                    broadcastPlaybackStatusEnabled = broadcastStatus
+                    if (!broadcastStatus) {
+                        scrobbleEmitter.reset()
+                    }
+                }
+        }
+
+        serviceScope.launch {
+            combine(
+                playbackManager.playbackState
+                    .map { it.currentTrack to it.isPlaying }
+                    .distinctUntilChanged(),
+                container.preferencesRepository.preferences
+                    .map { it.broadcastPlaybackStatus }
+                    .distinctUntilChanged(),
+            ) { (track, isPlaying), enabled ->
+                Triple(track, isPlaying, enabled)
+            }.collect { (track, isPlaying, enabled) ->
+                val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                scrobbleEmitter.onPlaybackChanged(
+                    context = applicationContext,
+                    enabled = enabled,
+                    track = track,
+                    isPlaying = isPlaying,
+                    positionMs = pos,
+                )
+            }
+        }
+
+        registerHeadsetAutoResumeCallback(player)
+
+        serviceScope.launch {
             combine(
                 container.preferencesRepository.preferences
                     .map { Triple(UserPreferencesRepository.snapPlaybackSpeed(it.playbackSpeed), it.preservePitch, it.skipSilenceEnabled) }
@@ -535,6 +591,119 @@ class AstralPlaybackService : MediaSessionService() {
         AstralWidgetSyncManager.attach(this, serviceScope)
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_TOGGLE_PLAYBACK -> {
+                ensureForegroundForColdStart()
+                serviceScope.launch {
+                    val player = exoPlayer
+                    if (player != null && player.isPlaying) {
+                        player.pause()
+                    } else if (player != null && player.mediaItemCount > 0) {
+                        player.play()
+                    } else {
+                        val resumed = resumeLastSessionOnPlayer()
+                        if (!resumed) {
+                            stopForegroundAndSelfSafely()
+                        }
+                    }
+                }
+            }
+            ACTION_RESUME_LAST_SESSION -> {
+                ensureForegroundForColdStart()
+                serviceScope.launch {
+                    val resumed = resumeLastSessionOnPlayer()
+                    if (!resumed) {
+                        stopForegroundAndSelfSafely()
+                    }
+                }
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun ensureForegroundForColdStart() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+                if (nm.getNotificationChannel(NOTIFICATION_CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        NOTIFICATION_CHANNEL_ID,
+                        "Astral Playback",
+                        NotificationManager.IMPORTANCE_LOW,
+                    )
+                    nm.createNotificationChannel(channel)
+                }
+            }
+            val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Astral")
+                .setContentText("Memuat sesi terakhir...")
+                .setOngoing(true)
+                .setSilent(true)
+                .build()
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, COLD_START_NOTIFICATION_ID, notification, fgsType)
+        }
+    }
+
+    private suspend fun resumeLastSessionOnPlayer(): Boolean {
+        val player = exoPlayer ?: return false
+        return runCatching {
+            val itemsWithPos = playbackManager.buildPlaybackResumptionItems()
+            if (itemsWithPos.mediaItems.isEmpty()) {
+                false
+            } else {
+                val startIdx = itemsWithPos.startIndex.coerceIn(0, itemsWithPos.mediaItems.lastIndex)
+                val startPos = itemsWithPos.startPositionMs.coerceAtLeast(0L)
+                player.setMediaItems(itemsWithPos.mediaItems, startIdx, startPos)
+                player.prepare()
+                player.play()
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun stopForegroundAndSelfSafely() {
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        runCatching { stopSelf() }
+    }
+
+    private fun registerHeadsetAutoResumeCallback(player: ExoPlayer) {
+        val audioManager = getSystemService(AudioManager::class.java) ?: return
+        headsetCallbackRegisteredAtMs = SystemClock.elapsedRealtime()
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (!resumeOnHeadsetConnectEnabled) return
+                if ((SystemClock.elapsedRealtime() - headsetCallbackRegisteredAtMs) < 1_500L) return
+                val hasRelevantOutput = addedDevices.any { info ->
+                    info.isSink && isRelevantHeadsetOrExternalOutput(info.type)
+                }
+                if (!hasRelevantOutput) return
+                if (!player.isPlaying && player.mediaItemCount > 0) {
+                    player.play()
+                }
+            }
+        }
+        audioDeviceCallback = callback
+        audioManager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+    }
+
+    private fun isRelevantHeadsetOrExternalOutput(type: Int): Boolean {
+        return type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
@@ -549,6 +718,11 @@ class AstralPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         isServiceRunning = false
         AstralWidgetSyncManager.detach(this)
+        audioDeviceCallback?.let { cb ->
+            runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(cb) }
+        }
+        audioDeviceCallback = null
+        scrobbleEmitter.reset()
         val appContainer = (application as AstralApp).container
         bitPerfectSink?.usbBitPerfectEnabled = false
         bitPerfectSink = null
@@ -852,11 +1026,15 @@ class AstralPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val ACTION_TOGGLE_PLAYBACK = "com.fahriadison.astral.action.TOGGLE_PLAYBACK"
+        const val ACTION_RESUME_LAST_SESSION = "com.fahriadison.astral.action.RESUME_LAST_SESSION"
+
         @Volatile
         var isServiceRunning: Boolean = false
             private set
 
         private const val NOTIFICATION_CHANNEL_ID = "astral_playback"
+        private const val COLD_START_NOTIFICATION_ID = 1001
         private const val BACK_RESTART_THRESHOLD_MS = 10_000L
         private const val YT_RESOLVE_TIMEOUT_MS = 12_000L
         private const val MAX_YT_OPEN_FALLBACKS = 2
