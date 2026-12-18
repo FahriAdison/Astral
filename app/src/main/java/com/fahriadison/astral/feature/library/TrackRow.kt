@@ -1,8 +1,10 @@
 package com.fahriadison.astral.feature.library
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,6 +50,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -54,10 +58,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -165,21 +176,102 @@ fun TrackRow(
     showTelemetryPill: Boolean = false,
     onMoreClick: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    onSwipePlayNext: (() -> Unit)? = null,
+    onSwipeAddToQueue: (() -> Unit)? = null,
 ) {
+    val swipeEnabled = onSwipePlayNext != null || onSwipeAddToQueue != null
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val swipeOffsetX = remember(track.id) { Animatable(0f) }
+    val thresholdPx = with(density) { 56.dp.toPx() }
+    val maxDragPx = with(density) { 84.dp.toPx() }
+
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
+        val rowModifier = if (swipeEnabled) {
+            Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 62.dp)
-                .clickable(onClick = onClick)
-                .padding(
-                    start = AstralSpacing.ScreenHorizontal,
-                    end = AstralSpacing.Xs,
-                    top = 6.dp,
-                    bottom = 6.dp,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+                .pointerInput(track.id, onSwipePlayNext, onSwipeAddToQueue) {
+                    var triggeredHaptic = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { triggeredHaptic = false },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val minAllowed = if (onSwipeAddToQueue != null) -maxDragPx else 0f
+                            val maxAllowed = if (onSwipePlayNext != null) maxDragPx else 0f
+                            val next = (swipeOffsetX.value + dragAmount).coerceIn(minAllowed, maxAllowed)
+                            if (!triggeredHaptic && kotlin.math.abs(next) >= thresholdPx) {
+                                triggeredHaptic = true
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            scope.launch { swipeOffsetX.snapTo(next) }
+                        },
+                        onDragEnd = {
+                            val finalOffset = swipeOffsetX.value
+                            if (finalOffset >= thresholdPx && onSwipePlayNext != null) {
+                                onSwipePlayNext()
+                            } else if (finalOffset <= -thresholdPx && onSwipeAddToQueue != null) {
+                                onSwipeAddToQueue()
+                            }
+                            scope.launch { swipeOffsetX.animateTo(0f) }
+                        },
+                        onDragCancel = {
+                            scope.launch { swipeOffsetX.animateTo(0f) }
+                        },
+                    )
+                }
+        } else {
+            Modifier.fillMaxWidth()
+        }
+
+        Box(modifier = rowModifier) {
+            if (swipeEnabled && swipeOffsetX.value != 0f) {
+                val isRight = swipeOffsetX.value > 0f
+                Row(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            if (isRight) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                        )
+                        .padding(horizontal = AstralSpacing.ScreenHorizontal),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (isRight) Arrangement.Start else Arrangement.End,
+                ) {
+                    Icon(
+                        imageVector = if (isRight) {
+                            Icons.AutoMirrored.Rounded.PlaylistPlay
+                        } else {
+                            Icons.AutoMirrored.Rounded.PlaylistAdd
+                        },
+                        contentDescription = null,
+                        tint = if (isRight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isRight) "Putar Berikutnya" else "Tambah ke Antrean",
+                        style = AstralTypography.SubtitleMeta.copy(
+                            color = if (isRight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                        ),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
+                    .defaultMinSize(minHeight = 62.dp)
+                    .clickable(onClick = onClick)
+                    .padding(
+                        start = AstralSpacing.ScreenHorizontal,
+                        end = AstralSpacing.Xs,
+                        top = 6.dp,
+                        bottom = 6.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             TrackArtworkThumbnail(
                 artworkUri = track.artworkUri,
                 contentDescription = "${track.album} cover art",
@@ -255,6 +347,7 @@ fun TrackRow(
                     onClick = onMoreClick,
                 )
             }
+        }
         }
         HorizontalDivider(
             modifier = Modifier.padding(start = 76.dp, end = AstralSpacing.ScreenHorizontal),

@@ -364,6 +364,10 @@ class AstralViewModel(
                 old.includedFolders == new.includedFolders &&
                 old.excludedFolders == new.excludedFolders &&
                 old.pauseOnHeadsetDisconnect == new.pauseOnHeadsetDisconnect &&
+                old.resumeOnHeadsetConnect == new.resumeOnHeadsetConnect &&
+                old.broadcastPlaybackStatus == new.broadcastPlaybackStatus &&
+                old.splitMultiArtists == new.splitMultiArtists &&
+                old.crossfadeSeconds == new.crossfadeSeconds &&
                 old.rememberLastQueue == new.rememberLastQueue &&
                 old.lastScanEpochMs == new.lastScanEpochMs &&
                 old.customEqPresets == new.customEqPresets &&
@@ -633,7 +637,7 @@ class AstralViewModel(
             sortOrder = prefs.libraryTrackSortOrder,
         )
         val albums = LibraryGrouping.groupAlbums(localTracks, prefs.libraryAlbumSortOrder)
-        val artists = LibraryGrouping.groupArtists(localTracks, prefs.libraryArtistSortOrder)
+        val artists = LibraryGrouping.groupArtists(localTracks, prefs.libraryArtistSortOrder, prefs.splitMultiArtists)
 
         val onlineRawTracks = LibraryGrouping.filterOnlineOnlyTracks(
             onlineFavorites = lib.favorites,
@@ -646,7 +650,7 @@ class AstralViewModel(
             sortOrder = prefs.libraryTrackSortOrder,
         )
         val onlineAlbums = LibraryGrouping.groupAlbums(onlineRawTracks, prefs.libraryAlbumSortOrder)
-        val onlineArtists = LibraryGrouping.groupArtists(onlineRawTracks, prefs.libraryArtistSortOrder)
+        val onlineArtists = LibraryGrouping.groupArtists(onlineRawTracks, prefs.libraryArtistSortOrder, prefs.splitMultiArtists)
         val onlineFavorites = if (prefs.ytMusicEnabled) {
             lib.favorites.filter { it.isOnline }.distinctBy { it.id }
         } else {
@@ -1039,6 +1043,30 @@ class AstralViewModel(
         }
     }
 
+    fun setResumeOnHeadsetConnect(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setResumeOnHeadsetConnect(enabled)
+        }
+    }
+
+    fun setBroadcastPlaybackStatus(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setBroadcastPlaybackStatus(enabled)
+        }
+    }
+
+    fun setSplitMultiArtists(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSplitMultiArtists(enabled)
+        }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        viewModelScope.launch {
+            preferencesRepository.setCrossfadeSeconds(seconds)
+        }
+    }
+
     fun setRememberLastQueue(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setRememberLastQueue(enabled)
@@ -1083,8 +1111,15 @@ class AstralViewModel(
         playbackManager.removeFromQueue(index)
     }
 
-    fun removeFromQueueByEntryId(entryId: String) {
-        playbackManager.removeFromQueueByEntryId(entryId)
+    fun removeFromQueueByEntryId(
+        entryId: String,
+        onRemoved: (com.fahriadison.astral.core.audio.RemovedQueueEntry) -> Unit = {},
+    ) {
+        playbackManager.removeFromQueueByEntryId(entryId, onRemoved)
+    }
+
+    fun restoreQueueEntry(removed: com.fahriadison.astral.core.audio.RemovedQueueEntry) {
+        playbackManager.restoreQueueEntry(removed)
     }
 
     fun clearQueue() {
@@ -1857,6 +1892,55 @@ class AstralViewModel(
         }
     }
 
+    fun importAutoEqPreset(
+        context: Context,
+        sourceUri: Uri,
+        fallbackName: String = "AutoEQ Preset",
+        onResult: (Result<String>) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val raw = context.applicationContext.contentResolver.openInputStream(sourceUri)?.use { input ->
+                        val maxBytes = 512 * 1024
+                        val buf = ByteArray(4096)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0
+                        while (total < maxBytes) {
+                            val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            total += read
+                        }
+                        out.toByteArray().toString(Charsets.UTF_8)
+                    } ?: throw java.io.IOException("Gagal membuka berkas AutoEQ")
+                    com.fahriadison.astral.core.audio.AutoEqParser.parse(raw, fallbackName).getOrThrow()
+                }
+            }
+            parsed.onSuccess { imported ->
+                val id = "autoeq_${imported.presetName.lowercase().replace(Regex("[^a-z0-9]+"), "_")}_${System.currentTimeMillis()}"
+                val preset = EqPreset(
+                    id = id,
+                    name = imported.presetName,
+                    bandGainsDb = imported.config.bandGainsDb,
+                    preampDb = imported.config.preampDb,
+                )
+                preferencesRepository.saveCustomEqPreset(preset)
+                equalizerController.commitConfig(
+                    eqConfig.value.copy(
+                        enabled = true,
+                        presetId = preset.id,
+                        bandGainsDb = preset.bandGainsDb,
+                        preampDb = preset.preampDb,
+                    ),
+                )
+                onResult(Result.success("AutoEQ '${imported.presetName}' (${imported.sourceFormat}) diimpor & aktif."))
+            }.onFailure { err ->
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
     fun deleteCustomEqPreset(presetId: String) {
         viewModelScope.launch {
             preferencesRepository.deleteCustomEqPreset(presetId)
@@ -1879,6 +1963,30 @@ class AstralViewModel(
             _dataTransferNotice.value = result.fold(
                 onSuccess = { count -> "Playlist '$playlistName' ($count lagu) diekspor ke .m3u8." },
                 onFailure = { err -> "Gagal ekspor playlist: ${err.message ?: "kesalahan I/O"}" },
+            )
+        }
+    }
+
+    fun importPlaylistM3u8(
+        context: Context,
+        sourceUri: Uri,
+        fallbackName: String = "Imported Playlist",
+    ) {
+        viewModelScope.launch {
+            val result = libraryRepository.importPlaylistM3u8(
+                resolver = context.applicationContext.contentResolver,
+                sourceUri = sourceUri,
+                fallbackName = fallbackName,
+            )
+            _dataTransferNotice.value = result.fold(
+                onSuccess = { summary ->
+                    if (summary.unmatchedCount > 0) {
+                        "Playlist '${summary.playlistName}' diimpor (${summary.matchedCount} lagu cocok, ${summary.unmatchedCount} tidak ditemukan)."
+                    } else {
+                        "Playlist '${summary.playlistName}' diimpor (${summary.matchedCount} lagu)."
+                    }
+                },
+                onFailure = { err -> "Gagal impor playlist: ${err.message ?: "format tidak didukung"}" },
             )
         }
     }

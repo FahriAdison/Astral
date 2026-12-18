@@ -239,7 +239,15 @@ fun AstralAppShell(
         }
     }
 
+    var libraryScrollToTopSignal by remember { mutableIntStateOf(0) }
+
     fun navigateToTab(route: String) {
+        if (currentRoute == route) {
+            if (route == AstralRoutes.LIBRARY) {
+                libraryScrollToTopSignal++
+            }
+            return
+        }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -473,6 +481,7 @@ fun AstralAppShell(
                     openFavoritesSignal = openFavoritesSignal,
                     onFavoritesSignalConsumed = { openFavoritesSignal = 0 },
                     onOpenYtBrowse = ::openYtBrowse,
+                    scrollToTopSignal = libraryScrollToTopSignal,
                 )
             }
             composable(AstralRoutes.FOLDERS) {
@@ -608,7 +617,8 @@ fun AstralAppShell(
                 onDismiss = { showQueue = false },
                 onSelectIndex = { index -> viewModel.playQueueItemAt(index) },
                 onReorder = { from, to -> viewModel.reorderQueue(from, to) },
-                onRemoveEntry = { entryId -> viewModel.removeFromQueueByEntryId(entryId) },
+                onRemoveEntry = { entryId, onRemoved -> viewModel.removeFromQueueByEntryId(entryId, onRemoved) },
+                onRestoreEntry = { removed -> viewModel.restoreQueueEntry(removed) },
                 onClearQueue = { viewModel.clearQueue() },
             )
         }
@@ -659,6 +669,9 @@ fun AstralAppShell(
                 onToggleEnabled = viewModel::setEqEnabled,
                 onSelectPreset = viewModel::selectEqPreset,
                 onSaveCustomPreset = viewModel::saveCustomEqPreset,
+                onImportAutoEq = { uri, fallbackName, onResult ->
+                    viewModel.importAutoEqPreset(context, uri, fallbackName, onResult)
+                },
                 onPreviewBand = viewModel::previewEqBand,
                 onCommitBand = viewModel::commitEqBand,
                 onPreviewPreamp = viewModel::previewEqPreamp,

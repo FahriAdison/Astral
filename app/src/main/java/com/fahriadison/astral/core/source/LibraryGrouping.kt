@@ -89,12 +89,25 @@ object LibraryGrouping {
     fun groupArtists(
         tracks: List<Track>,
         sortOrder: ArtistSortOrder = ArtistSortOrder.NAME_ASC,
+        splitMultiArtists: Boolean = true,
     ): List<ArtistSummary> {
         if (tracks.isEmpty()) return emptyList()
 
-        val grouped = tracks.groupBy { it.artist.trim().lowercase(Locale.US) }
-        val artists = grouped.values.map { artistTracks ->
-            val sortedTracks = artistTracks.sortedWith(
+        val displayNameByKey = LinkedHashMap<String, String>()
+        val tracksByKey = LinkedHashMap<String, ArrayList<Track>>()
+        for (track in tracks) {
+            val names = ArtistSplitter.split(track.artist, enabled = splitMultiArtists)
+            for (name in names) {
+                val key = name.trim().lowercase(Locale.US)
+                if (key.isEmpty()) continue
+                displayNameByKey.putIfAbsent(key, name)
+                tracksByKey.getOrPut(key) { ArrayList() }.add(track)
+            }
+        }
+
+        val artists = tracksByKey.entries.map { (key, artistTracks) ->
+            val distinctTracks = artistTracks.distinctBy { it.id }
+            val sortedTracks = distinctTracks.sortedWith(
                 compareBy<Track> { it.album.lowercase(Locale.US) }
                     .thenBy { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
                     .thenBy { it.title.lowercase(Locale.US) },
@@ -102,7 +115,7 @@ object LibraryGrouping {
             val albums = groupAlbums(sortedTracks, AlbumSortOrder.TITLE_ASC)
             val artwork = sortedTracks.firstNotNullOfOrNull { it.artworkUri?.takeIf(String::isNotBlank) }
             ArtistSummary(
-                name = sortedTracks.first().artist,
+                name = displayNameByKey[key] ?: sortedTracks.first().artist,
                 albumCount = albums.size,
                 artworkUri = artwork,
                 tracks = sortedTracks,

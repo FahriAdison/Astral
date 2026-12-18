@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -123,6 +124,34 @@ fun PlaylistsScreen(
         exportM3u8Launcher.launch(PlaylistM3u8Serializer.sanitizePlaylistFileName(playlistName))
     }
 
+    val importM3u8Launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { sourceUri ->
+        if (sourceUri != null) {
+            val fallbackName = sourceUri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.substringBeforeLast('.')
+                ?.takeIf { it.isNotBlank() }
+                ?: "Imported Playlist"
+            viewModel.importPlaylistM3u8(
+                context = context,
+                sourceUri = sourceUri,
+                fallbackName = fallbackName,
+            )
+        }
+    }
+
+    fun launchM3u8Import() {
+        importM3u8Launcher.launch(
+            arrayOf(
+                "audio/x-mpegurl",
+                "application/vnd.apple.mpegurl",
+                "application/x-mpegurl",
+                "*/*",
+            )
+        )
+    }
+
     LaunchedEffect(openFavoritesSignal) {
         if (openFavoritesSignal > 0) {
             selectedPlaylistId = FAVORITES_SELECTION
@@ -205,11 +234,18 @@ fun PlaylistsScreen(
                     }
                 }
                 if (selectedPlaylistId == null) {
-                    AstralIconButton(
-                        icon = Icons.Rounded.Add,
-                        contentDescription = "Buat playlist baru",
-                        onClick = { showCreateDialog = true },
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AstralIconButton(
+                            icon = Icons.Rounded.Upload,
+                            contentDescription = "Import .m3u / .m3u8",
+                            onClick = ::launchM3u8Import,
+                        )
+                        AstralIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Buat playlist baru",
+                            onClick = { showCreateDialog = true },
+                        )
+                    }
                 } else if (activeDetailTracks.isNotEmpty()) {
                     val exportName = when (selectedPlaylistId) {
                         FAVORITES_SELECTION -> "Favorites"
@@ -239,11 +275,18 @@ fun PlaylistsScreen(
                     text = "${uiState.playlists.size} PLAYLIST KUSTOM",
                     style = AstralTypography.TechBadgeMono,
                 )
-                AstralIconButton(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "Buat playlist baru",
-                    onClick = { showCreateDialog = true },
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AstralIconButton(
+                        icon = Icons.Rounded.Upload,
+                        contentDescription = "Import .m3u / .m3u8",
+                        onClick = ::launchM3u8Import,
+                    )
+                    AstralIconButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "Buat playlist baru",
+                        onClick = { showCreateDialog = true },
+                    )
+                }
             }
         }
 

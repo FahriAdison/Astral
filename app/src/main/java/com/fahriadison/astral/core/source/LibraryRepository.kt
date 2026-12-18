@@ -349,6 +349,71 @@ class LibraryRepository(
         }
     }
 
+    data class M3u8ImportSummary(
+        val playlistName: String,
+        val matchedCount: Int,
+        val unmatchedCount: Int,
+    )
+
+    suspend fun importPlaylistM3u8(
+        resolver: ContentResolver,
+        sourceUri: Uri,
+        fallbackName: String = "Imported Playlist",
+    ): Result<M3u8ImportSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = resolver.openInputStream(sourceUri)?.use { input ->
+                val maxBytes = 5 * 1024 * 1024
+                val buffer = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0
+                while (total < maxBytes) {
+                    val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - total))
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    total += read
+                }
+                out.toByteArray()
+            } ?: throw IOException("Gagal membuka berkas .m3u / .m3u8")
+
+            val doc = PlaylistM3u8Serializer.parseM3u8Content(
+                rawContent = rawBytes.toString(Charsets.UTF_8),
+                fallbackName = fallbackName,
+            )
+            if (doc.entries.isEmpty()) {
+                throw IOException("File playlist tidak berisi daftar lagu yang valid")
+            }
+
+            val allLocalTracks = allTracks.first()
+            val lookupIndex = AstralBackupManager.buildTrackLookupIndex(allLocalTracks)
+            val matchedTracks = ArrayList<Track>()
+            val seenIds = HashSet<String>()
+            var unmatched = 0
+
+            for (entry in doc.entries) {
+                val matched = lookupIndex.resolveM3uEntry(entry)
+                if (matched != null) {
+                    if (seenIds.add(matched.id)) {
+                        matchedTracks.add(matched)
+                    }
+                } else {
+                    unmatched++
+                }
+            }
+
+            val playlistId = createPlaylist(doc.playlistName)
+                ?: throw IOException("Gagal membuat playlist baru di database")
+            for (track in matchedTracks) {
+                addTrackToPlaylist(playlistId, track.id)
+            }
+
+            M3u8ImportSummary(
+                playlistName = doc.playlistName,
+                matchedCount = matchedTracks.size,
+                unmatchedCount = unmatched,
+            )
+        }
+    }
+
     suspend fun exportBackupJson(
         resolver: ContentResolver,
         targetUri: Uri,

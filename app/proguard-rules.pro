@@ -59,6 +59,7 @@
 -dontwarn android.bluetooth.BluetoothCodecStatus
 -dontwarn android.bluetooth.BluetoothCodecConfig
 -keep class com.fahriadison.astral.core.audio.AstralPlaybackService { *; }
+-keep class com.fahriadison.astral.core.audio.AstralQuickPlayTileService { *; }
 -keep class com.fahriadison.astral.core.audio.BluetoothAudioMonitor { *; }
 -keep class com.fahriadison.astral.core.audio.ActiveAudioRouteSnapshot { *; }
 -keep class com.fahriadison.astral.core.updater.** { *; }

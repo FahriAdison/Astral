@@ -134,4 +134,100 @@ object PlaylistM3u8Serializer {
 
     private fun stripLineBreaks(raw: String): String =
         raw.replace('\r', ' ').replace('\n', ' ').trim()
+
+    private const val MAX_IMPORT_ENTRIES = 10_000
+    private const val MAX_IMPORT_CHARS = 5 * 1024 * 1024
+
+    fun parseM3u8Content(
+        rawContent: String,
+        fallbackName: String = "Imported Playlist",
+    ): M3u8ImportDocument {
+        val bounded = if (rawContent.length > MAX_IMPORT_CHARS) {
+            rawContent.substring(0, MAX_IMPORT_CHARS)
+        } else {
+            rawContent
+        }
+        val cleaned = bounded.removePrefix("\uFEFF")
+        if (cleaned.isBlank()) {
+            return M3u8ImportDocument(playlistName = fallbackName, entries = emptyList())
+        }
+
+        var playlistName: String? = null
+        var pendingExtInfTitle: String? = null
+        var pendingExtInfArtist: String? = null
+        var pendingDurationSec: Int? = null
+        val entries = ArrayList<M3u8ParsedEntry>()
+
+        for (rawLine in cleaned.lineSequence()) {
+            if (entries.size >= MAX_IMPORT_ENTRIES) break
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+
+            if (line.startsWith("#PLAYLIST:", ignoreCase = true)) {
+                val parsedName = line.substringAfter(':').trim()
+                if (parsedName.isNotEmpty()) {
+                    playlistName = parsedName
+                }
+                continue
+            }
+
+            if (line.startsWith("#EXTINF:", ignoreCase = true)) {
+                val payload = line.substringAfter(':')
+                val commaIdx = payload.indexOf(',')
+                val durPart = if (commaIdx >= 0) payload.substring(0, commaIdx).trim() else payload.trim()
+                pendingDurationSec = durPart.toIntOrNull()?.takeIf { it >= 0 }
+                val displayPart = if (commaIdx >= 0) payload.substring(commaIdx + 1).trim() else ""
+                if (displayPart.isNotEmpty()) {
+                    val dashIdx = displayPart.indexOf(" - ")
+                    if (dashIdx > 0) {
+                        pendingExtInfArtist = displayPart.substring(0, dashIdx).trim().ifEmpty { null }
+                        pendingExtInfTitle = displayPart.substring(dashIdx + 3).trim().ifEmpty { null }
+                    } else {
+                        pendingExtInfArtist = null
+                        pendingExtInfTitle = displayPart
+                    }
+                }
+                continue
+            }
+
+            if (line.startsWith("#")) continue
+
+            val decodedLocation = if (line.contains('%')) {
+                runCatching { URLDecoder.decode(line, "UTF-8") }.getOrDefault(line)
+            } else {
+                line
+            }
+            val normalizedLocation = decodedLocation.replace('\\', '/').trim()
+            if (normalizedLocation.isNotEmpty()) {
+                entries.add(
+                    M3u8ParsedEntry(
+                        rawLocation = normalizedLocation,
+                        extInfTitle = pendingExtInfTitle,
+                        extInfArtist = pendingExtInfArtist,
+                        durationSec = pendingDurationSec,
+                    )
+                )
+            }
+            pendingExtInfTitle = null
+            pendingExtInfArtist = null
+            pendingDurationSec = null
+        }
+
+        return M3u8ImportDocument(
+            playlistName = playlistName ?: fallbackName,
+            entries = entries,
+        )
+    }
 }
+
+data class M3u8ParsedEntry(
+    val rawLocation: String,
+    val extInfTitle: String? = null,
+    val extInfArtist: String? = null,
+    val durationSec: Int? = null,
+)
+
+data class M3u8ImportDocument(
+    val playlistName: String,
+    val entries: List<M3u8ParsedEntry>,
+)

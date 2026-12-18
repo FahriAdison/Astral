@@ -51,6 +51,10 @@ data class AstralBackupPreferences(
     val includedFolders: Set<String> = emptySet(),
     val excludedFolders: Set<String> = emptySet(),
     val pauseOnHeadsetDisconnect: Boolean = true,
+    val resumeOnHeadsetConnect: Boolean = false,
+    val broadcastPlaybackStatus: Boolean = false,
+    val splitMultiArtists: Boolean = true,
+    val crossfadeSeconds: Int = 0,
     val rememberLastQueue: Boolean = true,
     val audioBoostPercent: Int = 100,
     val replayGainEnabled: Boolean = false,
@@ -115,6 +119,10 @@ object AstralBackupManager {
                 includedFolders = preferences.includedFolders,
                 excludedFolders = preferences.excludedFolders,
                 pauseOnHeadsetDisconnect = preferences.pauseOnHeadsetDisconnect,
+                resumeOnHeadsetConnect = preferences.resumeOnHeadsetConnect,
+                broadcastPlaybackStatus = preferences.broadcastPlaybackStatus,
+                splitMultiArtists = preferences.splitMultiArtists,
+                crossfadeSeconds = preferences.crossfadeSeconds,
                 rememberLastQueue = preferences.rememberLastQueue,
                 audioBoostPercent = preferences.audioBoostPercent,
                 replayGainEnabled = preferences.replayGainEnabled,
@@ -180,18 +188,73 @@ object AstralBackupManager {
             if (track.uri.isNotBlank()) byUri[track.uri] = track.id
             bySignature[signatureKey(track.title, track.artist, track.album)] = track.id
         }
-        return TrackLookupIndex(byId, byUri, bySignature)
+        return TrackLookupIndex(byId, byUri, bySignature, libraryTracks)
     }
 
     class TrackLookupIndex(
         private val byId: Map<String, String>,
         private val byUri: Map<String, String>,
         private val bySignature: Map<String, String>,
+        private val tracks: List<Track> = emptyList(),
     ) {
+        private val byIdTrack: Map<String, Track> = tracks.associateBy { it.id }
+
         fun findMatch(ref: AstralBackupTrackRef): String? {
             return byId[ref.trackId]
                 ?: ref.uri.takeIf { it.isNotBlank() }?.let { byUri[it] }
                 ?: signatureKey(ref.title, ref.artist, ref.album).let { bySignature[it] }
+        }
+
+        fun resolveM3uEntry(entry: M3u8ParsedEntry): Track? {
+            val rawLoc = entry.rawLocation.trim()
+            if (rawLoc.isEmpty()) return null
+
+            // 1. Exact URI match
+            byUri[rawLoc]?.let { id -> return byIdTrack[id] }
+
+            // 2. Normalized relative path / filename suffix match against folderPath + title
+            val cleanedLoc = rawLoc
+                .removePrefix("file://")
+                .replace('\\', '/')
+                .trimStart('/')
+            val locFileNameNoExt = cleanedLoc.substringAfterLast('/').substringBeforeLast('.').trim()
+            val locParentFolder = cleanedLoc.substringBeforeLast('/', "").trim('/')
+
+            if (locFileNameNoExt.isNotEmpty()) {
+                val pathMatch = tracks.firstOrNull { track ->
+                    if (track.isOnline) return@firstOrNull false
+                    val trackTitleClean = track.title.trim()
+                    val folderClean = track.folderPath.replace('\\', '/').trim('/')
+                    val titleMatches = trackTitleClean.equals(locFileNameNoExt, ignoreCase = true) ||
+                        locFileNameNoExt.contains(trackTitleClean, ignoreCase = true)
+                    if (!titleMatches) return@firstOrNull false
+                    if (locParentFolder.isEmpty()) {
+                        true
+                    } else {
+                        folderClean.endsWith(locParentFolder, ignoreCase = true) ||
+                            locParentFolder.endsWith(folderClean, ignoreCase = true)
+                    }
+                }
+                if (pathMatch != null) return pathMatch
+            }
+
+            // 3. Fallback by #EXTINF title + artist + optional duration tolerance (±3s)
+            val extTitle = entry.extInfTitle?.trim().orEmpty()
+            if (extTitle.isNotEmpty()) {
+                val extArtist = entry.extInfArtist?.trim().orEmpty()
+                val extDurMs = entry.durationSec?.let { it * 1000L }
+                val metaMatch = tracks.firstOrNull { track ->
+                    val titleOk = track.title.trim().equals(extTitle, ignoreCase = true)
+                    val artistOk = extArtist.isEmpty() ||
+                        track.artist.trim().equals(extArtist, ignoreCase = true)
+                    val durationOk = extDurMs == null || extDurMs <= 0L ||
+                        kotlin.math.abs(track.durationMs - extDurMs) <= 3_000L
+                    titleOk && artistOk && durationOk
+                }
+                if (metaMatch != null) return metaMatch
+            }
+
+            return null
         }
     }
 
