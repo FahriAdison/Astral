@@ -56,6 +56,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -1017,6 +1021,9 @@ private fun FullScreenLyricsPane(
     }
 
     val accent = MaterialTheme.colorScheme.primary
+    val lyricsContext = LocalContext.current
+    val lyricsScope = rememberCoroutineScope()
+    var showShareLyricsDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1060,6 +1067,14 @@ private fun FullScreenLyricsPane(
                         style = AstralTypography.SubtitleMeta,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (lyricsResult.lines.isNotEmpty()) {
+                    AstralIconButton(
+                        icon = Icons.Rounded.Share,
+                        contentDescription = "Bagikan kartu lirik",
+                        tint = AstralColors.TextSecondary,
+                        onClick = { showShareLyricsDialog = true },
                     )
                 }
                 AstralIconButton(
@@ -1343,6 +1358,28 @@ private fun FullScreenLyricsPane(
                 onClick = onSkipNext,
             )
         }
+    }
+
+    if (showShareLyricsDialog && lyricsResult.lines.isNotEmpty()) {
+        LyricsCardShareDialog(
+            track = track,
+            lines = lyricsResult.lines,
+            initialActiveIndex = activeLyricIndex,
+            accentColor = accent,
+            onDismiss = { showShareLyricsDialog = false },
+            onShare = { chosenLines, pureBlack ->
+                showShareLyricsDialog = false
+                lyricsScope.launch {
+                    LyricsCardRenderer.renderAndShareLyricsCard(
+                        context = lyricsContext,
+                        track = track,
+                        selectedLines = chosenLines,
+                        accentColorArgb = accent.toArgb(),
+                        pureBlackTheme = pureBlack,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -1988,6 +2025,124 @@ private fun StatsForNerdsPanel(
  * Computes signed scroll delta in pixels to align an active lyric item vertically
  * to the center of its LazyColumn viewport.
  */
+@Composable
+private fun LyricsCardShareDialog(
+    track: Track,
+    lines: List<com.fahriadison.astral.core.model.LyricLine>,
+    initialActiveIndex: Int,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onShare: (selectedLines: List<String>, pureBlack: Boolean) -> Unit,
+) {
+    val startIdx = initialActiveIndex.coerceIn(0, lines.lastIndex.coerceAtLeast(0))
+    var selectedIndices by remember(track.id, lines.size) {
+        val defaults = listOfNotNull(
+            startIdx.takeIf { it in lines.indices },
+            (startIdx + 1).takeIf { it in lines.indices },
+        ).toSet()
+        mutableStateOf(defaults)
+    }
+    var pureBlackCard by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AstralColors.Surface1,
+        titleContentColor = AstralColors.TextPrimary,
+        textContentColor = AstralColors.TextSecondary,
+        title = {
+            Text(
+                text = "Bagikan Kartu Lirik",
+                style = AstralTypography.TrackTitleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                Text(
+                    text = "Pilih 1–4 baris lirik (${selectedIndices.size}/4 dipilih):",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = { pureBlackCard = false },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (!pureBlackCard) accentColor.copy(alpha = 0.24f) else AstralColors.Surface2,
+                    ) {
+                        Text(
+                            text = "Gradasi Aksen",
+                            style = AstralTypography.TechBadgeMono,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = { pureBlackCard = true },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (pureBlackCard) accentColor.copy(alpha = 0.24f) else AstralColors.Surface2,
+                    ) {
+                        Text(
+                            text = "Pure OLED",
+                            style = AstralTypography.TechBadgeMono,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(lines) { index, line ->
+                        val isSelected = index in selectedIndices
+                        Surface(
+                            onClick = {
+                                selectedIndices = when {
+                                    isSelected -> selectedIndices - index
+                                    selectedIndices.size < 4 -> selectedIndices + index
+                                    else -> selectedIndices
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) accentColor.copy(alpha = 0.22f) else AstralColors.Surface2,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = line.text,
+                                style = AstralTypography.SubtitleMeta.copy(
+                                    color = if (isSelected) AstralColors.TextPrimary else AstralColors.TextSecondary,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selectedIndices.isNotEmpty(),
+                onClick = {
+                    val ordered = selectedIndices.sorted().mapNotNull { idx -> lines.getOrNull(idx)?.text }
+                    onShare(ordered, pureBlackCard)
+                },
+            ) {
+                Text("Bagikan Kartu")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        },
+    )
+}
+
 internal fun computeLyricCenterScrollDelta(
     viewportStartOffset: Int,
     viewportEndOffset: Int,

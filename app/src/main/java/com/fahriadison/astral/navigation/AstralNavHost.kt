@@ -669,6 +669,9 @@ fun AstralAppShell(
                 onToggleEnabled = viewModel::setEqEnabled,
                 onSelectPreset = viewModel::selectEqPreset,
                 onSaveCustomPreset = viewModel::saveCustomEqPreset,
+                onImportAutoEq = { uri, fallbackName, onResult ->
+                    viewModel.importAutoEqPreset(context, uri, fallbackName, onResult)
+                },
                 onPreviewBand = viewModel::previewEqBand,
                 onCommitBand = viewModel::commitEqBand,
                 onPreviewPreamp = viewModel::previewEqPreamp,

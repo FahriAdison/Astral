@@ -106,6 +106,12 @@ class AstralPlaybackService : MediaSessionService() {
     private var broadcastPlaybackStatusEnabled: Boolean = false
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var headsetCallbackRegisteredAtMs: Long = 0L
+    @Volatile
+    private var crossfadeSeconds: Int = 0
+    @Volatile
+    private var usbBitPerfectActive: Boolean = false
+    private var crossfadeFadeInJob: kotlinx.coroutines.Job? = null
+    private var isCrossfadeFadingIn: Boolean = false
 
     private val audioSessionListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -127,6 +133,12 @@ class AstralPlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             prewarmNextYtTrack()
             syncAudioPipelineFromPlayer(exoPlayer)
+            val player = exoPlayer
+            if (player != null && crossfadeSeconds > 0 && !usbBitPerfectActive && mediaItem != null) {
+                startCrossfadeFadeIn(player, crossfadeSeconds)
+            } else if (player != null && player.volume < 0.999f) {
+                player.volume = 1f
+            }
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
@@ -493,6 +505,58 @@ class AstralPlaybackService : MediaSessionService() {
         serviceScope.launch {
             combine(
                 container.preferencesRepository.preferences
+                    .map { it.crossfadeSeconds.coerceIn(0, 12) }
+                    .distinctUntilChanged(),
+                container.usbDacStatus
+                    .map { it.isBitPerfectActive }
+                    .distinctUntilChanged(),
+            ) { cfSec, bitPerfect -> cfSec to bitPerfect }
+                .collect { (cfSec, bitPerfect) ->
+                    crossfadeSeconds = cfSec
+                    usbBitPerfectActive = bitPerfect
+                    if (cfSec <= 0 || bitPerfect) {
+                        crossfadeFadeInJob?.cancel()
+                        isCrossfadeFadingIn = false
+                        if (player.volume < 0.999f) {
+                            player.volume = 1f
+                        }
+                    }
+                }
+        }
+
+        serviceScope.launch {
+            while (true) {
+                val cfSec = crossfadeSeconds
+                if (cfSec > 0 && !usbBitPerfectActive && player.isPlaying && !isCrossfadeFadingIn) {
+                    val durationMs = player.duration
+                    val posMs = player.currentPosition
+                    val fadeMs = cfSec * 1_000L
+                    if (durationMs > fadeMs * 2L + 2_000L && posMs >= 0L) {
+                        val remainingMs = durationMs - posMs
+                        if (remainingMs in 0L..fadeMs) {
+                            val progress = ((fadeMs - remainingMs).toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
+                            val curved = (0.5f * (1f + kotlin.math.cos(kotlin.math.PI * progress).toFloat()))
+                                .coerceIn(0.05f, 1f)
+                            player.volume = curved
+                        } else if (player.volume < 0.999f) {
+                            player.volume = 1f
+                        }
+                    } else if (player.volume < 0.999f) {
+                        player.volume = 1f
+                    }
+                    kotlinx.coroutines.delay(80L)
+                } else {
+                    if (!isCrossfadeFadingIn && player.volume < 0.999f) {
+                        player.volume = 1f
+                    }
+                    kotlinx.coroutines.delay(350L)
+                }
+            }
+        }
+
+        serviceScope.launch {
+            combine(
+                container.preferencesRepository.preferences
                     .map { Triple(UserPreferencesRepository.snapPlaybackSpeed(it.playbackSpeed), it.preservePitch, it.skipSilenceEnabled) }
                     .distinctUntilChanged(),
                 silenceActiveFlow,
@@ -666,6 +730,36 @@ class AstralPlaybackService : MediaSessionService() {
                 true
             }
         }.getOrDefault(false)
+    }
+
+    private fun startCrossfadeFadeIn(player: ExoPlayer, cfSec: Int) {
+        crossfadeFadeInJob?.cancel()
+        val fadeInMs = (cfSec * 1_000L).coerceIn(500L, 3_000L)
+        crossfadeFadeInJob = serviceScope.launch {
+            isCrossfadeFadingIn = true
+            try {
+                val startMs = SystemClock.elapsedRealtime()
+                player.volume = 0.08f
+                while (true) {
+                    if (crossfadeSeconds <= 0 || usbBitPerfectActive || !player.isPlaying) {
+                        player.volume = 1f
+                        break
+                    }
+                    val elapsed = SystemClock.elapsedRealtime() - startMs
+                    val progress = (elapsed.toFloat() / fadeInMs.toFloat()).coerceIn(0f, 1f)
+                    val curved = (0.08f + 0.92f * (0.5f * (1f - kotlin.math.cos(kotlin.math.PI * progress).toFloat())))
+                        .coerceIn(0.08f, 1f)
+                    player.volume = curved
+                    if (progress >= 1f) {
+                        player.volume = 1f
+                        break
+                    }
+                    kotlinx.coroutines.delay(50L)
+                }
+            } finally {
+                isCrossfadeFadingIn = false
+            }
+        }
     }
 
     private fun stopForegroundAndSelfSafely() {

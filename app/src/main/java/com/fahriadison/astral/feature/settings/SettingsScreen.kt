@@ -720,6 +720,51 @@ fun SettingsScreen(
                     color = AstralColors.BorderSubtle,
                 )
                 SettingToggleRow(
+                    title = "Pisahkan multi-artis otomatis",
+                    description = "Pisahkan kolaborasi (feat., ;, &, ,) di tab Artists sambil menjaga nama band seperti AC/DC atau Simon & Garfunkel.",
+                    checked = prefs.splitMultiArtists,
+                    onCheckedChange = viewModel::setSplitMultiArtists,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Crossfade antar lagu",
+                            style = AstralTypography.TrackTitleList,
+                        )
+                        Text(
+                            text = if (prefs.crossfadeSeconds == 0) "Mati" else "${prefs.crossfadeSeconds} detik",
+                            style = AstralTypography.TechBadgeMono.copy(color = MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    Text(
+                        text = "Transisi fade-out & fade-in halus (0–12 dtk). Otomatis nonaktif saat USB DAC Bit-Perfect aktif.",
+                        style = AstralTypography.SubtitleMeta,
+                    )
+                    androidx.compose.material3.Slider(
+                        value = prefs.crossfadeSeconds.toFloat(),
+                        onValueChange = { raw -> viewModel.setCrossfadeSeconds(kotlin.math.round(raw).toInt()) },
+                        valueRange = 0f..12f,
+                        steps = 11,
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = AstralSpacing.Sm),
+                    thickness = AstralShapeTokens.HairlineStroke,
+                    color = AstralColors.BorderSubtle,
+                )
+                SettingToggleRow(
                     title = "Ingat antrean terakhir",
                     description = "Simpan posisi lagu terakhir untuk Continue Listening.",
                     checked = prefs.rememberLastQueue,

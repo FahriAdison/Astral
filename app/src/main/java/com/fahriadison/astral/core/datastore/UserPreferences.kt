@@ -29,6 +29,8 @@ data class UserPreferences(
     val pauseOnHeadsetDisconnect: Boolean = true,
     val resumeOnHeadsetConnect: Boolean = false,
     val broadcastPlaybackStatus: Boolean = false,
+    val splitMultiArtists: Boolean = true,
+    val crossfadeSeconds: Int = 0,
     val rememberLastQueue: Boolean = true,
     val lastQueueTrackIds: List<String> = emptyList(),
     val lastOriginalQueueTrackIds: List<String> = emptyList(),

@@ -26,9 +26,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -105,6 +109,7 @@ fun EqualizerSheet(
     onToggleEnabled: (Boolean) -> Unit,
     onSelectPreset: (EqPreset) -> Unit,
     onSaveCustomPreset: (String, EqConfig) -> Unit = { _, _ -> },
+    onImportAutoEq: (Uri, String, (Result<String>) -> Unit) -> Unit = { _, _, _ -> },
     onPreviewBand: (Int, Float) -> Unit,
     onCommitBand: (Int, Float) -> Unit,
     onPreviewPreamp: (Float) -> Unit,
@@ -114,6 +119,28 @@ fun EqualizerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showSavePresetDialog by rememberSaveable { mutableStateOf(false) }
     var numericTarget by remember { mutableStateOf<EqNumericTarget?>(null) }
+    var autoEqStatusMsg by remember { mutableStateOf<String?>(null) }
+    var autoEqIsError by remember { mutableStateOf(false) }
+    val autoEqPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val fallbackName = uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.substringBeforeLast('.')
+                ?.takeIf { it.isNotBlank() }
+                ?: "AutoEQ Preset"
+            onImportAutoEq(uri, fallbackName) { result ->
+                result.onSuccess { msg ->
+                    autoEqIsError = false
+                    autoEqStatusMsg = msg
+                }.onFailure { err ->
+                    autoEqIsError = true
+                    autoEqStatusMsg = err.message ?: "Gagal membaca file AutoEQ"
+                }
+            }
+        }
+    }
     val isLiquid = LocalAstralVisualStyle.current == AstralVisualStyle.LIQUID_GLASS
     val sheetBg = if (isLiquid) AstralGlassTokens.SheetBackdropTint else AstralColors.Surface1
     val accent = MaterialTheme.colorScheme.primary
@@ -245,11 +272,27 @@ fun EqualizerSheet(
                         text = "Preset",
                         style = AstralTypography.SubtitleMeta,
                     )
-                    AstralIconButton(
-                        icon = Icons.Rounded.BookmarkAdd,
-                        contentDescription = "Simpan preset equalizer kustom",
-                        tint = accent,
-                        onClick = { showSavePresetDialog = true },
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AstralIconButton(
+                            icon = Icons.Rounded.Upload,
+                            contentDescription = "Import AutoEQ (.txt)",
+                            tint = accent,
+                            onClick = { autoEqPicker.launch(arrayOf("text/plain", "*/*")) },
+                        )
+                        AstralIconButton(
+                            icon = Icons.Rounded.BookmarkAdd,
+                            contentDescription = "Simpan preset equalizer kustom",
+                            tint = accent,
+                            onClick = { showSavePresetDialog = true },
+                        )
+                    }
+                }
+                autoEqStatusMsg?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = AstralTypography.SubtitleMeta.copy(
+                            color = if (autoEqIsError) AstralColors.Error else accent,
+                        ),
                     )
                 }
                 LazyRow(

@@ -117,6 +117,8 @@ class UserPreferencesRepository(context: Context) {
                 pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
                 resumeOnHeadsetConnect = prefs[Keys.RESUME_ON_HEADSET_CONNECT] ?: false,
                 broadcastPlaybackStatus = prefs[Keys.BROADCAST_PLAYBACK_STATUS] ?: false,
+                splitMultiArtists = prefs[Keys.SPLIT_MULTI_ARTISTS] ?: true,
+                crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12),
                 rememberLastQueue = prefs[Keys.REMEMBER_LAST_QUEUE] ?: true,
                 lastQueueTrackIds = decodeQueue(prefs[Keys.LAST_QUEUE_IDS_JSON]),
                 lastOriginalQueueTrackIds = decodeQueue(prefs[Keys.LAST_ORIGINAL_QUEUE_IDS_JSON]),
@@ -366,6 +368,14 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.BROADCAST_PLAYBACK_STATUS] = enabled }
     }
 
+    suspend fun setSplitMultiArtists(enabled: Boolean) {
+        dataStore.edit { it[Keys.SPLIT_MULTI_ARTISTS] = enabled }
+    }
+
+    suspend fun setCrossfadeSeconds(seconds: Int) {
+        dataStore.edit { it[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(0, 12) }
+    }
+
     suspend fun setIgnoredUpdateVersion(version: String?) {
         dataStore.edit { prefs ->
             val cleaned = version?.trim()?.takeIf { it.isNotBlank() }
@@ -521,6 +531,8 @@ class UserPreferencesRepository(context: Context) {
             prefs[Keys.PAUSE_ON_HEADSET_DISCONNECT] = backupPrefs.pauseOnHeadsetDisconnect
             prefs[Keys.RESUME_ON_HEADSET_CONNECT] = backupPrefs.resumeOnHeadsetConnect
             prefs[Keys.BROADCAST_PLAYBACK_STATUS] = backupPrefs.broadcastPlaybackStatus
+            prefs[Keys.SPLIT_MULTI_ARTISTS] = backupPrefs.splitMultiArtists
+            prefs[Keys.CROSSFADE_SECONDS] = backupPrefs.crossfadeSeconds.coerceIn(0, 12)
             prefs[Keys.REMEMBER_LAST_QUEUE] = backupPrefs.rememberLastQueue
             prefs[Keys.AUDIO_BOOST_PERCENT] = ((backupPrefs.audioBoostPercent.coerceIn(100, 200) / 5) * 5)
             prefs[Keys.REPLAY_GAIN_ENABLED] = backupPrefs.replayGainEnabled
@@ -933,6 +945,8 @@ class UserPreferencesRepository(context: Context) {
         val PAUSE_ON_HEADSET_DISCONNECT = booleanPreferencesKey("pause_on_headset_disconnect")
         val RESUME_ON_HEADSET_CONNECT = booleanPreferencesKey("resume_on_headset_connect")
         val BROADCAST_PLAYBACK_STATUS = booleanPreferencesKey("broadcast_playback_status")
+        val SPLIT_MULTI_ARTISTS = booleanPreferencesKey("split_multi_artists")
+        val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
         val REMEMBER_LAST_QUEUE = booleanPreferencesKey("remember_last_queue")
         val LAST_QUEUE_IDS_JSON = stringPreferencesKey("last_queue_ids_json")
         val LAST_ORIGINAL_QUEUE_IDS_JSON = stringPreferencesKey("last_original_queue_ids_json")
