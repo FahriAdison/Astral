@@ -1367,7 +1367,24 @@ private fun FullScreenLyricsPane(
             initialActiveIndex = activeLyricIndex,
             accentColor = accent,
             onDismiss = { showShareLyricsDialog = false },
-            onShare = { chosenLines, pureBlack ->
+            onSaveToGallery = { chosenLines, theme ->
+                showShareLyricsDialog = false
+                lyricsScope.launch {
+                    val res = LyricsCardRenderer.renderAndSaveToGallery(
+                        context = lyricsContext,
+                        track = track,
+                        selectedLines = chosenLines,
+                        accentColorArgb = accent.toArgb(),
+                        theme = theme,
+                    )
+                    val msg = res.fold(
+                        onSuccess = { "Kartu lirik disimpan ke Galeri (Pictures/Astral)" },
+                        onFailure = { "Gagal menyimpan kartu lirik" },
+                    )
+                    android.widget.Toast.makeText(lyricsContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            },
+            onShare = { chosenLines, theme ->
                 showShareLyricsDialog = false
                 lyricsScope.launch {
                     LyricsCardRenderer.renderAndShareLyricsCard(
@@ -1375,7 +1392,7 @@ private fun FullScreenLyricsPane(
                         track = track,
                         selectedLines = chosenLines,
                         accentColorArgb = accent.toArgb(),
-                        pureBlackTheme = pureBlack,
+                        theme = theme,
                     )
                 }
             },
@@ -2032,7 +2049,8 @@ private fun LyricsCardShareDialog(
     initialActiveIndex: Int,
     accentColor: Color,
     onDismiss: () -> Unit,
-    onShare: (selectedLines: List<String>, pureBlack: Boolean) -> Unit,
+    onSaveToGallery: (selectedLines: List<String>, theme: LyricsCardTheme) -> Unit,
+    onShare: (selectedLines: List<String>, theme: LyricsCardTheme) -> Unit,
 ) {
     val startIdx = initialActiveIndex.coerceIn(0, lines.lastIndex.coerceAtLeast(0))
     var selectedIndices by remember(track.id, lines.size) {
@@ -2042,7 +2060,7 @@ private fun LyricsCardShareDialog(
         ).toSet()
         mutableStateOf(defaults)
     }
-    var pureBlackCard by remember { mutableStateOf(false) }
+    var selectedTheme by remember { mutableStateOf(LyricsCardTheme.COVER_COLOR) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2051,7 +2069,7 @@ private fun LyricsCardShareDialog(
         textContentColor = AstralColors.TextSecondary,
         title = {
             Text(
-                text = "Bagikan Kartu Lirik",
+                text = "Kartu Lirik",
                 style = AstralTypography.TrackTitleLarge,
             )
         },
@@ -2064,37 +2082,31 @@ private fun LyricsCardShareDialog(
                     text = "Pilih 1–4 baris lirik (${selectedIndices.size}/4 dipilih):",
                     style = AstralTypography.SubtitleMeta,
                 )
-                Row(
+                androidx.compose.foundation.lazy.LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Surface(
-                        onClick = { pureBlackCard = false },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (!pureBlackCard) accentColor.copy(alpha = 0.24f) else AstralColors.Surface2,
-                    ) {
-                        Text(
-                            text = "Gradasi Aksen",
-                            style = AstralTypography.TechBadgeMono,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                    Surface(
-                        onClick = { pureBlackCard = true },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (pureBlackCard) accentColor.copy(alpha = 0.24f) else AstralColors.Surface2,
-                    ) {
-                        Text(
-                            text = "Pure OLED",
-                            style = AstralTypography.TechBadgeMono,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
+                    items(LyricsCardTheme.entries.size) { i ->
+                        val theme = LyricsCardTheme.entries[i]
+                        val active = selectedTheme == theme
+                        Surface(
+                            onClick = { selectedTheme = theme },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) accentColor.copy(alpha = 0.28f) else AstralColors.Surface2,
+                        ) {
+                            Text(
+                                text = theme.label,
+                                style = AstralTypography.TechBadgeMono.copy(
+                                    color = if (active) AstralColors.TextPrimary else AstralColors.TextSecondary,
+                                ),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(260.dp),
+                        .height(250.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     itemsIndexed(lines) { index, line ->
@@ -2125,14 +2137,25 @@ private fun LyricsCardShareDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = selectedIndices.isNotEmpty(),
-                onClick = {
-                    val ordered = selectedIndices.sorted().mapNotNull { idx -> lines.getOrNull(idx)?.text }
-                    onShare(ordered, pureBlackCard)
-                },
-            ) {
-                Text("Bagikan Kartu")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    enabled = selectedIndices.isNotEmpty(),
+                    onClick = {
+                        val ordered = selectedIndices.sorted().mapNotNull { idx -> lines.getOrNull(idx)?.text }
+                        onSaveToGallery(ordered, selectedTheme)
+                    },
+                ) {
+                    Text("Simpan")
+                }
+                TextButton(
+                    enabled = selectedIndices.isNotEmpty(),
+                    onClick = {
+                        val ordered = selectedIndices.sorted().mapNotNull { idx -> lines.getOrNull(idx)?.text }
+                        onShare(ordered, selectedTheme)
+                    },
+                ) {
+                    Text("Bagikan")
+                }
             }
         },
         dismissButton = {
