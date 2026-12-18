@@ -233,6 +233,8 @@ fun NowPlayingSheet(
     var showAudioInfo by rememberSaveable { mutableStateOf(false) }
     var showStatsForNerds by rememberSaveable { mutableStateOf(false) }
     var showFullLyrics by rememberSaveable { mutableStateOf(false) }
+    var showShareSongCardDialog by remember { mutableStateOf(false) }
+    val sheetContext = LocalContext.current
     var showSpeedSheet by rememberSaveable { mutableStateOf(false) }
     val effectiveLyrics = remember(lyricsResult, track.id) {
         selectLyricsForTrack(lyricsResult, track.id)
@@ -393,6 +395,43 @@ fun NowPlayingSheet(
                 val lyricsOutMs = glassCaps.scaleDurationMs(90, minMs = 40)
                 val lyricsInMs = glassCaps.scaleDurationMs(140, minMs = 50)
                 // Exit before enter so InlineLyricPreviewBanner and FullScreenLyricsPane never stack visually.
+                if (showShareSongCardDialog) {
+                    val cardAccent = MaterialTheme.colorScheme.primary
+                    SongCardShareDialog(
+                        track = track,
+                        accentColor = cardAccent,
+                        onDismiss = { showShareSongCardDialog = false },
+                        onSaveToGallery = { theme, format ->
+                            showShareSongCardDialog = false
+                            coroutineScope.launch {
+                                val res = LyricsCardRenderer.renderAndSaveSongCardToGallery(
+                                    context = sheetContext,
+                                    track = track,
+                                    accentColorArgb = cardAccent.toArgb(),
+                                    theme = theme,
+                                    format = format,
+                                )
+                                val msg = res.fold(
+                                    onSuccess = { "Kartu lagu disimpan ke Galeri (Pictures/Astral)" },
+                                    onFailure = { "Gagal menyimpan kartu lagu" },
+                                )
+                                android.widget.Toast.makeText(sheetContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onShare = { theme, format ->
+                            showShareSongCardDialog = false
+                            coroutineScope.launch {
+                                LyricsCardRenderer.renderAndShareSongCard(
+                                    context = sheetContext,
+                                    track = track,
+                                    accentColorArgb = cardAccent.toArgb(),
+                                    theme = theme,
+                                    format = format,
+                                )
+                            }
+                        },
+                    )
+                }
                 AnimatedContent(
                     targetState = showFullLyrics,
                     transitionSpec = {
@@ -474,11 +513,18 @@ fun NowPlayingSheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    AstralIconButton(
-                                        icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                        contentDescription = "Buka antrean putar",
-                                        onClick = onOpenQueue,
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        AstralIconButton(
+                                            icon = Icons.Rounded.Share,
+                                            contentDescription = "Bagikan kartu lagu",
+                                            onClick = { showShareSongCardDialog = true },
+                                        )
+                                        AstralIconButton(
+                                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                                            contentDescription = "Buka antrean putar",
+                                            onClick = onOpenQueue,
+                                        )
+                                    }
                                 }
                             }
 
@@ -2042,6 +2088,133 @@ private fun StatsForNerdsPanel(
  * Computes signed scroll delta in pixels to align an active lyric item vertically
  * to the center of its LazyColumn viewport.
  */
+@Composable
+private fun SongCardShareDialog(
+    track: Track,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onSaveToGallery: (theme: LyricsCardTheme, format: ShareCardFormat) -> Unit,
+    onShare: (theme: LyricsCardTheme, format: ShareCardFormat) -> Unit,
+) {
+    var selectedTheme by remember { mutableStateOf(LyricsCardTheme.COVER_COLOR) }
+    var selectedFormat by remember { mutableStateOf(ShareCardFormat.STORY_9_16) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AstralColors.Surface1,
+        titleContentColor = AstralColors.TextPrimary,
+        textContentColor = AstralColors.TextSecondary,
+        title = {
+            Text(
+                text = "Kartu Lagu",
+                style = AstralTypography.TrackTitleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(AstralSpacing.Sm),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = AstralColors.Surface2,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        TrackArtworkThumbnail(
+                            artworkUri = track.artworkUri,
+                            contentDescription = "${track.album} cover",
+                            modifier = Modifier.size(48.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                style = AstralTypography.TrackTitleList,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = track.artist,
+                                style = AstralTypography.SubtitleMeta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Gaya kartu:",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                ) {
+                    items(LyricsCardTheme.entries.size) { i ->
+                        val theme = LyricsCardTheme.entries[i]
+                        val active = selectedTheme == theme
+                        Surface(
+                            onClick = { selectedTheme = theme },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) accentColor.copy(alpha = 0.28f) else AstralColors.Surface2,
+                        ) {
+                            Text(
+                                text = theme.label,
+                                style = AstralTypography.TechBadgeMono.copy(
+                                    color = if (active) AstralColors.TextPrimary else AstralColors.TextSecondary,
+                                ),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Ukuran:",
+                    style = AstralTypography.SubtitleMeta,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(AstralSpacing.Xs),
+                ) {
+                    ShareCardFormat.entries.forEach { format ->
+                        val active = selectedFormat == format
+                        Surface(
+                            onClick = { selectedFormat = format },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) accentColor.copy(alpha = 0.28f) else AstralColors.Surface2,
+                        ) {
+                            Text(
+                                text = format.label,
+                                style = AstralTypography.TechBadgeMono.copy(
+                                    color = if (active) AstralColors.TextPrimary else AstralColors.TextSecondary,
+                                ),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { onSaveToGallery(selectedTheme, selectedFormat) }) {
+                    Text("Simpan")
+                }
+                TextButton(onClick = { onShare(selectedTheme, selectedFormat) }) {
+                    Text("Bagikan")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        },
+    )
+}
+
 @Composable
 private fun LyricsCardShareDialog(
     track: Track,
